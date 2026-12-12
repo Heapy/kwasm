@@ -28,6 +28,8 @@ import io.heapy.kwasm.WASM_RUNTIME_VERSION
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.StructType
+import io.heapy.kwasm.externalizeAny
+import io.heapy.kwasm.externalizedGuestOrNull
 
 internal object SnapshotBinary {
     private val magic = byteArrayOf(
@@ -50,10 +52,12 @@ internal object SnapshotBinary {
     private val FLAG_CONVERTED_REFS: ULong = 1uL shl 6
     private val FLAG_CAUGHT_EXCEPTIONS: ULong = 1uL shl 7
     private val FLAG_HOST_STATE: ULong = 1uL shl 8
+    private val FLAG_EXTERNALIZED_GUEST_REFS: ULong = 1uL shl 9
     private val KNOWN_FLAGS: ULong =
         FLAG_CANONICAL_NANS or FLAG_PENDING_IMPORT or FLAG_EXECUTION_STACKS or
             FLAG_EXTERN_REFS or FLAG_HEAP_GRAPH or FLAG_HOST_EXTERN_REFS or
-            FLAG_CONVERTED_REFS or FLAG_CAUGHT_EXCEPTIONS or FLAG_HOST_STATE
+            FLAG_CONVERTED_REFS or FLAG_CAUGHT_EXCEPTIONS or FLAG_HOST_STATE or
+            FLAG_EXTERNALIZED_GUEST_REFS
 
     private const val SECTION_CONFIGURATION = 1
     private const val SECTION_MEMORIES = 2
@@ -98,6 +102,7 @@ internal object SnapshotBinary {
         if (graph.nodeCount > 0) flags = flags or FLAG_HEAP_GRAPH
         if (externs.hasHostExternRefs) flags = flags or FLAG_HOST_EXTERN_REFS
         if (graph.hasConvertedRefs) flags = flags or FLAG_CONVERTED_REFS
+        if (graph.hasExternalizedGuestRefs) flags = flags or FLAG_EXTERNALIZED_GUEST_REFS
         val hasCaughtExceptions = state.frames.any { frame ->
             frame.controls.any { it.caughtException != null }
         }
@@ -416,6 +421,9 @@ internal object SnapshotBinary {
         val segments = decodeSegments(segmentsPayload!!, limits)
         val hostStates = hostStatePayload?.let { decodeHostStates(it, limits) }
             ?: emptyList()
+        if (graph.hasExternalizedGuestRefs != (header.featureFlags and FLAG_EXTERNALIZED_GUEST_REFS != 0uL)) {
+            throw SnapshotFormatException("externalized guest references disagree with the feature flags")
+        }
         externs.throwIfMissing()
 
         val instance = RuntimeInstanceSnapshot(
@@ -1201,6 +1209,22 @@ private class SnapshotWriter(
                 i32(value.value)
             }
             is Value.Ref.Host -> {
+                // A guest-owned box refers to the same graph as an ordinary GC root.
+                // Keep it separate from host objects, which still require rehydration keys.
+                when (val guest = value.externalizedGuestOrNull()) {
+                    is Value.Ref.I31 -> {
+                        u8(12)
+                        i32(guest.value)
+                        return
+                    }
+                    is Value.Ref.Gc -> {
+                        u8(13)
+                        u32(graph.idOf(checkNotNull(guest.value), path))
+                        return
+                    }
+                    null -> Unit
+                    else -> throw SnapshotStateException("$path contains an invalid externalized guest reference")
+                }
                 u8(8)
                 val hostValue = value.value
                 if (hostValue == null) {
@@ -1507,6 +1531,18 @@ private class SnapshotReader(
             )
             Value.Ref.AnyExtern(external)
         }
+        12 -> {
+            graph.hasExternalizedGuestRefs = true
+            val integer = i32("$path externalized i31")
+            if (integer != integer shl 1 shr 1) {
+                throw SnapshotFormatException("$path has a non-canonical externalized i31")
+            }
+            Value.Ref.I31(integer).externalizeAny()
+        }
+        13 -> {
+            graph.hasExternalizedGuestRefs = true
+            Value.Ref.Gc(graph.gc(int("$path externalized GC object id"), path)).externalizeAny()
+        }
         else -> throw SnapshotFormatException("$path has unknown value tag $tag")
         }
     }
@@ -1559,6 +1595,8 @@ private class SnapshotGraphEncoder(
 
     val nodeCount: Int get() = nodes.size
     var hasConvertedRefs: Boolean = false
+        private set
+    var hasExternalizedGuestRefs: Boolean = false
         private set
 
     fun scan(state: RuntimeStoreSnapshot) {
@@ -1641,7 +1679,16 @@ private class SnapshotGraphEncoder(
     private fun scanValue(value: Value, path: String, nesting: Int) {
         checkReferenceNesting(nesting, path)
         when (value) {
-            is Value.Ref.Extern, is Value.Ref.Host -> externs.scan(value, path)
+            is Value.Ref.Extern -> externs.scan(value, path)
+            is Value.Ref.Host -> {
+                val guest = value.externalizedGuestOrNull()
+                if (guest == null) {
+                    externs.scan(value, path)
+                } else {
+                    hasExternalizedGuestRefs = true
+                    if (guest is Value.Ref.Gc) addGc(checkNotNull(guest.value), path)
+                }
+            }
             is Value.Ref.Gc -> value.value?.let { addGc(it, path) }
             is Value.Ref.Exn -> value.value?.let { addException(it, path) }
             is Value.Ref.AnyExtern -> {
@@ -1748,6 +1795,8 @@ private sealed class DecodedGraphNode(
 private class DecodedGraph(
     private val nodes: List<DecodedGraphNode>,
 ) {
+    var hasExternalizedGuestRefs: Boolean = false
+
     fun gc(id: Int, path: String): GcObject {
         val node = nodes.getOrNull(id)
             ?: throw SnapshotFormatException("$path refers to unknown heap node $id")

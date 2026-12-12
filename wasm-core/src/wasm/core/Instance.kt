@@ -626,6 +626,9 @@ public class Instance(
                         pending.addLast(argument to "$location argument $index")
                     }
                 }
+                is Value.Ref.Host -> value.externalizedGuestOrNull()?.let { guest ->
+                    pending.addLast(guest to "$location externalized guest reference")
+                }
                 is Value.Ref.AnyExtern ->
                     pending.addLast(value.external to "$location converted externref")
                 else -> Unit

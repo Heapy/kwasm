@@ -30,6 +30,8 @@ import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.externalizeAny
+import io.heapy.kwasm.externalizedGuestOrNull
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -674,6 +676,52 @@ class SnapshotTest {
             KwasmSnapshot.capture(target, hooks),
             "the restored cyclic graph re-encodes deterministically",
         )
+    }
+
+    @Test
+    fun externalizedGuestReferencesRemainPartOfTheGraphWithoutHostHooks() {
+        val module = Module.decode(graphModuleBytes())
+        val source = Instance(snapshotStore(), module, ResolvedImports())
+        val reference = Value.Ref.Gc(StructObject(source, 0, mutableListOf(Value.NULL_GC)))
+
+        fun encode(box: Value.Ref, alias: Value.Ref = Value.NULL_GC): ByteArray = SnapshotBinary.encode(
+            source,
+            source.store,
+            graphState(source, listOf(Value.NULL_GC, Value.NULL_GC, Value.NULL_EXN, box, alias)),
+            null,
+            SnapshotLimits(),
+            preCapturedHostStates = emptyList(),
+        )
+
+        // With no other root the externalized value must still keep the object alive.
+        for (alias in listOf(Value.NULL_GC, reference)) {
+            val encoded = encode(reference.externalizeAny(), alias)
+            val restored = KwasmSnapshot.restore(encoded, module, snapshotStore())
+            val guest = (restored.globals[3].value as Value.Ref.Host).externalizedGuestOrNull() as Value.Ref.Gc
+            assertSame(restored, guest.value?.owner)
+            assertFalse(guest.value === reference.value)
+            if (alias == reference) assertSame(guest.value, (restored.globals[4].value as Value.Ref.Gc).value)
+
+            // Feature flags start at byte 10. Readers must reject a missing bit 9 and invalid graph ids.
+            val noFlag = encoded.copyOf().apply { this[11] = (this[11].toInt() and 0xfd).toByte() }
+            assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(noFlag, module, snapshotStore()) }
+            val tag = sectionPayloadOffset(encoded, 4) + 4 + 3 * 2
+            assertEquals(13, encoded[tag].toInt())
+            val invalidId = encoded.copyOf().apply { this[tag + 1] = 17 }
+            assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(invalidId, module, snapshotStore()) }
+        }
+
+        val integer = Value.Ref.I31(-1)
+        val encoded = encode(integer.externalizeAny())
+        val restored = KwasmSnapshot.restore(encoded, module, snapshotStore())
+        assertEquals(integer, (restored.globals[3].value as Value.Ref.Host).externalizedGuestOrNull())
+        val tag = sectionPayloadOffset(encoded, 4) + 4 + 3 * 2
+        assertEquals(12, encoded[tag].toInt())
+        val tooLarge = encoded.copyOf().apply { this[tag + 4] = 0x7f }
+        assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(tooLarge, module, snapshotStore()) }
+
+        // Host-wrapped guest values still need hooks when the runtime did not create the box.
+        assertFailsWith<SnapshotStateException> { encode(Value.Ref.Host(reference)) }
     }
 
     @Test

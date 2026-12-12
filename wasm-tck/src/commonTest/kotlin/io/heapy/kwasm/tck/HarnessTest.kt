@@ -1,8 +1,10 @@
 package io.heapy.kwasm.tck
 
+import io.heapy.kwasm.ArrayObject
 import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
+import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Module
@@ -20,6 +22,35 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class HarnessTest {
+    @Test
+    fun omittedReferenceResultsCheckNonNullShapeAndExplicitIdentitiesAreExact() {
+        val array = Value.Ref.Gc(ArrayObject(null, 0, mutableListOf()))
+        val struct = Value.Ref.Gc(StructObject(null, 1, mutableListOf()))
+        val i31 = Value.Ref.I31(24)
+        val external = Value.Ref.Extern(7)
+        val internal = Value.Ref.AnyExtern(external)
+        val shapeMatches = mapOf(
+            "arrayref" to listOf(array),
+            "structref" to listOf(struct),
+            "eqref" to listOf(array, struct, i31),
+            "i31ref" to listOf(i31),
+            "externref" to listOf(external),
+            "anyref" to listOf(array, struct, i31, internal),
+        )
+        for ((type, matches) in shapeMatches) {
+            for (ref in listOf(array, struct, i31, external, internal, Value.NULL_GC, Value.NULL_EXTERN)) {
+                assertEquals(ref in matches, WastValue(type).matches(ref), "$type vs $ref")
+                val nullRef = if (type == "externref") Value.NULL_EXTERN else Value.NULL_GC
+                assertEquals(ref == nullRef, WastValue(type, "null").matches(ref), "$type vs $ref")
+            }
+        }
+        assertEquals(internal, WastValue("anyref", "7").toRuntimeValue())
+        assertTrue(WastValue("anyref", "7").matches(internal))
+        assertFalse(WastValue("anyref", "8").matches(internal))
+        assertFalse(WastValue("externref", "7").matches(internal))
+        assertFalse(WastValue("i31ref", "7").matches(i31))
+    }
+
     @Test
     fun malformedTextAssertionsRequireARealSyntaxError() = runBlocking {
         val assets = mapOf(

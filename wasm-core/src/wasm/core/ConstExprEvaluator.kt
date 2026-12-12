@@ -147,26 +147,8 @@ public class ConstExprEvaluator(private val instance: Instance) {
                     ),
                 )
             }
-            26 -> {
-                val value = stack.removeLast() as Value.Ref
-                stack.addLast(
-                    if (value.isNullRef()) {
-                        Value.NULL_GC
-                    } else {
-                        Value.Ref.AnyExtern(value)
-                    },
-                )
-            }
-            27 -> {
-                val value = stack.removeLast() as Value.Ref
-                stack.addLast(
-                    when {
-                        value.isNullRef() -> Value.NULL_EXTERN
-                        value is Value.Ref.AnyExtern -> value.external
-                        else -> throw ExecutionTrap.castFailure()
-                    },
-                )
-            }
+            26 -> stack.addLast((stack.removeLast() as Value.Ref).internalizeExtern())
+            27 -> stack.addLast((stack.removeLast() as Value.Ref).externalizeAny())
             28 -> {
                 val value = stack.removeLastI32()
                 stack.addLast(Value.Ref.I31(value shl 1 shr 1))
