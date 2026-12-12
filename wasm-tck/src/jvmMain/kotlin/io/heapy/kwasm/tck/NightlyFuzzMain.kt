@@ -19,6 +19,7 @@ import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.ValidationException
 import io.heapy.kwasm.binary.WasmDecodeException
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -28,6 +29,7 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.extension
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
@@ -302,11 +304,12 @@ internal class BoundedProcessRunner(
                     failure,
                 )
             }
+        val terminating = AtomicBoolean()
         val stdout = CompletableFuture.supplyAsync {
-            process.inputStream.readBounded(maximumCapturedBytes)
+            process.inputStream.readBounded(maximumCapturedBytes, terminating)
         }
         val stderr = CompletableFuture.supplyAsync {
-            process.errorStream.readBounded(maximumCapturedBytes)
+            process.errorStream.readBounded(maximumCapturedBytes, terminating)
         }
         val completed =
             try {
@@ -317,6 +320,8 @@ internal class BoundedProcessRunner(
                 throw FuzzInfrastructureException("interrupted while waiting for '${command.first()}'", interrupted)
             }
         if (!completed) {
+            // destroy() may close either pipe while a reader is still draining it.
+            terminating.set(true)
             process.destroy()
             if (!process.waitFor(250, TimeUnit.MILLISECONDS)) process.destroyForcibly()
             process.waitFor(2, TimeUnit.SECONDS)
@@ -336,18 +341,23 @@ internal class BoundedProcessRunner(
 
     private data class BoundedText(val text: String, val truncated: Boolean)
 
-    private fun InputStream.readBounded(maximum: Int): BoundedText {
+    private fun InputStream.readBounded(maximum: Int, terminating: AtomicBoolean): BoundedText {
         val retained = ByteArrayOutputStream(minOf(maximum, 8 * 1024))
         val buffer = ByteArray(8 * 1024)
         var total = 0L
-        use { source ->
-            while (true) {
-                val count = source.read(buffer)
-                if (count < 0) break
-                val remaining = maximum - retained.size()
-                if (remaining > 0) retained.write(buffer, 0, minOf(remaining, count))
-                total += count
+        try {
+            use { source ->
+                while (true) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    val remaining = maximum - retained.size()
+                    if (remaining > 0) retained.write(buffer, 0, minOf(remaining, count))
+                    total += count
+                }
             }
+        } catch (failure: IOException) {
+            if (!terminating.get()) throw failure
+            return BoundedText(retained.toString(StandardCharsets.UTF_8), truncated = true)
         }
         return BoundedText(
             retained.toString(StandardCharsets.UTF_8),

@@ -418,6 +418,19 @@ class NightlyFuzzTest {
     }
 
     @Test
+    fun immediateTimeoutCanClosePipesBeforeTheReadersStart() {
+        val runner = BoundedProcessRunner()
+        repeat(10) {
+            val result = runner.run(fixtureCommand("sleep"), Duration.ofNanos(1))
+            assertTrue(result.timedOut)
+            assertEquals(-1, result.exitCode)
+            assertFailsWith<FuzzInfrastructureException> {
+                requireInfrastructureCompletion(result, "fixture")
+            }
+        }
+    }
+
+    @Test
     fun realKwasmAdapterReturnsAndTrapsWithTheSharedNormalization() = runBlocking {
         val bytes = WatComposer.compose(
             """
