@@ -59,11 +59,11 @@ private data class ValidatorControlFrame(
     val height: Int,
     val isLoop: Boolean,
     val enteredFromReachablePath: Boolean,
-    val entryInitializedLocals: Set<Int>,
+    val entryInitializationCount: Int,
     val isLegacyCatch: Boolean = false,
     var unreachable: Boolean = false,
     var pathUnreachable: Boolean = false,
-    var branchInitializedLocals: Set<Int>? = null,
+    var hasBranchExit: Boolean = false,
 )
 
 private data class ValidatorBlockSignature(
@@ -75,13 +75,7 @@ private class Validator(
     private val module: Module,
     private val limits: ModuleValidationLimits,
 ) {
-    private val functionTypeIndices: List<Int> = buildList {
-        module.imports.forEach { import ->
-            val desc = import.desc
-            if (desc is ImportDesc.Function) add(desc.typeIndex)
-        }
-        module.functions.forEach { add(it.typeIndex) }
-    }
+    private val functionCount = module.importedFunctionCount + module.functions.size
 
     private val tableTypes: List<TableType> = buildList {
         module.imports.forEach { import ->
@@ -133,7 +127,7 @@ private class Validator(
     fun validate() {
         validateLimitConfiguration()
         checkLimit("module size", module.encodedSizeBytes.toLong(), limits.maxModuleSizeBytes)
-        checkLimit("functions", functionTypeIndices.size.toLong(), limits.maxFunctions)
+        checkLimit("functions", functionCount.toLong(), limits.maxFunctions)
         checkLimit("globals", globalTypes.size.toLong(), limits.maxGlobals)
         checkLimit("types", module.types.size.toLong(), limits.maxTypes)
         checkLimit(
@@ -260,12 +254,13 @@ private class Validator(
         }
 
         module.functions.forEachIndexed { index, function ->
-            requireTypeIndex(function.typeIndex, "function ${module.importedFunctionCount + index}")
+            val location = "function ${module.importedFunctionCount + index}"
+            requireTypeIndex(function.typeIndex, location)
             checkLimit(
                 "locals per function",
                 function.locals.size.toLong(),
                 limits.maxLocalsPerFunction,
-                "function ${module.importedFunctionCount + index}",
+                location,
             )
             checkLimit(
                 "function body size",
@@ -275,9 +270,12 @@ private class Validator(
                     estimateFunctionBodyBytes(function)
                 },
                 limits.maxFunctionBodySizeBytes,
-                "function ${module.importedFunctionCount + index}",
+                location,
             )
-            function.locals.forEach { validateValueType(it, "function ${module.importedFunctionCount + index} local") }
+            if (function.locals.isNotEmpty()) {
+                val localLocation = "$location local"
+                function.locals.forEach { validateValueType(it, localLocation) }
+            }
         }
         module.tables.forEachIndexed { index, table ->
             validateTableType(table.type, "table ${module.importedTableCount + index}")
@@ -342,7 +340,7 @@ private class Validator(
         module.exports.forEach { export ->
             if (!names.add(export.name)) invalid("duplicate export name '${export.name}'")
             when (val desc = export.desc) {
-                is ExportDesc.Function -> requireIndex(desc.index, functionTypeIndices.size, "function export '${export.name}'")
+                is ExportDesc.Function -> requireIndex(desc.index, functionCount, "function export '${export.name}'")
                 is ExportDesc.Table -> requireIndex(desc.index, tableTypes.size, "table export '${export.name}'")
                 is ExportDesc.Memory -> requireIndex(desc.index, memoryTypes.size, "memory export '${export.name}'")
                 is ExportDesc.Global -> requireIndex(desc.index, globalTypes.size, "global export '${export.name}'")
@@ -685,8 +683,8 @@ private class Validator(
         requireTypeIndex(functionTypeIndex(index, location), location)
 
     private fun functionTypeIndex(index: Int, location: String): Int {
-        requireIndex(index, functionTypeIndices.size, location)
-        return functionTypeIndices[index]
+        requireIndex(index, functionCount, location)
+        return module.functionTypeIndex(index)
     }
 
     private fun requireDeclaredFunctionRef(index: Int, location: String) {
@@ -837,11 +835,12 @@ private class Validator(
     ) {
         private val operands = mutableListOf<ValType?>()
         private val controls = mutableListOf<ValidatorControlFrame>()
-        private val initializedLocals: MutableSet<Int> = buildSet {
-            locals.forEachIndexed { index, type ->
-                if (index < parameterCount || isDefaultable(type)) add(index)
-            }
-        }.toMutableSet()
+        private val initializedLocals = BooleanArray(locals.size) { index ->
+            index < parameterCount || isDefaultable(locals[index])
+        }
+        // Parameters and defaultable locals are always initialized. Only record
+        // the first initialization of a non-null local in its enclosing frame.
+        private val initializations = ArrayDeque<Int>()
         private var nextInstructionIndex = 0
         private var currentInstructionIndex = 0
 
@@ -925,14 +924,14 @@ private class Validator(
                 End -> invalidInstruction("standalone end marker", instructionIndex)
                 is Br -> {
                     val target = controlAtDepth(instruction.depth, instructionIndex)
-                    recordBranchInitialization(target)
+                    recordBranchExit(target)
                     popAll(target.labelTypes)
                     markUnreachable()
                 }
                 is BrIf -> {
                     pop(ValType.I32)
                     val target = controlAtDepth(instruction.depth, instructionIndex)
-                    recordBranchInitialization(target)
+                    recordBranchExit(target)
                     popAll(target.labelTypes)
                     pushAll(target.labelTypes)
                 }
@@ -1043,71 +1042,22 @@ private class Validator(
         private fun validateLegacyTry(instruction: LegacyTry, instructionIndex: Int) {
             val signature = blockSignature(instruction.blockType, instructionIndex)
             popAll(signature.params)
-            val base = operands.toList()
-            val baseInitialized = initializedLocals.toSet()
-            val enteredReachable = isCurrentPathReachable()
-
-            data class ArmResult(val reachable: Boolean, val initialized: Set<Int>)
-
-            fun validateArm(
-                body: List<Instr>,
-                initial: List<ValType>,
-                isLegacyCatch: Boolean,
-            ): ArmResult {
-                operands.clear()
-                operands.addAll(base)
-                initializedLocals.clear()
-                initializedLocals.addAll(baseInitialized)
-                pushAll(initial)
-                controls.add(
-                    ValidatorControlFrame(
-                        labelTypes = signature.results,
-                        endTypes = signature.results,
-                        height = base.size,
-                        isLoop = false,
-                        enteredFromReachablePath = enteredReachable,
-                        entryInitializedLocals = baseInitialized,
-                        isLegacyCatch = isLegacyCatch,
-                    ),
-                )
-                validateSequence(body)
-                currentInstructionIndex = instructionIndex
-                val reachable = leaveControl(instructionIndex, propagatePathUnreachable = false)
-                return ArmResult(reachable, initializedLocals.toSet())
-            }
-
-            val results = mutableListOf<ArmResult>()
-            results += validateArm(instruction.body, signature.params, isLegacyCatch = false)
+            val height = operands.size
+            var reachable = validateArm(signature, height, instructionIndex, instruction.body)
             instruction.catches.forEach { catch ->
                 val payload = owner.tagType(
                     catch.tagIndex,
                     instructionLocation(instructionIndex),
                 ).params
-                results += validateArm(catch.body, payload, isLegacyCatch = true)
+                if (validateArm(signature, height, instructionIndex, catch.body, payload)) reachable = true
             }
             instruction.catchAll?.let {
-                results += validateArm(it, emptyList(), isLegacyCatch = true)
+                if (validateArm(signature, height, instructionIndex, it, emptyList())) reachable = true
             }
             if (instruction.delegateDepth != null) {
                 controlAtDepth(instruction.delegateDepth, instructionIndex)
             }
-
-            val reachable = results.filter { it.reachable }
-            operands.clear()
-            operands.addAll(base)
-            initializedLocals.clear()
-            if (reachable.isNotEmpty()) {
-                pushAll(signature.results)
-                initializedLocals.addAll(
-                    reachable.drop(1).fold(reachable.first().initialized) { acc, arm ->
-                        acc intersect arm.initialized
-                    },
-                )
-            } else {
-                initializedLocals.addAll(baseInitialized)
-                pushAll(signature.results)
-                markPathUnreachable()
-            }
+            if (!reachable) markPathUnreachable()
         }
 
         private fun validateGc(instruction: Gc, instructionIndex: Int) {
@@ -1369,7 +1319,7 @@ private class Validator(
 
         private fun validateBrOnNull(depth: Int, branchOnNull: Boolean, instructionIndex: Int) {
             val target = controlAtDepth(depth, instructionIndex)
-            recordBranchInitialization(target)
+            recordBranchExit(target)
             if (branchOnNull) {
                 val actual = popAny()
                 val ref = actual?.let(owner::asReferenceType)
@@ -1456,7 +1406,7 @@ private class Validator(
                 )
             }
 
-            recordBranchInitialization(target)
+            recordBranchExit(target)
             val prefix = target.labelTypes.dropLast(1)
             popAll(prefix)
             pushAll(prefix)
@@ -1518,45 +1468,37 @@ private class Validator(
             pop(ValType.I32)
             val signature = blockSignature(instruction.blockType, instructionIndex)
             popAll(signature.params)
-            val base = operands.toList()
-            val baseInitializedLocals = initializedLocals.toSet()
-            val enteredFromReachablePath = isCurrentPathReachable()
+            val height = operands.size
+            val thenReachable = validateArm(signature, height, instructionIndex, instruction.thenBody)
+            val elseReachable = validateArm(signature, height, instructionIndex, instruction.elseBody)
+            if (!thenReachable && !elseReachable) markPathUnreachable()
+        }
 
-            data class ArmResult(val reachable: Boolean, val initialized: Set<Int>)
-
-            fun validateArm(body: List<Instr>): ArmResult {
-                operands.clear()
-                operands.addAll(base)
-                initializedLocals.clear()
-                initializedLocals.addAll(baseInitializedLocals)
-                pushAll(signature.params)
-                controls.add(
-                    ValidatorControlFrame(
-                        labelTypes = signature.results,
-                        endTypes = signature.results,
-                        height = base.size,
-                        isLoop = false,
-                        enteredFromReachablePath = enteredFromReachablePath,
-                        entryInitializedLocals = baseInitializedLocals,
-                    ),
-                )
-                validateSequence(body)
-                currentInstructionIndex = instructionIndex
-                val reachable = leaveControl(instructionIndex, propagatePathUnreachable = false)
-                return ArmResult(reachable, initializedLocals.toSet())
-            }
-
-            val thenResult = validateArm(instruction.thenBody)
-            val elseResult = validateArm(instruction.elseBody)
-            val reachableResults = listOf(thenResult, elseResult).filter { it.reachable }
-            initializedLocals.clear()
-            // Initialization changes are scoped to a structured control
-            // frame. Even if every arm sets a local, the block's result type
-            // cannot communicate that fact to following instructions.
-            initializedLocals.addAll(baseInitializedLocals)
-            if (reachableResults.isEmpty() && enteredFromReachablePath) {
-                markPathUnreachable()
-            }
+        private fun validateArm(
+            signature: ValidatorBlockSignature,
+            height: Int,
+            instructionIndex: Int,
+            body: List<Instr>,
+            catchPayload: List<ValType>? = null,
+        ): Boolean {
+            // Each arm protects the stack prefix below its frame. Only the
+            // previous arm's results need to be discarded before the next arm.
+            while (operands.size > height) operands.removeAt(operands.lastIndex)
+            pushAll(catchPayload ?: signature.params)
+            controls.add(
+                ValidatorControlFrame(
+                    labelTypes = signature.results,
+                    endTypes = signature.results,
+                    height = height,
+                    isLoop = false,
+                    enteredFromReachablePath = isCurrentPathReachable(),
+                    entryInitializationCount = initializations.size,
+                    isLegacyCatch = catchPayload != null,
+                ),
+            )
+            validateSequence(body)
+            currentInstructionIndex = instructionIndex
+            return leaveControl(instructionIndex, propagatePathUnreachable = false)
         }
 
         private fun validateBrTable(instruction: BrTable, instructionIndex: Int) {
@@ -1574,7 +1516,7 @@ private class Validator(
             }
             (instruction.rawTargets.asList() + instruction.defaultTarget).forEach { depth ->
                 val target = controlAtDepth(depth, instructionIndex)
-                recordBranchInitialization(target)
+                recordBranchExit(target)
                 branchTypes.forEachIndexed { index, actual ->
                     if (actual != null && !owner.isSubtype(actual, target.labelTypes[index])) {
                         invalidInstruction(
@@ -1874,7 +1816,7 @@ private class Validator(
                     height,
                     isLoop,
                     enteredFromReachablePath,
-                    initializedLocals.toSet(),
+                    initializations.size,
                 ),
             )
         }
@@ -1888,14 +1830,13 @@ private class Validator(
             }
             controls.removeAt(controls.lastIndex)
             pushAll(frame.endTypes)
-            val fallthroughInitialized = if (frame.enteredFromReachablePath && !frame.pathUnreachable) {
-                initializedLocals.toSet()
-            } else {
-                null
+            val hasReachableExit = (frame.enteredFromReachablePath && !frame.pathUnreachable) ||
+                frame.hasBranchExit
+            // A block signature cannot carry local initialization out of the
+            // frame, even when every arm initializes the same local.
+            while (initializations.size > frame.entryInitializationCount) {
+                initializedLocals[initializations.removeLast()] = false
             }
-            val hasReachableExit = fallthroughInitialized != null || frame.branchInitializedLocals != null
-            initializedLocals.clear()
-            initializedLocals.addAll(frame.entryInitializedLocals)
             if (!hasReachableExit && propagatePathUnreachable && controls.isNotEmpty()) {
                 markPathUnreachable()
             }
@@ -1928,13 +1869,14 @@ private class Validator(
             currentControl().pathUnreachable = true
         }
 
-        private fun recordBranchInitialization(target: ValidatorControlFrame) {
-            if (!isCurrentPathReachable() || target.isLoop) return
-            target.branchInitializedLocals = target.branchInitializedLocals?.intersect(initializedLocals)
-                ?: initializedLocals.toSet()
+        private fun recordBranchExit(target: ValidatorControlFrame) {
+            if (!target.isLoop && isCurrentPathReachable()) target.hasBranchExit = true
         }
 
-        private fun isCurrentPathReachable(): Boolean = controls.none { it.pathUnreachable }
+        private fun isCurrentPathReachable(): Boolean {
+            val frame = controls.lastOrNull() ?: return true
+            return frame.enteredFromReachablePath && !frame.pathUnreachable
+        }
 
         private fun pop(expected: ValType): ValType? {
             val actual = popAny()
@@ -1974,14 +1916,16 @@ private class Validator(
             if (index < 0 || index >= locals.size) {
                 invalidInstruction("unknown local index $index (size ${locals.size})", instructionIndex)
             }
-            if (requireInitialized && isCurrentPathReachable() && index !in initializedLocals) {
+            if (requireInitialized && !initializedLocals[index] && isCurrentPathReachable()) {
                 invalidInstruction("local.get reads uninitialized non-null local $index", instructionIndex)
             }
             return locals[index]
         }
 
         private fun initializeLocal(index: Int) {
-            if (isCurrentPathReachable()) initializedLocals.add(index)
+            if (initializedLocals[index] || !isCurrentPathReachable()) return
+            initializedLocals[index] = true
+            initializations.addLast(index)
         }
 
         private fun isDefaultable(type: ValType): Boolean = owner.asReferenceType(type)?.nullable ?: true

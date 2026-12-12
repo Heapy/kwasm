@@ -67,24 +67,26 @@ public class Module internal constructor(
     }
 
     /** Number of imported functions (prepending the local function index space). */
-    public val importedFunctionCount: Int
-        get() = imports.count { it.desc is ImportDesc.Function }
+    public val importedFunctionCount: Int = this.imports.count { it.desc is ImportDesc.Function }
+    public val importedTableCount: Int = this.imports.count { it.desc is ImportDesc.Table }
+    public val importedMemoryCount: Int = this.imports.count { it.desc is ImportDesc.Memory }
+    public val importedGlobalCount: Int = this.imports.count { it.desc is ImportDesc.Global }
+    public val importedTagCount: Int = this.imports.count { it.desc is ImportDesc.Tag }
 
-    public val importedTableCount: Int get() = imports.count { it.desc is ImportDesc.Table }
-    public val importedMemoryCount: Int get() = imports.count { it.desc is ImportDesc.Memory }
-    public val importedGlobalCount: Int get() = imports.count { it.desc is ImportDesc.Global }
-    public val importedTagCount: Int get() = imports.count { it.desc is ImportDesc.Tag }
+    // Imports of other kinds do not occupy slots in the function index space.
+    private val importedFunctionTypes = IntArray(importedFunctionCount).also { indices ->
+        var index = 0
+        for (import in this.imports) {
+            val desc = import.desc
+            if (desc is ImportDesc.Function) indices[index++] = desc.typeIndex
+        }
+    }
 
     /** Type index for a function by absolute function index (imports + locals). */
     public fun functionTypeIndex(absFuncIndex: Int): Int {
         require(absFuncIndex >= 0) { "negative function index $absFuncIndex" }
-        var importedIndex = 0
-        for (import in imports) {
-            val function = import.desc as? ImportDesc.Function ?: continue
-            if (importedIndex == absFuncIndex) return function.typeIndex
-            importedIndex++
-        }
-        return functions[absFuncIndex - importedIndex].typeIndex
+        if (absFuncIndex < importedFunctionCount) return importedFunctionTypes[absFuncIndex]
+        return functions[absFuncIndex - importedFunctionCount].typeIndex
     }
 
     public fun definedType(typeIndex: Int): DefinedType =
