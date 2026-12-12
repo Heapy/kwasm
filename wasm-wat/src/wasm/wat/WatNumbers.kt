@@ -16,15 +16,11 @@ private fun String.magnitude(): ULong {
     return value ?: throw WatException("integer out of range $this")
 }
 
-internal fun parseNat(text: String): Long {
-    val value = text.magnitude()
-    if (value > Long.MAX_VALUE.toULong()) throw WatException("natural number out of range $text")
-    return value.toLong()
-}
+internal fun parseNat(text: String): ULong = text.magnitude()
 
 internal fun parseIndex(text: String): Int {
     val value = parseNat(text)
-    if (value > UInt.MAX_VALUE.toLong()) throw WatException("index out of range $text")
+    if (value > UInt.MAX_VALUE.toULong()) throw WatException("index out of range $text")
     return value.toInt()
 }
 
@@ -50,8 +46,8 @@ internal fun floatBits(text: String, width: Int): Long {
         value == "nan" -> return sign or infinity or (1L shl (fraction - 1))
         value.startsWith("nan:0x") -> {
             val payload = parseNat(value.substringAfter(':'))
-            if (payload !in 1 until (1L shl fraction)) throw WatException("invalid NaN payload $text")
-            return sign or infinity or payload
+            if (payload !in 1uL until (1uL shl fraction)) throw WatException("invalid NaN payload $text")
+            return sign or infinity or payload.toLong()
         }
     }
     val bits = if (value.startsWith("0x")) {
