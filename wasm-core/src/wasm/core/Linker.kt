@@ -43,9 +43,10 @@ public class Linker {
 
     public fun define(module: String, name: String, value: ExternalValue): Linker = apply {
         val namespace = definitions.getOrPut(module) { mutableMapOf() }
-        if (namespace.put(name, value) != null) {
+        if (name in namespace) {
             throw LinkException("duplicate linker definition", module, name)
         }
+        namespace[name] = value
     }
 
     public fun defineFunction(
@@ -78,11 +79,18 @@ public class Linker {
     public fun defineTag(module: String, name: String, tag: TagInstance): Linker =
         define(module, name, ExternalValue.Tag(tag))
 
-    /** Register every export of [instance] under [module]. */
+    /** Register every export of [instance] under [module], or none if a name conflicts. */
     public fun defineInstance(
         module: String,
         instance: Instance,
     ): Linker = apply {
+        // Validation guarantees that the instance's own export names are unique.
+        // Check the whole batch against existing names before publishing any.
+        definitions[module]?.let { namespace ->
+            instance.module.exports.firstOrNull { it.name in namespace }?.let { conflict ->
+                throw LinkException("duplicate linker definition", module, conflict.name)
+            }
+        }
         instance.module.exports.forEach { export ->
             val value = when (val desc = export.desc) {
                 is ExportDesc.Function -> ExternalValue.Function(

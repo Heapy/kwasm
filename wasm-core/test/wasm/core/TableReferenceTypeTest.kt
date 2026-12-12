@@ -180,7 +180,9 @@ class TableReferenceTypeTest {
         val owner = Instance(gcOwnerModule())
         val struct = Value.Ref.Gc(StructObject(owner, 0, mutableListOf()))
 
+        assertWrongType { table.grow(0, Value.Ref.I31(2)) }
         assertWrongType { table.grow(1, Value.Ref.I31(2)) }
+        assertEquals(1, table.grow(0, struct))
         assertEquals(1, table.size)
         assertEquals(1, table.grow(1, struct))
         assertEquals(2, table.size)

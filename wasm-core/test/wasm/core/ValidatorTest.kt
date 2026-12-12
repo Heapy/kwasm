@@ -18,6 +18,7 @@ import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.IndexType
+import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.LegacyCatch
@@ -45,6 +46,36 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
 class ValidatorTest {
+    @Test
+    fun interleavedImportsPreserveFunctionIndicesAndLimits() {
+        val module = module {
+            types += FuncType(emptyList(), emptyList())
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            types += FuncType(listOf(ValType.I32), emptyList())
+            imports += Import("m", "table", ImportDesc.Table(TableType(FuncRefType, Limits(1u, 2u))))
+            imports += Import("m", "get", ImportDesc.Function(1))
+            imports += Import("m", "global", ImportDesc.Global(GlobalType(ValType.I32, Mutability.CONST)))
+            imports += Import("m", "memory", ImportDesc.Memory(MemoryType(Limits(1u, 2u))))
+            imports += Import("m", "put", ImportDesc.Function(2))
+            imports += Import("m", "tag", ImportDesc.Tag(0, 0))
+            functions += Function(0, emptyList(), listOf(Call(0), Call(1)))
+            exports += Export("run", ExportDesc.Function(2))
+        }
+
+        ModuleValidator.validate(module, ModuleValidationLimits(maxFunctions = 3))
+        assertFailsWith<LimitExceeded> {
+            ModuleValidator.validate(module, ModuleValidationLimits(maxFunctions = 2))
+        }
+        assertEquals(2, module.importedFunctionCount)
+        assertEquals(1, module.importedTableCount)
+        assertEquals(1, module.importedMemoryCount)
+        assertEquals(1, module.importedGlobalCount)
+        assertEquals(1, module.importedTagCount)
+        assertEquals(listOf(1, 2, 0), (0..2).map(module::functionTypeIndex))
+        assertFailsWith<IllegalArgumentException> { module.functionTypeIndex(-1) }
+        assertFailsWith<IndexOutOfBoundsException> { module.functionTypeIndex(3) }
+    }
+
     @Test
     fun validatesTypedFunctionAndStructuredControl() {
         val module = module {
@@ -850,6 +881,39 @@ class ValidatorTest {
             exports += Export("self", ExportDesc.Function(0))
         }
         assertFailsWith<InvalidModule> { ModuleValidator.validate(initializedInOneArm) }
+    }
+
+    @Test
+    fun nestedControlOnlyRollsBackNewLocalInitializations() {
+        val ref = RefType(HeapType.Func, nullable = false)
+        val readOuter = listOf(FcIndex(0x20, 1), Drop())
+        val readInner = listOf(FcIndex(0x20, 2), Drop())
+        val writeInner = listOf(FcIndex(0x20, 0), FcIndex(0x22, 2), Drop())
+        fun withBody(body: List<Instr>): Module = module {
+            types += FuncType(listOf(ref), emptyList())
+            functions += Function(
+                typeIndex = 0,
+                locals = listOf(ref, ref),
+                body = listOf(FcIndex(0x20, 0), FcIndex(0x21, 1)) + body,
+            )
+        }
+
+        val block = Block(
+            BlockType.Empty,
+            listOf(FcIndex(0x20, 0), FcIndex(0x21, 1)) +
+                writeInner + writeInner + readInner + listOf(Br(0)),
+        )
+        ModuleValidator.validate(withBody(listOf(block) + readOuter))
+        assertFailsWith<InvalidModule> { ModuleValidator.validate(withBody(listOf(block) + readInner)) }
+        assertFailsWith<InvalidModule> {
+            ModuleValidator.validate(withBody(listOf(I32Const(0), If(BlockType.Empty, writeInner, readInner))))
+        }
+
+        fun withCatch(body: List<Instr>) = withBody(
+            listOf(LegacyTry(BlockType.Empty, writeInner, emptyList(), body, null)) + readOuter,
+        )
+        ModuleValidator.validate(withCatch(readOuter))
+        assertFailsWith<InvalidModule> { ModuleValidator.validate(withCatch(readInner)) }
     }
 
     @Test
