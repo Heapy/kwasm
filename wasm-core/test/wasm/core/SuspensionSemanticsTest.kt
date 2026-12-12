@@ -38,6 +38,27 @@ import kotlinx.coroutines.withTimeout
 
 class SuspensionSemanticsTest {
     @Test
+    fun newerPausesAndIndependentCancellationSignalsSurviveResume() {
+        val store = Store()
+        val signals = store.controller.signals
+        assertTrue(!signals.pending)
+        val first = store.requestPause()
+        val second = store.requestPause()
+        signals.invocationCancelled = true
+        first.resume()
+        assertTrue(signals.pending && signals.pause && signals.invocationCancelled)
+        second.resume()
+        assertTrue(signals.pending && !signals.pause && signals.invocationCancelled)
+        signals.invocationCancelled = false
+        assertTrue(!signals.pending)
+        val third = store.requestPause()
+        store.cancel()
+        third.resume()
+        signals.invocationCancelled = false
+        assertTrue(signals.pending && !signals.pause && signals.storeCancelled)
+    }
+
+    @Test
     fun callerCancellationIsObservedAtEveryCheckpointClass(): Unit = runBlocking {
         assertCancellationAtNextCheckpoint(
             checkpointClass = "function call",

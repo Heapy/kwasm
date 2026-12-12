@@ -12,9 +12,19 @@ internal class I32Program(
     private val locals: Int,
     private val stride: Int,
     depthLimit: Int,
+    checkpointInterval: Int,
+    private val frameCost: Int,
     private val usesMemory: Boolean,
     private val tables: Array<IntArray>,
 ) {
+    // Each call and each backward edge polls and resets the countdown.
+    // Between two polls a path can traverse each row at most once per
+    // active frame, unwinding up to depthLimit frames without another call.
+    private val checkedDepth = if (frameCost == 0) {
+        depthLimit
+    } else {
+        minOf(depthLimit, (checkpointInterval - 1) / frameCost)
+    }
     private val slots = IntArray(stride * depthLimit)
     private val callers = IntArray(depthLimit)
     val storageWords: Int = code.size + slots.size + callers.size + tables.sumOf { it.size }
@@ -27,10 +37,12 @@ internal class I32Program(
             (limits.maxValueStackSlots - store.valueStack.size) / (stride - locals),
         )
         if (depthLimit < 1) return false
+        val enabled = store.config.checkpointMode == CheckpointMode.Enabled
+        if (enabled && (checkedDepth == 0 || store.instructionsUntilCheckpoint <= frameCost)) return false
         for (i in 0 until locals) slots[i] = store.localStack.getI32(frame.localsBase + i)
         val memory = if (usesMemory) frame.instance.memories[0].data() else null
-        return if (store.config.checkpointMode == CheckpointMode.Enabled) {
-            run(store, frame, memory, depthLimit, checkpoints = true)
+        return if (enabled) {
+            run(store, frame, memory, minOf(checkedDepth, depthLimit), checkpoints = true)
         } else {
             run(store, frame, memory, depthLimit, checkpoints = false)
         }
@@ -48,8 +60,9 @@ internal class I32Program(
         val code = code
         val slots = slots
         val callers = callers
+        val signals = store.controller.signals
         val interval = store.config.checkpointInterval
-        var remaining = store.instructionsUntilCheckpoint
+        var charged = interval - store.instructionsUntilCheckpoint
         var pc = 0
         var base = 0
         var depth = 0
@@ -60,20 +73,21 @@ internal class I32Program(
             val dest = code[pos + 1]
             val a = code[pos + 2]
             val b = code[pos + 3]
-            val cost = word ushr I32Op.COST_SHIFT
-            // Do not partially execute a fused group. The normal loop can stop
-            // on the exact source instruction where the countdown expires.
-            if (checkpoints && remaining <= cost) return publish(store, frame, depth, pc, remaining)
-            if (checkpoints) remaining -= cost
             when (op) {
                 I32Op.ENTER -> Unit
                 I32Op.MOVE -> slots[base + dest] = slots[base + a]
                 I32Op.CONST -> slots[base + dest] = a
                 I32Op.CALL -> {
-                    if (depth + 1 == depthLimit || (checkpoints && store.hasPendingCheckpoint())) {
-                        return publish(store, frame, depth, pc, remaining + cost)
+                    if (a != 0) {
+                        val left = slots[base + (a and 255)]
+                        val right = if (word and I32Op.IMMEDIATE != 0) b else slots[base + b]
+                        slots[base + dest] = executeI32Binary(a ushr 8, left, right)
                     }
-                    if (checkpoints) remaining = interval
+                    if (depth + 1 == depthLimit || (checkpoints && signals.pending)) {
+                        val costBeforeCall = charged + (word shr I32Op.COST_SHIFT)
+                        return publish(store, frame, depth, pc, interval - costBeforeCall)
+                    }
+                    if (checkpoints) charged = 0
                     callers[depth++] = pc
                     val next = base + stride
                     if (parameters == 1) {
@@ -88,14 +102,17 @@ internal class I32Program(
                 }
                 I32Op.END_LOOP -> {
                     for (i in 0 until locals) store.localStack.setI32(frame.localsBase + i, slots[i])
-                    if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                    if (checkpoints) {
+                        store.instructionsUntilCheckpoint = interval - (charged + (word shr I32Op.COST_SHIFT))
+                    }
                     return true
                 }
                 I32Op.RETURN -> {
                     val result = slots[base + a]
+                    if (checkpoints) charged += word shr I32Op.COST_SHIFT
                     if (depth == 0) {
                         store.valueStack.addLastI32(result)
-                        if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                        if (checkpoints) store.instructionsUntilCheckpoint = interval - charged
                         return true
                     }
                     val caller = callers[--depth]
@@ -116,9 +133,16 @@ internal class I32Program(
                             val index = slots[base + a]
                             if (index in 0 until choices.lastIndex) choices[index] else choices.last()
                         } else b
-                        if (checkpoints && target <= pc) {
-                            if (store.hasPendingCheckpoint()) return publish(store, frame, depth, pc, remaining + cost)
-                            remaining = interval
+                        if (checkpoints) {
+                            if (target <= pc) {
+                                if (signals.pending) {
+                                    return publish(store, frame, depth, pc, interval - (charged + sites[pc].offset))
+                                }
+                                charged = if (op == I32Op.TABLE) -sites[target].offset else word shr I32Op.COST_SHIFT
+                            } else {
+                                charged += word shr I32Op.COST_SHIFT
+                                if (op == I32Op.TABLE) charged -= sites[target].offset
+                            }
                         }
                         pc = target
                         continue
@@ -135,7 +159,7 @@ internal class I32Program(
                     }
                     if (address < 0 || b > bytes.size - width || address > bytes.size - width - b) {
                         // Run the faulting operation in the normal interpreter for an exact trap.
-                        return publish(store, frame, depth, pc, remaining + cost)
+                        return publish(store, frame, depth, pc, interval - (charged + sites[pc].offset))
                     }
                     if (op == I32Op.LOAD) {
                         slots[base + dest] = load(bytes, opcode, address + b)
@@ -157,9 +181,15 @@ internal class I32Program(
                     if (word and I32Op.BRANCH == 0) {
                         slots[base + dest] = result
                     } else if (result != 0) {
-                        if (checkpoints && dest <= pc) {
-                            if (store.hasPendingCheckpoint()) return publish(store, frame, depth, pc, remaining + cost)
-                            remaining = interval
+                        if (checkpoints) {
+                            if (dest <= pc) {
+                                if (signals.pending) {
+                                    return publish(store, frame, depth, pc, interval - (charged + sites[pc].offset))
+                                }
+                                charged = word shr I32Op.COST_SHIFT
+                            } else {
+                                charged += word shr I32Op.COST_SHIFT
+                            }
                         }
                         pc = dest
                         continue
@@ -169,9 +199,6 @@ internal class I32Program(
             pc++
         }
     }
-
-    private fun Store.hasPendingCheckpoint(): Boolean =
-        storeCancellationPending || invocationCancellationPending || controller.pausePending
 
     private fun load(bytes: ByteArray, opcode: Int, address: Int): Int {
         val low = bytes[address].toInt()
