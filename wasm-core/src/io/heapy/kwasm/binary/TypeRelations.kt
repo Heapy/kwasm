@@ -2,11 +2,11 @@ package io.heapy.kwasm.binary
 
 /** Core GC/typed-reference subtyping over a validated module's type graph. */
 internal fun Module.isHeapSubtype(actual: HeapType, expected: HeapType): Boolean {
-    if (actual == expected) return true
+    if (actual == expected) return actual !is HeapType.Index || actual.value in types.indices
 
     if (actual is HeapType.Index) {
         if (expected is HeapType.Index) {
-            return hasDeclaredSupertype(actual.value, expected.value)
+            return anySupertype(actual.value) { it == expected.value }
         }
         return when (types.getOrNull(actual.value)) {
             is FuncType -> expected === HeapType.Func
@@ -79,7 +79,9 @@ internal fun valueTypeSubtypeAcross(
     expectedModule: Module?,
     expected: ValType,
 ): Boolean {
-    if (valueTypesEquivalent(actualModule, actual, expectedModule, expected)) return true
+    // Scalar types and the reference abbreviations are singletons. An indexed
+    // reference, even the very same object, still needs its module context.
+    if (actual === expected && actual !is RefType) return true
     val actualRef = normalizeRefType(actual) as? RefType ?: return false
     val expectedRef = normalizeRefType(expected) as? RefType ?: return false
     if (actualRef.nullable && !expectedRef.nullable) return false
@@ -88,28 +90,13 @@ internal fun valueTypeSubtypeAcross(
     val expectedHeap = expectedRef.heap
     return when {
         actualHeap is HeapType.Index && expectedHeap is HeapType.Index -> {
-            val actualTypes = actualModule?.types ?: return false
-            val expectedTypes = expectedModule?.types ?: return false
-            if (actualHeap.value !in actualTypes.indices || expectedHeap.value !in expectedTypes.indices) {
-                return false
-            }
-            val pending = ArrayDeque<Int>()
-            val visited = mutableSetOf<Int>()
-            pending.addLast(actualHeap.value)
-            while (pending.isNotEmpty()) {
-                val index = pending.removeLast()
-                if (!visited.add(index)) continue
-                if (
+            if (actualModule == null || expectedModule == null) return false
+            if (expectedHeap.value !in expectedModule.types.indices) return false
+            actualModule.anySupertype(actualHeap.value) { index ->
+                (actualModule === expectedModule && index == expectedHeap.value) ||
                     CrossModuleTypeEquivalence(actualModule, expectedModule)
                         .indexedType(index, expectedHeap.value)
-                ) {
-                    return true
-                }
-                actualTypes[index].supertypes.forEach { supertype ->
-                    if (supertype in actualTypes.indices) pending.addLast(supertype)
-                }
             }
-            false
         }
         actualHeap is HeapType.Index -> {
             val module = actualModule ?: return false
@@ -127,15 +114,34 @@ private class CrossModuleTypeEquivalence(
     private val leftModule: Module?,
     private val rightModule: Module?,
 ) {
-    private val compared: MutableSet<Pair<Int, Int>> = mutableSetOf()
+    // Most comparisons terminate without following an index. Allocate traversal
+    // state only when comparing distinct definitions, and never recurse on the
+    // host stack for a chain of references in a guest's type graph.
+    private class Work {
+        val seen = hashSetOf<Pair<Int, Int>>()
+        val pending = ArrayDeque<Pair<Int, Int>>()
+    }
+
+    private var work: Work? = null
 
     fun function(left: FuncType, right: FuncType): Boolean =
-        definitions(left, right)
+        definitions(left, right) && checkPending()
 
-    fun valueType(left: ValType, right: ValType): Boolean = value(left, right)
+    fun valueType(left: ValType, right: ValType): Boolean = value(left, right) && checkPending()
 
     fun indexedType(leftIndex: Int, rightIndex: Int): Boolean =
-        indexed(leftIndex, rightIndex)
+        indexed(leftIndex, rightIndex) && checkPending()
+
+    private fun checkPending(): Boolean {
+        val pending = work?.pending ?: return true
+        val leftTypes = checkNotNull(leftModule).types
+        val rightTypes = checkNotNull(rightModule).types
+        while (pending.isNotEmpty()) {
+            val (left, right) = pending.removeLast()
+            if (!definitions(leftTypes[left], rightTypes[right])) return false
+        }
+        return true
+    }
 
     private fun definitions(left: DefinedType, right: DefinedType): Boolean {
         if (left.isFinal != right.isFinal || left.supertypes.size != right.supertypes.size) {
@@ -195,14 +201,17 @@ private class CrossModuleTypeEquivalence(
         val leftTypes = leftModule?.types ?: return false
         val rightTypes = rightModule?.types ?: return false
         if (leftIndex !in leftTypes.indices || rightIndex !in rightTypes.indices) return false
+        if (leftModule === rightModule && leftIndex == rightIndex) return true
+        val state = work ?: Work().also { work = it }
         val pair = leftIndex to rightIndex
-        if (!compared.add(pair)) return true
-        return definitions(leftTypes[leftIndex], rightTypes[rightIndex])
+        if (state.seen.add(pair)) state.pending.addLast(pair)
+        return true
     }
 }
 
 internal fun normalizeRefType(type: ValType): ValType = when (type) {
-    is ValType.Ref -> RefType(type.heap, type.nullable)
+    ValType.Ref.FuncRef -> FuncRefType
+    ValType.Ref.ExternRef -> ExternRefType
     else -> type
 }
 
@@ -227,20 +236,14 @@ internal fun isAbstractHeapSubtype(actual: HeapType, expected: HeapType): Boolea
     }
 }
 
-private fun Module.hasDeclaredSupertype(actual: Int, expected: Int): Boolean {
-    if (actual == expected) return true
-    if (actual !in types.indices || expected !in types.indices) return false
-    val seen = mutableSetOf<Int>()
-    val pending = ArrayDeque<Int>()
-    pending.addLast(actual)
-    while (pending.isNotEmpty()) {
-        val current = pending.removeLast()
-        if (!seen.add(current)) continue
-        val supertypes = types[current].supertypes
-        if (expected in supertypes) return true
-        supertypes.forEach {
-            if (it in types.indices) pending.addLast(it)
-        }
+/** A valid definition has at most one supertype, always at an earlier index. */
+private inline fun Module.anySupertype(actual: Int, matches: (Int) -> Boolean): Boolean {
+    var current = actual
+    while (current in types.indices) {
+        if (matches(current)) return true
+        val parent = types[current].supertypes.singleOrNull() ?: break
+        if (parent >= current) break // Validation may still be checking this module.
+        current = parent
     }
     return false
 }
