@@ -68,14 +68,15 @@ CHASM_EXTERNAL_WORKLOADS = {
     "coremark": "PinnedChasmBenchmark.coreMark",
 }
 NFR_CHASM_WORKLOADS = frozenset(CANONICAL_EXTERNAL_WORKLOADS)
-COREMARK_FIXTURE_SHA256 = (
-    "77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a"
-)
-COREMARK_FIXED_ITERATIONS = 100
+UPSTREAM_LOCK = pathlib.Path(__file__).resolve().parents[1] / "upstreams.lock.json"
+SOURCES = json.loads(UPSTREAM_LOCK.read_text(encoding="utf-8"))["sources"]
+CHASM_VERSION = SOURCES["chasm"]["version"]
+COREMARK_FIXTURE_SHA256 = SOURCES["chasm"]["coreMarkFixture"]["sha256"]
+COREMARK_FIXED_ITERATIONS = SOURCES["chasm"]["coreMarkFixture"]["fixedIterations"]
 PINNED_EXTERNAL_COMMITS = {
-    "chasm": "bb24438fc665231d516db05f2fe702dbf6c76e24",
-    "chicory-interpreter": "e2e2e4058f49fbffeffc5ea92c54b41534cb45d3",
-    "chicory-compiler": "e2e2e4058f49fbffeffc5ea92c54b41534cb45d3",
+    "chasm": SOURCES["chasm"]["commit"],
+    "chicory-interpreter": SOURCES["chicory"]["commit"],
+    "chicory-compiler": SOURCES["chicory"]["commit"],
 }
 
 UNIT_TO_MS = {
@@ -253,7 +254,12 @@ def extract_external_comparisons(
     coremark_sha256: str,
     coremark_iterations: int,
     upstream_lock: str,
+    chasm_version: str,
 ) -> dict[str, Any]:
+    if chasm_version != CHASM_VERSION:
+        raise GateInputError(
+            f"Chasm dependency {chasm_version} differs from the pinned release {CHASM_VERSION}",
+        )
     report = _validate_normalized(report, "paired external comparison report")
     for field, value in (
         ("measurement command", measurement_command),
@@ -294,6 +300,7 @@ def extract_external_comparisons(
             "kwasmScoreMsPerOp": kwasm_score,
             "kwasmBenchmark": kwasm_name,
             "externalBenchmark": chasm_name,
+            "upstreamVersion": chasm_version,
             "upstreamCommit": PINNED_EXTERNAL_COMMITS["chasm"],
             "measurementCommand": measurement_command,
             "machine": machine,
@@ -536,7 +543,9 @@ def _external_gate(
     rows = []
     chasm_ratios: dict[str, float] = {}
     for record in records:
-        if not isinstance(record, dict) or record.get("target") != current_target:
+        if not isinstance(record, dict):
+            raise GateInputError("external comparison record must be an object")
+        if record.get("target") != current_target:
             continue
         runtime = record.get("runtime")
         workload = record.get("workload")
@@ -546,6 +555,8 @@ def _external_gate(
             raise GateInputError(
                 f"{runtime} record is not from the pinned upstream commit",
             )
+        if runtime == "chasm" and record.get("upstreamVersion", CHASM_VERSION) != CHASM_VERSION:
+            raise GateInputError("Chasm record has a different release version")
         for provenance_field in ("measurementCommand", "machine", "measuredAtUtc"):
             if not isinstance(record.get(provenance_field), str) or not record[provenance_field]:
                 raise GateInputError(
@@ -624,6 +635,11 @@ def _external_gate(
             },
         )
     complete = set(chasm_ratios) == NFR_CHASM_WORKLOADS
+    if comparisons.get("measurementStatus") == "measured" and not complete:
+        raise GateInputError(
+            f"measured comparison report is missing Chasm workloads for {current_target}: "
+            f"{sorted(NFR_CHASM_WORKLOADS.difference(chasm_ratios))}",
+        )
     geomean = (
         math.exp(
             sum(math.log(ratio) for ratio in chasm_ratios.values())
@@ -750,6 +766,7 @@ def _extract_external_command(arguments: argparse.Namespace) -> int:
         coremark_sha256=coremark_sha256,
         coremark_iterations=arguments.coremark_iterations,
         upstream_lock=arguments.upstream_lock,
+        chasm_version=arguments.chasm_version,
     )
     _write_json(arguments.output, result)
     print(
@@ -778,6 +795,7 @@ def _parser() -> argparse.ArgumentParser:
     extract_external.add_argument("--coremark-iterations", type=int, required=True)
     extract_external.add_argument("--measurement-command", required=True)
     extract_external.add_argument("--machine", required=True)
+    extract_external.add_argument("--chasm-version", required=True)
     extract_external.add_argument("--measured-at-utc")
     extract_external.add_argument(
         "--upstream-lock",

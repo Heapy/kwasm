@@ -68,6 +68,8 @@ jobs:
           :test-support-wat:jvmTest
           :benchmarks:jvmTest
           :benchmarks:performanceGateToolTest
+          :benchmarks:jvmSmokeBenchmark
+          :benchmarks:jvmHotSmokeBenchmark
           :tck:jvmTest
           :tck:verifyTckExclusions
           :tck:verifyWast2JsonExclusions

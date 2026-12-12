@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-08-18T00:00:00Z",
+  "capturedAtUtc": "2026-12-12T09:02:32Z",
   "assetsVendored": false,
   "sources": {
     "sightglass": {
@@ -15,7 +15,8 @@
     },
     "chasm": {
       "repository": "https://github.com/CharlieTap/chasm.git",
-      "commit": "bb24438fc665231d516db05f2fe702dbf6c76e24",
+      "version": "2.5.0",
+      "commit": "017ec970227496c58f1942adcdb5aa200732db26",
       "purpose": "informational and NFR-1 interpreter comparison",
       "coreMarkFixture": {
         "path": "benchmark/src/commonMain/resources/benchmark/coremark.wasm",

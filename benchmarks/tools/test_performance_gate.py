@@ -196,9 +196,7 @@ class PerformanceGateTest(unittest.TestCase):
                     "target": "jvm",
                     "workload": workload,
                     "scoreMsPerOp": 3.0,
-                    "upstreamCommit": (
-                        "bb24438fc665231d516db05f2fe702dbf6c76e24"
-                    ),
+                    "upstreamCommit": performance_gate.PINNED_EXTERNAL_COMMITS["chasm"],
                     "measurementCommand": "./gradlew benchmark",
                     "machine": "test machine",
                     "measuredAtUtc": "2026-07-18T00:00:00Z",
@@ -220,6 +218,19 @@ class PerformanceGateTest(unittest.TestCase):
         self.assertTrue(failed)
         self.assertEqual("fail", result["gates"][4]["status"])
 
+    def test_paired_report_rejects_an_unpinned_chasm_version(self):
+        with self.assertRaisesRegex(performance_gate.GateInputError, "Chasm dependency"):
+            performance_gate.extract_external_comparisons(
+                paired_external_normalized(),
+                measurement_command="./gradlew benchmark",
+                machine="test machine",
+                measured_at_utc="2026-12-12T00:00:00Z",
+                coremark_sha256=performance_gate.COREMARK_FIXTURE_SHA256,
+                coremark_iterations=performance_gate.COREMARK_FIXED_ITERATIONS,
+                upstream_lock="../upstreams.lock.json",
+                chasm_version="1.6.1",
+            )
+
     def test_paired_external_report_is_extracted_with_both_scores(self):
         comparisons = performance_gate.extract_external_comparisons(
             paired_external_normalized(),
@@ -229,6 +240,7 @@ class PerformanceGateTest(unittest.TestCase):
             coremark_sha256=performance_gate.COREMARK_FIXTURE_SHA256,
             coremark_iterations=performance_gate.COREMARK_FIXED_ITERATIONS,
             upstream_lock="../upstreams.lock.json",
+            chasm_version=performance_gate.CHASM_VERSION,
         )
 
         self.assertEqual("measured", comparisons["measurementStatus"])
@@ -239,6 +251,10 @@ class PerformanceGateTest(unittest.TestCase):
         )
         self.assertTrue(
             all(record["kwasmScoreMsPerOp"] > 0 for record in comparisons["records"]),
+        )
+        self.assertEqual(
+            {performance_gate.CHASM_VERSION},
+            {record["upstreamVersion"] for record in comparisons["records"]},
         )
         coremark = next(
             record
@@ -259,6 +275,7 @@ class PerformanceGateTest(unittest.TestCase):
             coremark_sha256=performance_gate.COREMARK_FIXTURE_SHA256,
             coremark_iterations=performance_gate.COREMARK_FIXED_ITERATIONS,
             upstream_lock="../upstreams.lock.json",
+            chasm_version=performance_gate.CHASM_VERSION,
         )
 
         result, failed = performance_gate.verify_report(
@@ -277,6 +294,33 @@ class PerformanceGateTest(unittest.TestCase):
             set(gate["measuredChasmWorkloads"]),
         )
 
+    def test_measured_comparisons_cannot_silently_disable_the_gate(self):
+        for field, value, message in (
+            ("target", "linuxX64", "missing Chasm workloads"),
+            ("upstreamVersion", "1.6.1", "release version"),
+            ("upstreamCommit", "0" * 40, "pinned upstream commit"),
+        ):
+            with self.subTest(field=field):
+                comparisons = performance_gate.extract_external_comparisons(
+                    paired_external_normalized(),
+                    measurement_command="./gradlew benchmark",
+                    machine="test machine",
+                    measured_at_utc="2026-07-18T00:00:00Z",
+                    coremark_sha256=performance_gate.COREMARK_FIXTURE_SHA256,
+                    coremark_iterations=performance_gate.COREMARK_FIXED_ITERATIONS,
+                    upstream_lock="../upstreams.lock.json",
+                    chasm_version=performance_gate.CHASM_VERSION,
+                )
+                comparisons["records"][0][field] = value
+                with self.assertRaisesRegex(performance_gate.GateInputError, message):
+                    performance_gate.verify_report(
+                        normalized(),
+                        baseline=None,
+                        external_comparisons=comparisons,
+                        max_regression_percent=10.0,
+                        enforce_snapshot_target=False,
+                    )
+
     def test_external_extraction_rejects_unpinned_coremark(self):
         with self.assertRaisesRegex(
             performance_gate.GateInputError,
@@ -290,6 +334,7 @@ class PerformanceGateTest(unittest.TestCase):
                 coremark_sha256="0" * 64,
                 coremark_iterations=performance_gate.COREMARK_FIXED_ITERATIONS,
                 upstream_lock="../upstreams.lock.json",
+                chasm_version=performance_gate.CHASM_VERSION,
             )
 
     def test_external_extraction_rejects_adaptive_coremark_work(self):
@@ -305,6 +350,7 @@ class PerformanceGateTest(unittest.TestCase):
                 coremark_sha256=performance_gate.COREMARK_FIXTURE_SHA256,
                 coremark_iterations=0,
                 upstream_lock="../upstreams.lock.json",
+                chasm_version=performance_gate.CHASM_VERSION,
             )
 
     def test_paired_external_gate_rejects_tampered_coremark_provenance(self):
@@ -316,6 +362,7 @@ class PerformanceGateTest(unittest.TestCase):
             coremark_sha256=performance_gate.COREMARK_FIXTURE_SHA256,
             coremark_iterations=performance_gate.COREMARK_FIXED_ITERATIONS,
             upstream_lock="../upstreams.lock.json",
+            chasm_version=performance_gate.CHASM_VERSION,
         )
         coremark = next(
             record
@@ -345,6 +392,7 @@ class PerformanceGateTest(unittest.TestCase):
             coremark_sha256=performance_gate.COREMARK_FIXTURE_SHA256,
             coremark_iterations=performance_gate.COREMARK_FIXED_ITERATIONS,
             upstream_lock="../upstreams.lock.json",
+            chasm_version=performance_gate.CHASM_VERSION,
         )
         coremark = next(
             record
@@ -375,9 +423,7 @@ class PerformanceGateTest(unittest.TestCase):
                     "target": "jvm",
                     "workload": "fib35",
                     "scoreMsPerOp": 10.0,
-                    "upstreamCommit": (
-                        "bb24438fc665231d516db05f2fe702dbf6c76e24"
-                    ),
+                    "upstreamCommit": performance_gate.PINNED_EXTERNAL_COMMITS["chasm"],
                     "measurementCommand": "./gradlew benchmark",
                     "machine": "test machine",
                     "measuredAtUtc": "2026-07-18T00:00:00Z",

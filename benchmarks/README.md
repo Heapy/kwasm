@@ -84,6 +84,10 @@ task selects the report produced by the latest benchmark run. Normalized
 history records and gate reports are written below
 `benchmarks/build/performance/`.
 
+The JVM smoke profiles run together in CI. Gradle serializes profiles that
+share JMH's lock and verifies that each run wrote a fresh JSON report with
+measurements. A lock conflict from another process fails the task.
+
 The gate enforces:
 
 - `SUSP-5`: geomean(enabled / compiled-out-equivalent) ≤ 1.05 across fib,
@@ -114,16 +118,18 @@ No third-party benchmark binary is vendored. Repositories and immutable
 commits for Sightglass methodology, EEMBC CoreMark, Chasm, Chicory, and
 Wasmtime are in `upstreams.lock.json`. EEMBC distributes CoreMark under
 Apache-2.0 together with its acceptable-use and result-disclosure terms. The
-comparison uses the exact `coremark.wasm` fixture shipped by Chasm 1.6.1,
-records the commit that introduced it, and rejects any bytes whose SHA-256 is
-not the locked value.
+comparison uses the exact `coremark.wasm` fixture from the locked Chasm
+release. Gradle passes the catalog version to the reporting tool. A mismatch
+with the release in the lock file fails extraction, as does a different
+fixture checksum.
 The fixture normally calibrates a different iteration count for each runtime,
 which is not comparable as wall time. The paired harness instead writes the
 same 100 iterations into both instances and supplies a deterministic 10-second
 guest clock interval. The guest score remains a checksum/validity assertion;
 `kotlinx-benchmark` measures the real wall time for the identical fixed work.
 
-Prepare the immutable Chasm checkout:
+Download just the pinned Wasm fixture. The script rechecks the SHA-256 of
+the cached bytes on each invocation and leaves local Chasm checkouts alone.
 
 ```shell
 export KWASM_COREMARK_WASM="$(scripts/prepare-benchmark-upstreams.sh)"
