@@ -19,6 +19,8 @@ import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.binary.frozen
+import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.binary.functionTypesEquivalent
 import io.heapy.kwasm.binary.normalizeRefType
 import io.heapy.kwasm.binary.valueTypeSubtypeAcross
@@ -45,6 +47,13 @@ public class Instance(
     public constructor(module: Module, imports: ResolvedImports = ResolvedImports()) :
         this(Store(), module, imports)
 
+    // An instance can only point to already constructed instances. Freeze the
+    // bindings and remember the terminal address of each alias once, at link
+    // time. Plain host imports need no address table.
+    private val targets = if (imports.functions.any { it.guestAddress != null }) {
+        arrayOfNulls<GuestFunctionAddress>(imports.functions.size)
+    } else null
+
     private val importsValidated: Unit = validateResolvedImports()
 
     internal val flatDirectCalls: FlatDirectCallTable? =
@@ -69,7 +78,7 @@ public class Instance(
 
     public fun isImportedFunction(absIndex: Int): Boolean = absIndex < imports.functions.size
 
-    internal fun importedFunction(absIndex: Int): HostImport = imports.functions[absIndex]
+    internal fun guestTarget(importIndex: Int): GuestFunctionAddress? = targets?.get(importIndex)
 
     private fun buildFlatDirectCallTable(): FlatDirectCallTable {
         val importedFunctionCount = imports.functions.size
@@ -125,10 +134,13 @@ public class Instance(
             when (val desc = import.desc) {
                 is ImportDesc.Function -> {
                     val expected = module.functionTypeByTypeIndex(desc.typeIndex)
-                    val resolved = imports.functions[functionIndex++]
-                    val actual = resolved.type
-                    val actualModule = resolved.resolvedTypeContext()
-                    if (!functionTypesEquivalent(module, expected, actualModule, actual)) {
+                    val index = functionIndex++
+                    val resolved = imports.functions[index]
+                    resolved.guestAddress?.let { address ->
+                        checkNotNull(targets)[index] = resolveAlias(import, address, resolved.type)
+                    }
+                    val actual = functionType(index)
+                    if (!functionTypeMatches(functionTypeContext(index), actual, module, expected)) {
                         incompatibleImport(import, expected, actual)
                     }
                 }
@@ -198,6 +210,28 @@ public class Instance(
                 }
             }
         }
+    }
+
+    private fun resolveAlias(
+        import: Import,
+        address: GuestFunctionAddress,
+        signature: FuncType,
+    ): GuestFunctionAddress {
+        if (address.instance.store !== store) {
+            throw LinkException("guest function belongs to another store", import.module, import.field)
+        }
+        val target = address.instance
+        val index = address.functionIndex
+        if (index !in 0 until target.functionCount) {
+            throw LinkException("unknown guest function $index", import.module, import.field)
+        }
+        val terminal = if (target.isImportedFunction(index)) target.guestTarget(index) ?: address else address
+        val context = terminal.instance.functionTypeContext(terminal.functionIndex)
+        val type = terminal.instance.functionType(terminal.functionIndex)
+        if (signature !== type && !functionTypesEquivalent(context, signature, context, type)) {
+            incompatibleImport(import, type, signature)
+        }
+        return terminal
     }
 
     private fun validateImportCount(kind: String, expected: Int, actual: Int) {
@@ -316,33 +350,20 @@ public class Instance(
     public fun functionType(absIndex: Int): FuncType {
         val imported = imports.functions
         return if (absIndex < imported.size) {
-            imported[absIndex].type
+            val target = guestTarget(absIndex)
+            if (target == null) imported[absIndex].type else target.instance.functionType(target.functionIndex)
         } else {
             val local = module.functions[absIndex - imported.size]
             module.functionTypeByTypeIndex(local.typeIndex)
         }
     }
 
-    /**
-     * Module whose type-index space owns [functionType]'s indexed references.
-     *
-     * Imported guest functions can be re-exported through arbitrarily long
-     * alias chains, so resolve this iteratively just like the interpreter's
-     * call path. A host signature has no module-relative type context unless
-     * the linker retained one while adapting a cross-store guest export.
-     */
+    /** Module whose type-index space owns [functionType]'s indexed references. */
     internal fun functionTypeContext(absIndex: Int): Module? {
-        var currentInstance = this
-        var currentIndex = absIndex
-        val visited = mutableSetOf<GuestFunctionAddress>()
-        while (currentInstance.isImportedFunction(currentIndex)) {
-            val imported = currentInstance.importedFunction(currentIndex)
-            val guest = imported.guestAddress ?: return imported.typeContext
-            if (!visited.add(guest)) return null
-            currentInstance = guest.instance
-            currentIndex = guest.functionIndex
-        }
-        return currentInstance.module
+        if (absIndex !in 0 until functionCount) throw LinkException("unknown guest function $absIndex")
+        if (!isImportedFunction(absIndex)) return module
+        val target = guestTarget(absIndex) ?: return imports.functions[absIndex].typeContext
+        return target.instance.functionTypeContext(target.functionIndex)
     }
 
     /** Call a host-imported function by absolute index. */
@@ -666,15 +687,26 @@ private fun StorageType.snapshotValueType(): ValType = when (this) {
     is StorageType.Value -> type
 }
 
-/** Resolved imports supplied by the host (or linking other instances). */
+/**
+ * Resolved imports supplied by the host or linker. Each binding list is copied
+ * on construction. The imported objects themselves keep their original identity.
+ */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class ResolvedImports(
-    public val functions: List<HostImport> = emptyList(),
-    public val memories: List<MemoryInstance> = emptyList(),
-    public val tables: List<TableInstance> = emptyList(),
-    public val globals: List<GlobalInstance> = emptyList(),
-    public val tags: List<TagInstance> = emptyList(),
-)
+    functions: List<HostImport> = emptyList(),
+    memories: List<MemoryInstance> = emptyList(),
+    tables: List<TableInstance> = emptyList(),
+    globals: List<GlobalInstance> = emptyList(),
+    tags: List<TagInstance> = emptyList(),
+) {
+    public val functions: List<HostImport> = functions.freezeBindings()
+    public val memories: List<MemoryInstance> = memories.freezeBindings()
+    public val tables: List<TableInstance> = tables.freezeBindings()
+    public val globals: List<GlobalInstance> = globals.freezeBindings()
+    public val tags: List<TagInstance> = tags.freezeBindings()
+}
+
+private fun <T> List<T>.freezeBindings(): List<T> = if (isEmpty()) emptyList() else frozen()
 
 /**
  * Host-provided function callable from WebAssembly. The host may trap by
@@ -731,10 +763,13 @@ private class CallerAwareHostFunctionAdapter(
 /** Result of a host function that may have a typed signature. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class HostImport(
-    public val type: FuncType,
+    type: FuncType,
     public val guestAddress: GuestFunctionAddress? = null,
     public val fn: HostFunction,
 ) {
+    // Module-owned declarations are already frozen and carry group identity.
+    public val type: FuncType = if (type.definitionIndex >= 0) type else type.frozenAt(-1)
+
     internal var typeContext: Module? = null
         private set
 

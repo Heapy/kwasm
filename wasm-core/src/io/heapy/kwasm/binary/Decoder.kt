@@ -152,7 +152,6 @@ public class ModuleDecoder(
             } else {
                 1
             }
-            if (groupSize == 0) r.fail("recursive type group must not be empty")
             checkDeclaredLimit(
                 "types",
                 module.types.size.toLong() + groupSize.toLong(),

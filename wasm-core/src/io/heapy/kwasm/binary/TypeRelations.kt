@@ -6,7 +6,10 @@ internal fun Module.isHeapSubtype(actual: HeapType, expected: HeapType): Boolean
 
     if (actual is HeapType.Index) {
         if (expected is HeapType.Index) {
-            return anySupertype(actual.value) { it == expected.value }
+            if (expected.value !in types.indices) return false
+            return anySupertype(actual.value) {
+                it == expected.value || CrossModuleTypeEquivalence(this, this).indexedType(it, expected.value)
+            }
         }
         return when (types.getOrNull(actual.value)) {
             is FuncType -> expected === HeapType.Func
@@ -52,12 +55,36 @@ internal fun Module.isValueSubtype(actual: ValType, expected: ValType): Boolean 
 }
 
 /**
+ * Function imports and calls accept a declared subtype. A signature provided
+ * by a host has no enclosing declaration to supply a supertype chain.
+ * Tag imports continue to require equivalence in both directions.
+ */
+internal fun functionTypeMatches(
+    actualModule: Module?,
+    actual: FuncType,
+    expectedModule: Module,
+    expected: FuncType,
+): Boolean {
+    if (actual === expected && actualModule === expectedModule) return true
+    if (actualModule == null || actual.supertypes.isEmpty() ||
+        actualModule.types.getOrNull(actual.definitionIndex) !== actual
+    ) {
+        return functionTypesEquivalent(actualModule, actual, expectedModule, expected)
+    }
+    return actualModule.anySupertype(actual.definitionIndex) { index ->
+        val candidate = actualModule.types[index] as? FuncType ?: return@anySupertype false
+        functionTypesEquivalent(actualModule, candidate, expectedModule, expected)
+    }
+}
+
+/**
  * Structural recursive-type equivalence across two module type-index spaces.
  *
  * Raw Kotlin data-class equality is insufficient here because an indexed
  * reference in one module may denote the same recursive shape at a different
- * numeric index in another module. The coinductive pair set also makes this
- * total for mutually recursive function/GC types.
+ * numeric index in another module. A definition denotes a position in a
+ * whole recursion group. References inside it use relative positions, while
+ * references to earlier groups compare their definitions.
  */
 internal fun functionTypesEquivalent(
     leftModule: Module?,
@@ -124,8 +151,27 @@ private class CrossModuleTypeEquivalence(
 
     private var work: Work? = null
 
-    fun function(left: FuncType, right: FuncType): Boolean =
-        definitions(left, right) && checkPending()
+    private var leftStart = 0
+    private var rightStart = 0
+    private var groupSize = 0
+
+    fun function(left: FuncType, right: FuncType): Boolean {
+        val l = left.definitionIndex
+        val r = right.definitionIndex
+        if (l >= 0 && r >= 0 && leftModule?.types?.getOrNull(l) === left &&
+            rightModule?.types?.getOrNull(r) === right
+        ) {
+            if (leftModule === rightModule && l == r) return true
+            if (leftModule.groupAt(l) != null || rightModule.groupAt(r) != null) {
+                return indexedType(l, r)
+            }
+            leftStart = l
+            rightStart = r
+            groupSize = 1
+        }
+        // Host-provided signatures need not be declarations in a module.
+        return definitions(left, right) && checkPending()
+    }
 
     fun valueType(left: ValType, right: ValType): Boolean = value(left, right) && checkPending()
 
@@ -134,11 +180,16 @@ private class CrossModuleTypeEquivalence(
 
     private fun checkPending(): Boolean {
         val pending = work?.pending ?: return true
-        val leftTypes = checkNotNull(leftModule).types
-        val rightTypes = checkNotNull(rightModule).types
+        val left = checkNotNull(leftModule)
+        val right = checkNotNull(rightModule)
         while (pending.isNotEmpty()) {
-            val (left, right) = pending.removeLast()
-            if (!definitions(leftTypes[left], rightTypes[right])) return false
+            val (l, r) = pending.removeLast()
+            leftStart = l
+            rightStart = r
+            groupSize = left.groupAt(l)?.size ?: 1
+            for (offset in 0 until groupSize) {
+                if (!definitions(left.types[l + offset], right.types[r + offset])) return false
+            }
         }
         return true
     }
@@ -201,9 +252,22 @@ private class CrossModuleTypeEquivalence(
         val leftTypes = leftModule?.types ?: return false
         val rightTypes = rightModule?.types ?: return false
         if (leftIndex !in leftTypes.indices || rightIndex !in rightTypes.indices) return false
+        val leftOffset = leftIndex - leftStart
+        val rightOffset = rightIndex - rightStart
+        if (leftOffset in 0 until groupSize || rightOffset in 0 until groupSize) {
+            // A bound variable and a reference to a preceding definition are
+            // different even if both indexes resolve to the same module type.
+            return leftOffset == rightOffset
+        }
         if (leftModule === rightModule && leftIndex == rightIndex) return true
+        val leftGroup = leftModule.groupAt(leftIndex)
+        val rightGroup = rightModule.groupAt(rightIndex)
+        if (leftGroup?.size != rightGroup?.size) return false
+        val l = leftGroup?.startTypeIndex ?: leftIndex
+        val r = rightGroup?.startTypeIndex ?: rightIndex
+        if (leftIndex - l != rightIndex - r) return false
         val state = work ?: Work().also { work = it }
-        val pair = leftIndex to rightIndex
+        val pair = l to r
         if (state.seen.add(pair)) state.pending.addLast(pair)
         return true
     }
