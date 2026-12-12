@@ -4,22 +4,22 @@ The harness consumes JSON and assets from WABT `wast2json` and wasm-tools
 `json-from-wast`.
 The upstream WebAssembly spec corpus is intentionally not vendored.
 
-Run the JVM adapter against an existing checkout:
+To reproduce the pinned JVM run, use the spec and WABT revisions listed
+below. Stage the supported scripts in an empty directory. The wasm-tools
+helper verifies the downloaded archive against its SHA-256 checksum.
 
 ```shell
-./gradlew :tck:jvmTest \
-  -Pkwasm.tck.wastDir=/path/to/spec/test/core \
+python3 scripts/pinned_wasm.py /path/to/spec/test/core build/spec-core-wg3
+./gradlew :tck:verifyWast2JsonExclusions :tck:jvmTest \
+  -Pkwasm.tck.wastDir="$PWD/build/spec-core-wg3" \
+  -Pkwasm.tck.converterExclusions=wg-3.0-core \
+  -Pkwasm.tck.wasmTools="$(bash scripts/prepare-wasm-tools.sh)" \
   -Pkwasm.wabt.wast2json=/path/to/wast2json
 ```
 
-For all 97 top-level `wg-3.0` scripts, add both of the following arguments.
-The helper downloads the pinned archive on macOS or Linux, checks its SHA-256
-and prints the path to the executable.
-
-```shell
--Pkwasm.tck.converterExclusions=wg-3.0 \
--Pkwasm.tck.wasmTools="$(bash scripts/prepare-wasm-tools.sh)"
-```
+For a directory containing only the 97 top-level scripts, keep the
+`wg-3.0` converter profile. The `wg-3.0-core` profile also includes the
+95 scripts from the five supported subdirectories.
 
 The WABT issue list is specific to the pinned corpus. Without an
 explicit baseline, every discovered script must be accepted by the configured
@@ -86,11 +86,10 @@ Every non-comment exclusion has the strict format
 `relative/test.wast[:command-line] https://issue-tracker/.../issues/123`; the
 build rejects untracked skips.
 
-The converter issue list in `src/commonMain/resources/converter-exclusions/wabt.txt`
-names the eight `wg-3.0` scripts the pinned WABT parser cannot consume.
-`annotations.wast`, `instance.wast`, `memory.wast`, `ref_null.wast`,
-`table.wast`, `type-canon.wast`, `type-equivalence.wast`, and `type-rec.wast`.
-The pinned workflow uses wasm-tools only for this list. Local runs that
+The converter issue lists in `src/commonMain/resources/converter-exclusions/`
+track scripts the pinned WABT parser cannot consume. `wabt.txt` covers
+eight top-level scripts. `wabt-extensions.txt` covers 20 scripts in the
+subdirectories. The pinned workflow uses wasm-tools only for these scripts. Local runs that
 supply `kwasm.tck.converterExclusions` alone skip these scripts and report
 the reduced coverage in the conversion summary.
 
@@ -135,20 +134,22 @@ checkout:
 - wasm-tools release `1.264.0` with per-platform archive checksums
 - wasi-testsuite at `caf3b66fa3457cc17156864d971387a7e9f5933b`
 
-Each build stages the 97 top-level `test/core` scripts. WABT converts 89.
-wasm-tools converts the eight remaining scripts. The workflow rechecks
-that WABT still fails on each of them. Nested proposal directories fall outside this gate.
+Each build stages the 97 top-level scripts plus 8 bulk-memory, 4 exception,
+17 GC, 25 memory64 and 41 multi-memory scripts. SIMD and relaxed SIMD are
+deferred. WABT converts 164 scripts and wasm-tools converts the 28 remaining
+scripts. The workflow rechecks that WABT still fails on each of them and
+verifies the manifest count for each directory.
 
 The workflow runs both suites on JVM, Linux x64, Linux arm64, macOS arm64
 and the arm64 iOS simulator. It checks the following counts separately for
 each target with `scripts/verify-pinned-results.py`. A missing summary,
 partial run or unexpected exclusion fails the job.
 
-- 21,228 Wasm commands across all 97 generated manifests.
+- 39,132 Wasm commands across all 192 generated manifests.
 - All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures.
 
-For the pinned corpus, the JVM also runs the 21,228 commands a second time.
-The test composes 1,036 text modules with kwasm's WAT helper, including
+For the pinned corpus, the JVM also runs the 39,132 commands a second time.
+The test composes 1,658 text modules with kwasm's WAT helper, including
 the implicit module in `inline-module.wast`. Binary modules and assets for
 negative assertions still come from the reference converters. The second pass uses the same
 assertions and exclusions, with a separate count check.

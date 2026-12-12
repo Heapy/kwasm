@@ -55,6 +55,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
 
+      - name: Test pinned conformance coverage checks
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Run focused JVM checks
         run: >-
           ./gradlew --stacktrace

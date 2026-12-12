@@ -4,6 +4,8 @@ import argparse
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from pinned_wasm import inventory
+
 
 def test_output(target, test_class):
     if target == "linuxArm64":
@@ -18,15 +20,18 @@ def test_output(target, test_class):
 
 
 def verify_conversion():
-    lines = Path("wasm-tck/build/generated/tck/_conversion-summary.txt").read_text().splitlines()
+    root = Path("wasm-tck/build/generated/tck")
+    inventory(root, "json")
+    lines = (root / "_conversion-summary.txt").read_text().splitlines()
     for expected in (
-        "source scripts: 97",
-        "converted scripts: 97",
-        "converted by WABT: 89",
-        "converted by wasm-tools: 8",
+        "source scripts: 192",
+        "converted scripts: 192",
+        "converted by WABT: 164",
+        "converted by wasm-tools: 28",
         "converter-excluded scripts (not executed): 0",
     ):
-        if lines.count(expected) != 1:
+        key = expected.partition(":")[0] + ":"
+        if [line for line in lines if line.startswith(key)] != [expected]:
             raise SystemExit(f"unexpected pinned corpus conversion. Expected {expected}")
 
 
@@ -34,8 +39,8 @@ def verify(target):
     native = "" if target == "jvmTest" else "Native "
     expected = {
         "GeneratedSpecCorpus": (
-            f"kwasm generated {native}TCK: 97 manifest(s), 21228 command(s), "
-            "21228 passed, 0 failed, 0 excluded, 0 manifest error(s)"
+            f"kwasm generated {native}TCK: 192 manifest(s), 39132 command(s), "
+            "39132 passed, 0 failed, 0 excluded, 0 manifest error(s)"
         ),
         "ConfiguredWasiTestsuite": (
             "kwasm official WASI Preview 1: 72 fixture(s), 72 passed, 0 failed, 0 excluded"
@@ -43,7 +48,7 @@ def verify(target):
     }
     checks = list(expected.items())
     if target == "jvmTest":
-        checks.append(("GeneratedSpecCorpus", "kwasm WAT composer: 1036 module(s), 21228 commands passed"))
+        checks.append(("GeneratedSpecCorpus", "kwasm WAT composer: 1658 module(s), 39132 commands passed"))
     for test_class, summary in checks:
         lines = test_output(target, test_class).splitlines()
         if lines.count(summary) != 1:
