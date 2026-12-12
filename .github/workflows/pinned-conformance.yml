@@ -56,18 +56,13 @@ jobs:
           fetch-depth: 1
           submodules: recursive
 
-      - name: Verify pins and stage the top-level Wasm 3.0 core corpus
+      - name: Verify pins and stage the Wasm 3.0 core corpus
         shell: bash
         run: |
           set -euo pipefail
           test "$(git -C upstream/spec rev-parse HEAD)" = "$SPEC_COMMIT"
           test "$(git -C upstream/wabt rev-parse HEAD)" = "$WABT_COMMIT"
-          mkdir -p upstream/spec-core-wg3
-          for source_script in upstream/spec/test/core/*.wast; do
-            cp "$source_script" upstream/spec-core-wg3/
-          done
-          staged_scripts=(upstream/spec-core-wg3/*.wast)
-          test "${#staged_scripts[@]}" = "97"
+          python3 scripts/pinned_wasm.py upstream/spec/test/core upstream/spec-core-wg3
 
       - name: Check out pinned official WASI testsuite
         uses: actions/checkout@v7
@@ -132,7 +127,7 @@ jobs:
             "${tasks[@]}" \
             -Pkwasm.wasi.testsuiteDir="$GITHUB_WORKSPACE/upstream/wasi-testsuite" \
             -Pkwasm.tck.wastDir="$GITHUB_WORKSPACE/upstream/spec-core-wg3" \
-            -Pkwasm.tck.converterExclusions=wg-3.0 \
+            -Pkwasm.tck.converterExclusions=wg-3.0-core \
             -Pkwasm.tck.wasmTools="$wasm_tools" \
             -Pkwasm.wabt.wast2json="$GITHUB_WORKSPACE/upstream/wabt/build/wast2json" \
             2>&1 | tee "artifacts/${{ matrix.id }}.log"
@@ -166,9 +161,9 @@ jobs:
             echo "- WebAssembly spec: \`$SPEC_TAG\` at \`$SPEC_COMMIT\`"
             echo "- WABT: \`$WABT_COMMIT\`"
             echo "- wasi-testsuite: \`$WASI_TESTSUITE_COMMIT\`"
-            echo "- Scope: 97 top-level core scripts and 72 Preview 1 fixtures"
+            echo "- Scope: 192 core scripts across six directories and 72 Preview 1 fixtures"
             if test -s artifacts/wasm-tools.txt; then
-              echo "- $(cat artifacts/wasm-tools.txt) converts the eight scripts unsupported by WABT."
+              echo "- $(cat artifacts/wasm-tools.txt) converts the 28 scripts unsupported by WABT."
             fi
             if test -f artifacts/counts.md; then
               cat artifacts/counts.md

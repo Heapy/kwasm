@@ -31,7 +31,14 @@ private data class ConverterExclusion(
 private object ConverterExclusionManifest {
     private val windowsAbsolutePath = Regex("^[A-Za-z]:/")
 
-    fun parse(file: File): List<ConverterExclusion> {
+    fun parse(files: Set<File>): List<ConverterExclusion> {
+        val entries = files.flatMap(::parseFile).sortedBy(ConverterExclusion::script)
+        val duplicate = entries.zipWithNext().firstOrNull { (a, b) -> a.script == b.script }
+        check(duplicate == null) { "Duplicate converter exclusion '${duplicate?.first?.script}'" }
+        return entries
+    }
+
+    private fun parseFile(file: File): List<ConverterExclusion> {
         val entries = file.readLines().mapIndexedNotNull { index, source ->
             val line = source.trim()
             if (line.isEmpty() || line.startsWith("#")) return@mapIndexedNotNull null
@@ -62,11 +69,6 @@ private object ConverterExclusionManifest {
                 "${file.path}:${index + 1}: converter exclusion must carry an HTTPS issue link"
             }
             ConverterExclusion(script, issueUrl)
-        }
-        val duplicate = entries.groupBy(ConverterExclusion::script).entries
-            .firstOrNull { it.value.size > 1 }
-        check(duplicate == null) {
-            "${file.path}: duplicate converter exclusion '${duplicate?.key}'"
         }
         check(entries.map(ConverterExclusion::script) == entries.map(ConverterExclusion::script).sorted()) {
             "${file.path}: converter exclusions must be sorted by script path"
@@ -118,10 +120,9 @@ abstract class Wast2JsonTask @Inject constructor(
     @get:Input
     abstract val wast2jsonArguments: ListProperty<String>
 
-    @get:InputFile
-    @get:Optional
+    @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val converterExclusions: RegularFileProperty
+    abstract val converterExclusions: ConfigurableFileCollection
 
     @get:InputFile
     @get:Optional
@@ -142,12 +143,7 @@ abstract class Wast2JsonTask @Inject constructor(
         check(outputRoot.deleteRecursively() || !outputRoot.exists()) {
             "Could not clear stale generated TCK output at ${outputRoot.absolutePath}"
         }
-        val exclusions =
-            if (converterExclusions.isPresent) {
-                ConverterExclusionManifest.parse(converterExclusions.get().asFile)
-            } else {
-                emptyList()
-            }
+        val exclusions = ConverterExclusionManifest.parse(converterExclusions.files)
         if (!inputDirectory.isPresent) {
             logger.lifecycle(
                 "No TCK corpus configured; set -Pkwasm.tck.wastDir=/path/to/spec/test/core " +
@@ -274,9 +270,9 @@ abstract class Wast2JsonTask @Inject constructor(
 abstract class VerifyWast2JsonExclusionsTask @Inject constructor(
     private val execOperations: ExecOperations,
 ) : DefaultTask() {
-    @get:InputFile
+    @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val converterExclusions: RegularFileProperty
+    abstract val converterExclusions: ConfigurableFileCollection
 
     @get:InputDirectory
     @get:Optional
@@ -291,8 +287,7 @@ abstract class VerifyWast2JsonExclusionsTask @Inject constructor(
 
     @TaskAction
     fun verify() {
-        val manifestFile = converterExclusions.get().asFile
-        val entries = ConverterExclusionManifest.parse(manifestFile)
+        val entries = ConverterExclusionManifest.parse(converterExclusions.files)
         if (!inputDirectory.isPresent) {
             logger.lifecycle(
                 "Verified ${entries.size} converter exclusion(s) for format and uniqueness; " +
@@ -475,8 +470,13 @@ val configuredWast2JsonArguments = providers.gradleProperty("kwasm.wabt.argument
             .filter(String::isNotEmpty)
     }
     .orElse(wasm3Wast2JsonArguments)
-val converterExclusionManifest =
-    layout.projectDirectory.file("src/commonMain/resources/converter-exclusions/wabt.txt")
+val converterManifests = buildList {
+    val directory = layout.projectDirectory.dir("src/commonMain/resources/converter-exclusions")
+    add(directory.file("wabt.txt"))
+    if (configuredConverterExclusions.orNull == "wg-3.0-core" || !configuredTckCorpus.isPresent) {
+        add(directory.file("wabt-extensions.txt"))
+    }
+}
 
 val generateWastJson = tasks.register<Wast2JsonTask>("generateWastJson") {
     group = "verification"
@@ -495,10 +495,10 @@ val generateWastJson = tasks.register<Wast2JsonTask>("generateWastJson") {
         }
     }
     configuredConverterExclusions.orNull?.let { baseline ->
-        check(baseline == "wg-3.0") {
-            "kwasm.tck.converterExclusions supports only the checked-in 'wg-3.0' manifest"
+        check(baseline == "wg-3.0" || baseline == "wg-3.0-core") {
+            "kwasm.tck.converterExclusions must be 'wg-3.0' or 'wg-3.0-core'"
         }
-        converterExclusions.set(converterExclusionManifest)
+        converterExclusions.from(converterManifests)
     }
     // Enable the proposals in kwasm's Wasm 3.0 baseline explicitly. Using
     // --enable-all would also opt into unrelated experimental binary formats
@@ -545,7 +545,7 @@ tasks.named<Test>("jvmTest") {
             "kwasm.tck.generatedDir",
             generatedDirectory.get().asFile.absolutePath,
         )
-        if (configuredConverterExclusions.orNull == "wg-3.0") {
+        if (configuredConverterExclusions.isPresent) {
             val sources = rootProject.file(configuredTckCorpus.get())
             inputs.dir(sources)
                 .withPropertyName("kwasm.tck.composerSources")
@@ -629,7 +629,7 @@ val verifyWast2JsonExclusions =
         group = "verification"
         description =
             "Reject malformed, missing, or now-convertible whole-script WABT exclusions"
-        converterExclusions.set(converterExclusionManifest)
+        converterExclusions.from(converterManifests)
         configuredTckCorpus.orNull?.let { corpusPath ->
             inputDirectory.set(rootProject.file(corpusPath))
         }

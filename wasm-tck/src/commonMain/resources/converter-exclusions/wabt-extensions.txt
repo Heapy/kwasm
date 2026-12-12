@@ -1,0 +1,23 @@
+# WABT parser issues in subdirectories of the pinned wg-3.0 suite.
+# The same pins and staleness checks as wabt.txt apply. wasm-tools converts
+# every script below for the full pinned run.
+exceptions/tag.wast https://github.com/WebAssembly/wabt/issues/1874
+exceptions/try_table.wast https://github.com/WebAssembly/wabt/issues/2459
+gc/array.wast https://github.com/WebAssembly/wabt/issues/1874
+gc/array_copy.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/array_fill.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/array_init_data.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/array_init_elem.wast https://github.com/WebAssembly/wabt/issues/1874
+gc/array_new_data.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/array_new_elem.wast https://github.com/WebAssembly/wabt/issues/1874
+gc/br_on_cast.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/br_on_cast_fail.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/extern.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/i31.wast https://github.com/WebAssembly/wabt/issues/1874
+gc/ref_cast.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/ref_eq.wast https://github.com/WebAssembly/wabt/issues/1874
+gc/ref_test.wast https://github.com/WebAssembly/wabt/issues/2911
+gc/struct.wast https://github.com/WebAssembly/wabt/issues/1874
+gc/type-subtyping.wast https://github.com/WebAssembly/wabt/issues/1874
+memory64/memory64.wast https://github.com/WebAssembly/wabt/issues/2666
+memory64/table64.wast https://github.com/WebAssembly/wabt/issues/2666
