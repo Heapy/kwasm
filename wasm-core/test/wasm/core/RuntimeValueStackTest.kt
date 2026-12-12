@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class RuntimeValueStackTest {
     @Test
@@ -75,5 +76,60 @@ class RuntimeValueStackTest {
         assertEquals(1, stack.size)
         assertSame(kept, stack.last())
         assertFailsWith<IllegalStateException> { stack.dropLast(2) }
+    }
+
+    @Test
+    fun reserveGrowsTheBackingArraysAndLeavesSizeAlone() {
+        val stack = RuntimeValueStack(initialCapacity = 4)
+        stack.addLastI32(7)
+
+        stack.reserve(100)
+
+        assertEquals(1, stack.size)
+        assertEquals(Value.I32(7), stack.last())
+        assertTrue(stack.capacity >= 100, "capacity ${stack.capacity} is below the reservation")
+
+        stack.reserve(1)
+
+        assertEquals(1, stack.size)
+        assertTrue(stack.capacity >= 100, "a smaller reservation shrank the capacity")
+    }
+
+    @Test
+    fun objectStorageFollowsMovesAndGrowthOnBothStacks() {
+        val source = RuntimeValueStack(initialCapacity = 0)
+        val target = RuntimeValueStack(initialCapacity = 1)
+        val host = Value.Ref.Host(Any())
+        source.addLastI32(-1)
+        source.addLast(host)
+        source.addLastF64(-0.0)
+        target.addLastI64(-2L)
+        source.moveTopTo(target, 2)
+        assertSame(host, target[1])
+        assertEquals((-0.0).toRawBits(), target.removeLastF64().toRawBits())
+        target.reserve(128)
+        target.copyTo(1, source, 0)
+        assertSame(host, source[0])
+        target.copyTo(0, source, 0)
+        assertEquals(Value.I64(-2L), source[0])
+        source.copyTo(0, target, 1)
+        target.copyTo(1, target)
+        assertEquals(List(3) { Value.I64(-2L) }, target.toList())
+        source.addLast(host)
+        source.moveLastTo(target, 1)
+        target.retainTopAt(0, 2)
+        assertSame(host, target[0])
+        assertEquals(Value.I64(-2L), target[1])
+    }
+
+    @Test
+    fun invalidRangesAreRejectedBeforeAllocatingOrReadingSlots() {
+        val stack = RuntimeValueStack()
+        stack.addLastI32(42)
+        assertFailsWith<IllegalStateException> { stack.toList(Int.MAX_VALUE, 2) }
+        assertFailsWith<IllegalStateException> { stack.toList(1, Int.MAX_VALUE) }
+        assertFailsWith<IllegalArgumentException> { stack.reserve(-1) }
+        assertEquals(emptyList(), stack.toList(1, 0))
+        assertEquals(Value.I32(42), stack.last())
     }
 }

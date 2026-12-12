@@ -366,6 +366,55 @@ class I32ProgramTest {
     }
 
     @Test
+    fun overwritingALocalPreservesTheOldOperandAtTheSlotLimit(): Unit = runBlocking {
+        // One argument and two operand slots leave room for exactly 125 locals.
+        for (locals in 125..126) {
+            val module = module(
+                parameters = 1,
+                locals = locals,
+                body = listOf(
+                    Loop(BlockType.Single(ValType.I32), listOf(get(0), I32Const(99), set(0), get(0), Simple(0x6b))),
+                ),
+            )
+            val reference = instance(module, observed)
+            for (mode in CheckpointMode.entries) {
+                val candidate = instance(module, StoreConfig(checkpointMode = mode))
+                for (n in listOf(Int.MIN_VALUE, -1, 0, 100, Int.MAX_VALUE)) {
+                    assertEquals(listOf(Value.I32(n - 99)), reference.run(n))
+                    assertEquals(reference.run(n), candidate.run(n))
+                }
+                assertEquals(locals == 125, candidate.store.i32Plans.usedWords > 0)
+            }
+        }
+    }
+
+    @Test
+    fun anUntakenArmCannotExhaustTheValueStack(): Unit = runBlocking {
+        val module = module(
+            parameters = 1,
+            body = listOf(
+                get(0),
+                If(
+                    BlockType.Single(ValType.I32),
+                    listOf(I32Const(42)),
+                    listOf(I32Const(15), I32Const(27), Simple(0x6a)),
+                ),
+            ),
+        )
+        val limits = ExecutionLimits(maxValueStackSlots = 1)
+        val reference = instance(module, observed.copy(limits = limits))
+        val expected = assertFailsWith<ExecutionTrap> { reference.run(0) }
+        for (mode in CheckpointMode.entries) {
+            val candidate = instance(module, StoreConfig(checkpointMode = mode, limits = limits))
+            assertEquals(listOf(Value.I32(42)), candidate.run(1))
+            val trap = assertFailsWith<ExecutionTrap> { candidate.run(0) }
+            assertEquals(expected.kind, trap.kind)
+            assertEquals(expected.guestStack, trap.guestStack)
+            assertEquals(listOf(Value.I32(42)), candidate.run(-1))
+        }
+    }
+
+    @Test
     fun plansAreBoundedAndNeverAliasDifferentInstancesInOneStore(): Unit = runBlocking {
         val store = Store()
         val guests = List(132) { n ->

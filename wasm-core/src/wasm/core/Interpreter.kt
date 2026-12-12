@@ -2260,9 +2260,7 @@ public class Interpreter : ResumableMachine {
         val function = instance.module.functions[functionIndex - instance.imports.functions.size]
         val localsBase = store.localStack.size
         arguments.forEach(store.localStack::addLast)
-        function.locals.forEach {
-            pushZeroLocal(store.localStack, it, instance.module)
-        }
+        store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
         pushGuestCallFrame(
             instance = instance,
             functionIndex = functionIndex,
@@ -2292,9 +2290,7 @@ public class Interpreter : ResumableMachine {
         val inheritedBase = store.valueStack.size - parameterCount
         val localsBase = store.localStack.size
         store.valueStack.moveTopTo(store.localStack, parameterCount)
-        function.locals.forEach {
-            pushZeroLocal(store.localStack, it, instance.module)
-        }
+        store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
         val listener = store.config.listener
         pushGuestCallFrame(
             instance = instance,
@@ -2329,9 +2325,7 @@ public class Interpreter : ResumableMachine {
         val inheritedBase = store.valueStack.size - parameterCount
         val localsBase = store.localStack.size
         store.valueStack.moveTopTo(store.localStack, parameterCount)
-        function.locals.forEach {
-            pushZeroLocal(store.localStack, it, instance.module)
-        }
+        store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
         val listener = store.config.listener
         val root = store.acquireGuestControl(
             kind = ControlKind.Function,
@@ -2677,16 +2671,6 @@ public class Interpreter : ResumableMachine {
             )
         }
         while (stack.size > size) stack.removeLast()
-    }
-
-    private fun pushZeroLocal(stack: RuntimeValueStack, type: ValType, module: Module?) {
-        when (type) {
-            ValType.I32 -> stack.addLastI32(0)
-            ValType.I64 -> stack.addLastI64(0L)
-            ValType.F32 -> stack.addLastF32(0f)
-            ValType.F64 -> stack.addLastF64(0.0)
-            else -> stack.addLast(zeroOf(type, module))
-        }
     }
 
     private fun select(stack: RuntimeValueStack) {
