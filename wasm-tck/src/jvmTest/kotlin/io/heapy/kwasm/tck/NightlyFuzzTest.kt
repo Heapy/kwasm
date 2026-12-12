@@ -1,5 +1,6 @@
 package io.heapy.kwasm.tck
 
+import io.heapy.kwasm.TrapKind
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.wat.WatComposer
 import java.nio.file.Files
@@ -153,6 +154,16 @@ class NightlyFuzzTest {
             listOf("i32"),
         )
         assertEquals(DifferentialResult.Trapped("integer_divide_by_zero"), trap)
+
+        for ((diagnostic, kind) in listOf(
+            "array too large" to TrapKind.ARRAY_TOO_LARGE,
+            "out of bounds array access" to TrapKind.ARRAY_OUT_OF_BOUNDS,
+        )) {
+            assertEquals(
+                DifferentialResult.Trapped(canonicalTrap(kind)),
+                WasmtimeOutputParser.parseInvocation(failedWasmtime("wasm trap: $diagnostic"), emptyList()),
+            )
+        }
 
         val rejected = WasmtimeOutputParser.parseInvocation(
             failedWasmtime("Error: failed to compile: invalid input WebAssembly code"),

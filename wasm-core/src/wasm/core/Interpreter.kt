@@ -2785,7 +2785,7 @@ public class Interpreter : ResumableMachine {
             }
             6 -> {
                 val type = arrayType(module, instruction.firstIndex)
-                val length = popAllocationLength(stack)
+                val length = instance.store.config.limits.checkedArrayLength(stack.removeLastI32())
                 val initial = coerceStoredValue(type.field.storage, stack.removeLast())
                 stack.addLast(
                     Value.Ref.Gc(
@@ -2799,7 +2799,7 @@ public class Interpreter : ResumableMachine {
             }
             7 -> {
                 val type = arrayType(module, instruction.firstIndex)
-                val length = popAllocationLength(stack)
+                val length = instance.store.config.limits.checkedArrayLength(stack.removeLastI32())
                 val initial = defaultStorageValue(type.field.storage, module)
                 stack.addLast(
                     Value.Ref.Gc(
@@ -2813,7 +2813,7 @@ public class Interpreter : ResumableMachine {
             }
             8 -> {
                 val type = arrayType(module, instruction.firstIndex)
-                val count = instruction.count
+                val count = instance.store.config.limits.checkedArrayLength(instruction.count)
                 val elements = MutableList<Value>(count) { Value.I32(0) }
                 for (index in elements.indices.reversed()) {
                     elements[index] = coerceStoredValue(type.field.storage, stack.removeLast())
@@ -2828,10 +2828,11 @@ public class Interpreter : ResumableMachine {
                 val offset = stack.removeLastI32()
                 val elements = if (instruction.subOpcode == 9) {
                     val bytes = instance.dataSegments[instruction.secondIndex].rawInit
-                    readArrayData(type.field.storage, bytes, offset, count)
+                    readArrayData(type.field.storage, bytes, offset, count, instance.store.config.limits)
                 } else {
                     val segment = instance.elementSegments[instruction.secondIndex]
                     checkElementRange(segment.size, offset, count)
+                    instance.store.config.limits.checkedArrayLength(count)
                     MutableList<Value>(count) { segment[offset + it] }
                 }
                 stack.addLast(Value.Ref.Gc(ArrayObject(instance, instruction.firstIndex, elements)))
@@ -2896,7 +2897,10 @@ public class Interpreter : ResumableMachine {
                 checkArrayRange(destination, destinationOffset, count)
                 if (instruction.subOpcode == 18) {
                     val bytes = instance.dataSegments[instruction.secondIndex].rawInit
-                    readArrayData(type.field.storage, bytes, sourceOffset, count, destination.elements, destinationOffset)
+                    readArrayData(
+                        type.field.storage, bytes, sourceOffset, count, instance.store.config.limits,
+                        destination.elements, destinationOffset,
+                    )
                 } else {
                     val segment = instance.elementSegments[instruction.secondIndex]
                     checkElementRange(segment.size, sourceOffset, count)
@@ -2976,12 +2980,6 @@ public class Interpreter : ResumableMachine {
         }
     }
 
-    private fun popAllocationLength(stack: RuntimeValueStack): Int {
-        val value = stack.removeLastI32().toUInt()
-        if (value > Int.MAX_VALUE.toUInt()) throw ExecutionTrap.arrayOutOfBounds(Int.MAX_VALUE, 0)
-        return value.toInt()
-    }
-
     private fun checkElementRange(size: Int, offset: Int, count: Int) {
         if (offset < 0 || count < 0 || offset > size - count) {
             throw ExecutionTrap.oobTable(offset, size)
@@ -3034,6 +3032,7 @@ public class Interpreter : ResumableMachine {
         bytes: ByteArray,
         offset: Int,
         count: Int,
+        limits: ExecutionLimits,
         destination: MutableList<Value>? = null,
         destinationOffset: Int = 0,
     ): MutableList<Value> {
@@ -3052,7 +3051,7 @@ public class Interpreter : ResumableMachine {
         if (start + byteCount > bytes.size) {
             throw ExecutionTrap.oobMemory(start, byteCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
-        val result = destination ?: ArrayList(count)
+        val result = destination ?: ArrayList(limits.checkedArrayLength(count))
         repeat(count) { index ->
             val position = offset + index * width
             val value = when (storage) {

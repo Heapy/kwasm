@@ -106,7 +106,7 @@ public class ConstExprEvaluator(private val instance: Instance) {
             }
             6 -> {
                 val type = arrayType(instruction.firstIndex)
-                val length = stack.removeLastAllocationLength()
+                val length = instance.store.config.limits.checkedArrayLength(stack.removeLastI32())
                 val initial = coerceStoredValue(type.field.storage, stack.removeLast())
                 stack.addLast(
                     Value.Ref.Gc(
@@ -120,7 +120,7 @@ public class ConstExprEvaluator(private val instance: Instance) {
             }
             7 -> {
                 val type = arrayType(instruction.firstIndex)
-                val length = stack.removeLastAllocationLength()
+                val length = instance.store.config.limits.checkedArrayLength(stack.removeLastI32())
                 val initial = defaultStorageValue(type.field.storage)
                 stack.addLast(
                     Value.Ref.Gc(
@@ -134,7 +134,8 @@ public class ConstExprEvaluator(private val instance: Instance) {
             }
             8 -> {
                 val type = arrayType(instruction.firstIndex)
-                val elements = MutableList<Value>(instruction.count) { Value.I32(0) }
+                val count = instance.store.config.limits.checkedArrayLength(instruction.count)
+                val elements = MutableList<Value>(count) { Value.I32(0) }
                 for (index in elements.indices.reversed()) {
                     elements[index] = coerceStoredValue(
                         type.field.storage,
@@ -176,14 +177,6 @@ public class ConstExprEvaluator(private val instance: Instance) {
         StorageType.I8 -> Value.I32(value.asI32() and 0xFF)
         StorageType.I16 -> Value.I32(value.asI32() and 0xFFFF)
         is StorageType.Value -> value
-    }
-
-    private fun ArrayDeque<Value>.removeLastAllocationLength(): Int {
-        val length = removeLastI32().toUInt()
-        if (length > Int.MAX_VALUE.toUInt()) {
-            throw ExecutionTrap.arrayOutOfBounds(Int.MAX_VALUE, 0)
-        }
-        return length.toInt()
     }
 
     private fun ArrayDeque<Value>.removeLastI32(): Int = (removeLast() as Value.I32).v

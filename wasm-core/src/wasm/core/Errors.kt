@@ -63,6 +63,7 @@ public enum class TrapKind(public val specMessage: String) {
     OUT_OF_BOUNDS_TABLE_ACCESS("out of bounds table access"),
     OUT_OF_FUEL("out of fuel"),
     UNREACHABLE_PARENT("unreachable parent"),
+    ARRAY_TOO_LARGE("array too large"),
 }
 
 /**

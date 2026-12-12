@@ -199,6 +199,7 @@ suspend fun add(wasmBytes: ByteArray): Int {
             limits = ExecutionLimits(
                 maxFrames = 4_096,
                 maxValueStackSlots = 262_144,
+                maxGcArrayElements = 1_000_000,
             ),
             checkpointInterval = 4_096,
             fuelEnabled = true,
@@ -222,6 +223,12 @@ suspend fun add(wasmBytes: ByteArray): Int {
 to share between stores. `Store` owns all mutable state and is confined to one
 executing coroutine. Only its `controller`, exposed through `addFuel` and
 `requestPause`, is intended for cross-dispatcher control.
+
+The per-array limit defaults to 10,000,000 elements. A larger guest GC
+allocation traps with `ARRAY_TOO_LARGE`. Constant-expression failures are
+reported as instantiation failures. Snapshot restore requires the same
+limit. This setting bounds each array individually. The guest can still
+allocate many arrays.
 
 Cancellation deliberately poisons a store. After a timeout or cancelled
 invocation, discard the instance/store pair or restore a compatible snapshot;

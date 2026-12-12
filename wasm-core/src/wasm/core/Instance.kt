@@ -623,6 +623,9 @@ public class Instance(
                             }
                         }
                         is ArrayObject -> {
+                            if (objectValue.elements.size > store.config.limits.maxGcArrayElements) {
+                                throw SnapshotStateException("$location exceeds the per-array element limit")
+                            }
                             val type = module.types.getOrNull(objectValue.typeIndex)
                                 as? ArrayType
                                 ?: throw SnapshotStateException(
