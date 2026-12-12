@@ -23,15 +23,15 @@ explicit baseline, every discovered script must be accepted by the configured
 converter.
 
 The same generated corpus can run in a standalone Native test executable on
-the matching macOS or Linux host:
+macOS, the arm64 iOS simulator or Linux x64.
 
 ```shell
-# Apple silicon host.
-./gradlew :tck:macosArm64Test \
+# Apple silicon host with an installed iOS simulator.
+./gradlew :tck:macosArm64Test :tck:iosSimulatorArm64Test \
   -Pkwasm.tck.wastDir=/path/to/spec/test/core \
   -Pkwasm.wabt.wast2json=/path/to/wast2json
 
-# x86-64 Linux host; linuxArm64Test is available on an Arm Linux host.
+# x86-64 Linux host.
 ./gradlew :tck:linuxX64Test \
   -Pkwasm.tck.wastDir=/path/to/spec/test/core \
   -Pkwasm.wabt.wast2json=/path/to/wast2json
@@ -46,9 +46,11 @@ generated root, runs each script in a fresh `WastRunner`, and reports all
 script failures together. The POSIX Native loader canonicalizes every path and
 rejects symlinks and special files instead of traversing them.
 
-When `kwasm.tck.wastDir` is absent, generated output is cleared and the corpus
-test returns without running an upstream suite. This keeps the default
-repository test deterministic:
+The corpus is a test input read from disk. It stays out of the library
+artifacts. When `kwasm.tck.wastDir` is absent, ordinary builds leave any
+previously generated corpus untouched and skip the upstream suite. Only
+configured tests depend on conversion. You can run the local harness alone
+with the following command.
 
 ```shell
 ./gradlew :tck:jvmTest :tck:macosArm64Test
@@ -130,30 +132,28 @@ checkout:
 - WABT at `11602da5423eb9c7517311ed01917ea231594170`
 - wasi-testsuite at `caf3b66fa3457cc17156864d971387a7e9f5933b`
 
-The core jobs stage the 97 top-level `test/core` scripts. WABT converts 89;
-the eight issue-backed parser exclusions above are reported as not executed.
-The generated corpus runs on JVM, Linux x64/arm64 Native, macOS arm64
-Native, and the arm64 iOS simulator. Gradle passes the generated corpus and
-exclusion roots into the simulator test process explicitly; a configured
-simulator run must execute the corpus rather than silently behaving like an
-unconfigured test. This gate deliberately does not describe the nested
-proposal directories as executed.
+Each build stages the 97 top-level `test/core` scripts. WABT converts 89.
+The other eight scripts have issue-backed parser exclusions and are probed
+on every conversion. Nested proposal directories fall outside this gate.
 
-The pinned JVM replay performed while implementing this gate passed all
-20,900 commands in those 89 manifests. The eight converter exclusions were
-also re-probed and still failed conversion. Native legs are workflow-enforced;
-they are not implied by that local JVM result.
+The workflow runs both suites on JVM, Linux x64, Linux arm64, macOS arm64
+and the arm64 iOS simulator. It checks the following counts separately for
+each target with `scripts/verify-pinned-results.py`. A missing summary,
+partial run or unexpected exclusion fails the job.
 
-The WASI jobs run all 72 pinned precompiled C, Rust, and AssemblyScript
-`wasm32-wasip1` fixtures on JVM and macOS arm64 Native. The workflow asserts
-that exact fixture count before execution, so a partial checkout cannot look
-like a passing corpus. Every matrix leg uploads the Gradle log, XML/HTML test
-reports, and a reader-facing summary. Core artifacts also contain the
-converter summary, so skipped conversion cannot be mistaken for a passing
-script.
+- 20,900 Wasm commands across all 89 generated manifests.
+- All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures.
 
-The implementation-time JVM replay passed all 72 fixtures with zero
-exclusions.
+Gradle invokes the simulator through `simctl` and uses `SIMCTL_CHILD_` to
+pass the corpus and exclusion paths to the test process. For Linux arm64,
+the Linux x64 build runs `:tck:linkDebugTestLinuxArm64` and packages the
+executable and generated core corpus together. An arm64 runner then runs
+the binary directly against those inputs and the same WASI checkout. This
+avoids a dependency on a Linux arm64 Kotlin/Native host compiler.
+
+Each job uploads execution logs and the converter summary. Gradle jobs also
+upload per-target XML and HTML reports. The arm64 job checks the test
+process output directly.
 
 ## Official WASI Preview 1 testsuite
 

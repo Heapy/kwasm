@@ -19,8 +19,8 @@ env:
   WASI_TESTSUITE_COMMIT: caf3b66fa3457cc17156864d971387a7e9f5933b
 
 jobs:
-  wasm-core:
-    name: Wasm 3.0 core / ${{ matrix.name }}
+  conformance:
+    name: Wasm 3.0 and WASI / ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     strategy:
@@ -31,11 +31,7 @@ jobs:
             id: jvm-linux-x64
             runner: ubuntu-24.04
             tasks: ":tck:jvmTest :tck:linuxX64Test"
-          - name: Linux arm64 Native
-            id: linux-arm64
-            runner: ubuntu-24.04
-            tasks: ":tck:compileTestKotlinLinuxArm64"
-          - name: macOS arm64 Native
+          - name: macOS arm64 + iOS simulator
             id: macos-arm64-ios-simulator
             runner: macos-15
             tasks: ":tck:macosArm64Test :tck:iosSimulatorArm64Test"
@@ -73,6 +69,27 @@ jobs:
           staged_scripts=(upstream/spec-core-wg3/*.wast)
           test "${#staged_scripts[@]}" = "97"
 
+      - name: Check out pinned official WASI testsuite
+        uses: actions/checkout@v7
+        with:
+          repository: WebAssembly/wasi-testsuite
+          ref: ${{ env.WASI_TESTSUITE_COMMIT }}
+          path: upstream/wasi-testsuite
+          fetch-depth: 1
+
+      - name: Verify WASI testsuite pin and complete Preview 1 corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
+          preview1_fixture_count="$(
+            find upstream/wasi-testsuite -type f \
+              -path '*/wasm32-wasip1/*.wasm' -print |
+              wc -l |
+              tr -d '[:space:]'
+          )"
+          test "$preview1_fixture_count" = "72"
+
       - name: Build pinned wast2json
         shell: bash
         run: |
@@ -92,7 +109,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
 
-      - name: Run generated core corpus
+      - name: Run both pinned corpora
         id: conformance
         shell: bash
         env:
@@ -101,43 +118,69 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts
           read -r -a gradle_tasks <<< "$GRADLE_TASKS"
+          tasks=("${gradle_tasks[@]}")
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Kotlin/Native can target but cannot run its compiler on Linux arm64.
+            tasks+=(:tck:linkDebugTestLinuxArm64)
+          fi
           ./gradlew --stacktrace --console=plain \
             :tck:verifyTckExclusions \
             :tck:verifyWast2JsonExclusions \
-            "${gradle_tasks[@]}" \
+            :tck:verifyWasiTestsuiteExclusions \
+            "${tasks[@]}" \
+            -Pkwasm.wasi.testsuiteDir="$GITHUB_WORKSPACE/upstream/wasi-testsuite" \
             -Pkwasm.tck.wastDir="$GITHUB_WORKSPACE/upstream/spec-core-wg3" \
             -Pkwasm.tck.converterExclusions=wg-3.0 \
             -Pkwasm.wabt.wast2json="$GITHUB_WORKSPACE/upstream/wabt/build/wast2json" \
-            2>&1 | tee "artifacts/core-${{ matrix.id }}.log"
+            2>&1 | tee "artifacts/${{ matrix.id }}.log"
+          python3 scripts/verify-pinned-results.py "${gradle_tasks[@]}" | tee artifacts/counts.md
 
-      - name: Write core conformance summary
+      - name: Package Linux arm64 test executable and converted core corpus
+        if: runner.os == 'Linux'
+        run: |
+          tar -czf "$RUNNER_TEMP/arm64.tar.gz" \
+            wasm-tck/build/bin/linuxArm64/debugTest/test.kexe \
+            wasm-tck/build/generated/tck
+
+      - name: Transfer Linux arm64 inputs
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64-inputs
+          path: ${{ runner.temp }}/arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Write conformance summary
         if: always()
         shell: bash
         run: |
           mkdir -p artifacts
           {
-            echo "## Pinned Wasm 3.0 core — ${{ matrix.name }}"
+            echo "## Pinned Wasm 3.0 and WASI — ${{ matrix.name }}"
             echo
             echo "- Result: **${{ steps.conformance.outcome }}**"
             echo "- WebAssembly spec: \`$SPEC_TAG\` at \`$SPEC_COMMIT\`"
             echo "- WABT: \`$WABT_COMMIT\`"
-            echo "- Scope: 97 top-level core scripts"
+            echo "- wasi-testsuite: \`$WASI_TESTSUITE_COMMIT\`"
+            echo "- Scope: 97 top-level core scripts and 72 Preview 1 fixtures"
             echo "- Eight issue-backed converter exclusions are not generated or executed."
-            grep -Rho "kwasm generated[^<]*" \
-              wasm-tck/build/test-results 2>/dev/null | sort -u || true
+            if test -f artifacts/counts.md; then
+              cat artifacts/counts.md
+            fi
             if test -f wasm-tck/build/generated/tck/_conversion-summary.txt; then
               echo
               echo '```text'
               cat wasm-tck/build/generated/tck/_conversion-summary.txt
               echo '```'
             fi
-          } | tee "artifacts/core-${{ matrix.id }}-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          } | tee "artifacts/${{ matrix.id }}-summary.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload core conformance evidence
+      - name: Upload conformance evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pinned-core-${{ matrix.id }}
+          name: pinned-${{ matrix.id }}
           if-no-files-found: error
           retention-days: 14
           path: |
@@ -146,23 +189,11 @@ jobs:
             wasm-tck/build/test-results/
             wasm-tck/build/reports/tests/
 
-  wasi-preview1:
-    name: WASI Preview 1 full corpus / ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: JVM
-            id: jvm
-            runner: ubuntu-24.04
-            tasks: ":tck:jvmTest"
-          - name: macOS arm64 Native
-            id: macos-arm64
-            runner: macos-15
-            tasks: ":tck:macosArm64Test"
-
+  linux-arm64:
+    name: Wasm 3.0 and WASI / Linux arm64 Native
+    needs: conformance
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     steps:
       - name: Check out kwasm
         uses: actions/checkout@v7
@@ -171,71 +202,37 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: WebAssembly/wasi-testsuite
-          ref: caf3b66fa3457cc17156864d971387a7e9f5933b
+          ref: ${{ env.WASI_TESTSUITE_COMMIT }}
           path: upstream/wasi-testsuite
-          fetch-depth: 1
 
-      - name: Verify WASI testsuite pin and complete Preview 1 corpus
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
-          preview1_fixture_count="$(
-            find upstream/wasi-testsuite -type f \
-              -path '*/wasm32-wasip1/*.wasm' -print |
-              wc -l |
-              tr -d '[:space:]'
-          )"
-          test "$preview1_fixture_count" = "72"
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
+      - name: Download Linux arm64 inputs
+        uses: actions/download-artifact@v8
         with:
-          distribution: temurin
-          java-version: "17"
+          name: linux-arm64-inputs
+          path: ${{ runner.temp }}
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6.4.1
-
-      - name: Run complete official Preview 1 corpus
-        id: conformance
+      - name: Execute the cross-compiled tests on Linux arm64
         shell: bash
         env:
-          GRADLE_TASKS: ${{ matrix.tasks }}
+          KWASM_TCK_GENERATED_DIR: ${{ github.workspace }}/wasm-tck/build/generated/tck
+          KWASM_TCK_EXCLUSIONS_DIR: ${{ github.workspace }}/wasm-tck/src/commonMain/resources/exclusions
+          KWASM_WASI_TESTSUITE_DIR: ${{ github.workspace }}/upstream/wasi-testsuite
+          KWASM_WASI_TESTSUITE_EXCLUSIONS: ${{ github.workspace }}/wasm-tck/src/commonMain/resources/wasi-exclusions/preview1.txt
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          read -r -a gradle_tasks <<< "$GRADLE_TASKS"
-          ./gradlew --stacktrace --console=plain \
-            :tck:verifyWasiTestsuiteExclusions \
-            "${gradle_tasks[@]}" \
-            -Pkwasm.wasi.testsuiteDir="$GITHUB_WORKSPACE/upstream/wasi-testsuite" \
-            2>&1 | tee "artifacts/wasi-preview1-${{ matrix.id }}.log"
+          test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
+          tar -xzf "$RUNNER_TEMP/arm64.tar.gz"
+          wasm-tck/build/bin/linuxArm64/debugTest/test.kexe 2>&1 | tee artifacts/linux-arm64.log
+          python3 scripts/verify-pinned-results.py linuxArm64 | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Write WASI conformance summary
-        if: always()
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          {
-            echo "## Official WASI Preview 1 full corpus — ${{ matrix.name }}"
-            echo
-            echo "- Result: **${{ steps.conformance.outcome }}**"
-            echo "- wasi-testsuite: \`$WASI_TESTSUITE_COMMIT\`"
-            echo "- Scope: all 72 pinned C, Rust, and AssemblyScript \`wasm32-wasip1\` fixtures"
-            echo "- Exclusions: strict checked-in manifest; stale and malformed entries fail."
-            grep -Rho "kwasm official WASI Preview 1:[^<]*" \
-              wasm-tck/build/test-results 2>/dev/null | sort -u || true
-          } | tee "artifacts/wasi-preview1-${{ matrix.id }}-summary.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload WASI conformance evidence
+      - name: Upload Linux arm64 conformance evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pinned-wasi-preview1-${{ matrix.id }}
+          name: pinned-linux-arm64
           if-no-files-found: error
           retention-days: 14
           path: |
             artifacts/
-            wasm-tck/build/test-results/
-            wasm-tck/build/reports/tests/
+            wasm-tck/build/generated/tck/_conversion-summary.txt

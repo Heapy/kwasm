@@ -499,7 +499,9 @@ manifest with the JVM and current-host Native adapters:
   -Pkwasm.wabt.wast2json=/path/to/wast2json
 ```
 
-Use `linuxX64Test` or `linuxArm64Test` on the corresponding host.
+Use `:tck:linuxX64Test` on Linux x64 or `:tck:iosSimulatorArm64Test` with
+an arm64 iOS simulator. For Linux arm64, the pinned workflow cross-compiles
+the test executable on x64 and runs it on an arm64 runner.
 
 Without `kwasm.tck.wastDir`, the generated-corpus test is a no-op and the
 ordinary repository harness tests still run.
@@ -517,10 +519,10 @@ The scheduled/manual pinned gate fixes the WebAssembly spec, WABT, and
 - official WASI Preview 1: all 72 pinned C, Rust, and AssemblyScript
   `wasm32-wasip1` fixtures passed with no exclusions.
 
-The workflow repeats the readable core corpus on Linux x64 and macOS arm64
-Native, and repeats the complete pinned WASI corpus on macOS arm64. These
-numbers deliberately do not claim the eight unconverted scripts or nested
-proposal directories.
+The workflow enforces these counts for both suites separately on JVM,
+Linux x64 and arm64, macOS arm64, and the arm64 iOS simulator. It fails if
+a target omits its execution report. The counts cover the converter-readable
+top-level scripts and exclude nested proposal directories.
 
 The same module runs configured official WASI Preview 1 fixtures on JVM and
 host-runnable Native targets:
