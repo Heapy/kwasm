@@ -1,51 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly CHASM_REPOSITORY="https://github.com/CharlieTap/chasm.git"
-readonly CHASM_COMMIT="bb24438fc665231d516db05f2fe702dbf6c76e24"
-readonly COREMARK_RELATIVE_PATH="benchmark/src/commonMain/resources/benchmark/coremark.wasm"
-readonly COREMARK_SHA256="77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a"
-
-readonly ROOT_DIRECTORY="$(
+ROOT_DIRECTORY="$(
   cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
   pwd
 )"
-readonly UPSTREAM_DIRECTORY="${ROOT_DIRECTORY}/build/upstreams/chasm"
+readonly ROOT_DIRECTORY
+pins="$(python3 - "${ROOT_DIRECTORY}/benchmarks/upstreams.lock.json" <<'PY'
+import json
+import sys
 
-if [[ ! -d "${UPSTREAM_DIRECTORY}/.git" ]]; then
-  mkdir -p "$(dirname -- "${UPSTREAM_DIRECTORY}")"
-  git clone \
-    --filter=blob:none \
-    --no-checkout \
-    "${CHASM_REPOSITORY}" \
-    "${UPSTREAM_DIRECTORY}"
+with open(sys.argv[1], encoding="utf-8") as source:
+    chasm = json.load(source)["sources"]["chasm"]
+fixture = chasm["coreMarkFixture"]
+print(chasm["commit"], fixture["path"], fixture["sha256"])
+PY
+)"
+read -r commit fixture sha256 <<< "$pins"
+readonly directory="${ROOT_DIRECTORY}/build/upstreams/coremark/${sha256}"
+readonly output="${directory}/coremark.wasm"
+
+# Only the fixed Wasm bytes are needed. Keep any local Chasm checkout intact.
+if [[ ! -f "$output" ]] || [[ "$(shasum -a 256 "$output" | awk '{print $1}')" != "$sha256" ]]; then
+  mkdir -p "$directory"
+  temporary="$(mktemp "${directory}/coremark.wasm.XXXXXX")"
+  trap 'rm -f -- "$temporary"' EXIT
+  curl --fail --silent --show-error --location --retry 3 \
+    "https://raw.githubusercontent.com/CharlieTap/chasm/${commit}/${fixture}" \
+    --output "$temporary"
+  actual="$(shasum -a 256 "$temporary" | awk '{print $1}')"
+  if [[ "$actual" != "$sha256" ]]; then
+    echo "CoreMark fixture SHA-256 is ${actual}; expected ${sha256}" >&2
+    exit 1
+  fi
+  mv -- "$temporary" "$output"
 fi
 
-if ! git -C "${UPSTREAM_DIRECTORY}" cat-file -e "${CHASM_COMMIT}^{commit}" 2>/dev/null; then
-  git -C "${UPSTREAM_DIRECTORY}" fetch \
-    --depth=1 \
-    origin \
-    "${CHASM_COMMIT}"
-fi
-
-git -C "${UPSTREAM_DIRECTORY}" checkout --detach --force "${CHASM_COMMIT}"
-
-actual_commit="$(git -C "${UPSTREAM_DIRECTORY}" rev-parse HEAD)"
-if [[ "${actual_commit}" != "${CHASM_COMMIT}" ]]; then
-  echo "Chasm checkout is ${actual_commit}; expected ${CHASM_COMMIT}" >&2
-  exit 1
-fi
-
-coremark_path="${UPSTREAM_DIRECTORY}/${COREMARK_RELATIVE_PATH}"
-if [[ ! -f "${coremark_path}" ]]; then
-  echo "Pinned Chasm checkout does not contain ${COREMARK_RELATIVE_PATH}" >&2
-  exit 1
-fi
-
-actual_sha256="$(shasum -a 256 "${coremark_path}" | awk '{print $1}')"
-if [[ "${actual_sha256}" != "${COREMARK_SHA256}" ]]; then
-  echo "CoreMark fixture SHA-256 is ${actual_sha256}; expected ${COREMARK_SHA256}" >&2
-  exit 1
-fi
-
-printf '%s\n' "${coremark_path}"
+printf '%s\n' "$output"

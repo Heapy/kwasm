@@ -1,3 +1,6 @@
+import groovy.json.JsonSlurper
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
 import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.JavaExec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -201,6 +204,34 @@ benchmark {
     }
 }
 
+// JMH takes a machine-wide lock. Separate profiles in the same Gradle
+// invocation must wait for one another, even with parallel workers enabled.
+abstract class JmhRunner : BuildService<BuildServiceParameters.None>
+
+val jmhRunner = gradle.sharedServices.registerIfAbsent("kwasmJmhRunner", JmhRunner::class) {
+    maxParallelUsages.set(1)
+}
+
+tasks.withType<JavaExec>().configureEach {
+    if (!name.startsWith("jvm") || !name.endsWith("Benchmark")) return@configureEach
+    usesService(jmhRunner)
+    doFirst {
+        temporaryDir.resolve("started").writeText("")
+    }
+    doLast {
+        // kotlinx-benchmark 0.5.0 can return exit code zero on a JMH failure.
+        // Use the report requested for this run, even when older reports exist.
+        val parameters = File(requireNotNull((this as JavaExec).args).single())
+        val report = File(parameters.readLines().single { it.startsWith("reportFile:") }.substringAfter(':'))
+        val start = temporaryDir.resolve("started").lastModified()
+        check(report.isFile && report.length() > 0 && report.lastModified() >= start) {
+            "JMH produced no new report at $report"
+        }
+        val rows = JsonSlurper().parse(report) as? List<*>
+        check(!rows.isNullOrEmpty()) { "JMH reported no measurements in $report" }
+    }
+}
+
 val gateTool = layout.projectDirectory.file("tools/performance_gate.py")
 val compiledReferenceTool = layout.projectDirectory.file("tools/compiled_reference.py")
 val upstreamLock = layout.projectDirectory.file("upstreams.lock.json")
@@ -210,6 +241,26 @@ val fibFixture = canonicalFixtureDirectory.map { it.file("fib.wasm") }
 val shaFixture = canonicalFixtureDirectory.map { it.file("sha256.wasm") }
 val jsonFixture = canonicalFixtureDirectory.map { it.file("json.wasm") }
 val jvmMainCompilation = kotlin.targets.getByName("jvm").compilations.getByName("main")
+
+val verifyBenchmarkPins = tasks.register("verifyBenchmarkPins") {
+    group = "verification"
+    description = "Check comparison versions before starting a measured run."
+    val version = libs.versions.chasm.get()
+    val lock = upstreamLock.asFile
+    inputs.file(lock)
+    inputs.property("chasmVersion", version)
+    doLast {
+        val sources = (JsonSlurper().parse(lock) as Map<*, *>)["sources"] as Map<*, *>
+        val pinned = (sources["chasm"] as Map<*, *>)["version"]
+        check(pinned == version) {
+            "Chasm dependency $version differs from the pinned release $pinned in $lock"
+        }
+    }
+}
+
+tasks.matching { it.name.endsWith("ExternalComparisonBenchmark") }.configureEach {
+    dependsOn(verifyBenchmarkPins)
+}
 
 val exportBenchmarkFixtures = tasks.register<JavaExec>("exportBenchmarkFixtures") {
     val fixtureDirectory = canonicalFixtureDirectory
@@ -432,6 +483,8 @@ benchmarkTargets.forEach { target ->
         dependsOn(normalizeExternal)
         inputs.file(normalizedExternalReport)
         inputs.file(gateTool)
+        inputs.file(upstreamLock)
+        inputs.property("chasmVersion", libs.versions.chasm.get())
         inputs.property("coreMarkPath", coreMarkPathValue)
         inputs.property("coreMarkFixedIterations", coreMarkFixedIterations)
         inputs.property("machineDescription", machineDescriptionValue)
@@ -443,6 +496,8 @@ benchmarkTargets.forEach { target ->
             "python3",
             gateTool.asFile.absolutePath,
             "extract-external",
+            "--chasm-version",
+            libs.versions.chasm.get(),
             "--input",
             normalizedExternalReport.get().asFile.absolutePath,
             "--output",
@@ -485,6 +540,7 @@ benchmarkTargets.forEach { target ->
         dependsOn(normalize)
         inputs.file(normalizedReport)
         inputs.file(gateTool)
+        inputs.file(upstreamLock)
         inputs.property("baselinePath", baselinePath.orElse(""))
         inputs.property("externalComparisonsPath", externalComparisonsPath.orElse(""))
         inputs.property("maxRegressionPercent", maxRegressionPercent)
@@ -523,6 +579,7 @@ benchmarkTargets.forEach { target ->
 
 tasks.register<Exec>("performanceGateToolTest") {
     group = "verification"
+    dependsOn(verifyBenchmarkPins)
     description = "Run deterministic tests for the machine-readable performance tools."
     commandLine(
         "python3",
