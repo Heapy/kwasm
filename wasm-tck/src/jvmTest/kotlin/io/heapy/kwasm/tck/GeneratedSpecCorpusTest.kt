@@ -3,6 +3,10 @@ package io.heapy.kwasm.tck
 import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
+import io.heapy.kwasm.wat.Sexpr
+import io.heapy.kwasm.wat.SexprReader
+import io.heapy.kwasm.wat.WatComposer
+import io.heapy.kwasm.wat.WatLexer
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -33,6 +37,15 @@ class GeneratedSpecCorpusTest {
 
         println(summary.description())
         summary.requireSuccess()
+    }
+
+    @Test
+    fun pinnedTextModulesExecuteTheSameCommands() = runBlocking {
+        val properties = System.getProperties().stringEntries()
+        val sources = properties["kwasm.tck.composerSources"] ?: return@runBlocking
+        val summary = requireNotNull(executeConfiguredCorpus(properties, Path.of(sources).toRealPath()))
+        summary.requireSuccess()
+        println("kwasm WAT composer: ${summary.composedModules} module(s), ${summary.passed} commands passed")
     }
 
     @Test
@@ -114,6 +127,7 @@ class GeneratedSpecCorpusTest {
 private data class JvmCorpusSummary(
     val reports: List<TckReport>,
     val manifestFailures: List<ManifestFailure>,
+    val composedModules: Int,
 ) {
     val manifests: Int get() = reports.size + manifestFailures.size
     val commands: Int get() = reports.sumOf { it.results.size }
@@ -168,6 +182,7 @@ private data class ManifestFailure(
 
 private suspend fun executeConfiguredCorpus(
     properties: Map<String, String>,
+    sourceRoot: Path? = null,
 ): JvmCorpusSummary? {
     val configuredDirectory = properties[GENERATED_DIRECTORY_PROPERTY]
         ?.takeIf(String::isNotBlank)
@@ -196,6 +211,7 @@ private suspend fun executeConfiguredCorpus(
 
     val reports = mutableListOf<TckReport>()
     val manifestFailures = mutableListOf<ManifestFailure>()
+    var composedModules = 0
     manifests.forEach { manifest ->
         val relativeManifest = generatedRoot.relativize(manifest).toString().replace('\\', '/')
         try {
@@ -207,8 +223,16 @@ private suspend fun executeConfiguredCorpus(
                 Files.readString(realManifest, StandardCharsets.UTF_8),
             )
             val assets = confinedAssetLoader(generatedRoot, realManifest.parent)
+            val replacements = if (sourceRoot == null) {
+                emptyMap()
+            } else {
+                val source = sourceRoot.resolve(relativeManifest.removeSuffix(".json") + ".wast").toRealPath()
+                require(source.startsWith(sourceRoot)) { "Source escapes configured root: $relativeManifest" }
+                composeTextModules(Files.readString(source), script)
+            }
+            composedModules += replacements.size
             reports += WastRunner(
-                assets = assets,
+                assets = TckAssetLoader { replacements[it] ?: assets.load(it) },
                 exclusions = exclusions,
                 // Spec exhaustion tests intentionally recurse without a base
                 // case. Keep the conformance harness below the host's memory
@@ -228,7 +252,30 @@ private suspend fun executeConfiguredCorpus(
         }
     }
 
-    return JvmCorpusSummary(reports, manifestFailures)
+    return JvmCorpusSummary(reports, manifestFailures, composedModules)
+}
+
+/** Recompose only ordinary module definitions. Preserve WABT's binary and negative-test assets. */
+private fun composeTextModules(source: String, script: WastScript): Map<String, ByteArray> {
+    val forms = SexprReader(WatLexer(source).tokens).readAll()
+    val declarations = forms
+        .filterIsInstance<Sexpr.Node>()
+        .filter { (it.items.firstOrNull() as? Sexpr.Sym)?.text == "module" }
+    val commands = script.commands.filterIsInstance<WastCommand.Module>()
+    // A script containing only module fields has an implicit module.
+    if (declarations.isEmpty() && commands.size == 1) {
+        return mapOf(commands.single().filename to WatComposer(Sexpr.Node(0, forms)).compose())
+    }
+    require(declarations.size == commands.size) { "Module count differs from the WABT manifest" }
+    return buildMap {
+        for ((module, command) in declarations.zip(commands)) {
+            val first = (module.items.getOrNull(1) as? Sexpr.Sym)?.text
+            val field = if (first?.startsWith("$") == true) 2 else 1
+            val encoding = (module.items.getOrNull(field) as? Sexpr.Sym)?.text
+            if (encoding == "binary" || encoding == "quote") continue
+            put(command.filename, WatComposer(module).compose())
+        }
+    }
 }
 
 private fun loadExclusions(directory: Path): TckExclusions {
