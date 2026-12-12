@@ -1088,6 +1088,35 @@ public class Store(
         instance: Instance,
         beforeCopy: () -> Unit,
         capture: (RuntimeStoreSnapshot) -> T,
+    ): T = withSnapshotCapture(instance, beforeCopy) {
+        capture(copySnapshotState(instance, copyMemories = true))
+    }
+
+    /**
+     * Encode the entire result under the execution gate. Without external
+     * callbacks or imported memory the encoder can copy linear memories
+     * straight into its output. In that case the supplied list replaces the
+     * memory section of the state and may only be read during [encode].
+     *
+     * The detached [captureSnapshotState] overloads always copy all memories.
+     */
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun encodeSnapshotState(
+        instance: Instance,
+        hooks: HostSnapshotHooks?,
+        beforeCopy: () -> Unit,
+        encode: (RuntimeStoreSnapshot, List<MemoryInstance>?) -> ByteArray,
+    ): ByteArray = withSnapshotCapture(instance, beforeCopy) {
+        val direct = hooks == null && hostSnapshotParticipants.isEmpty() &&
+            instance.module.importedMemoryCount == 0
+        val state = copySnapshotState(instance, copyMemories = !direct)
+        encode(state, if (direct) instance.memories else null)
+    }
+
+    private inline fun <T> withSnapshotCapture(
+        instance: Instance,
+        beforeCopy: () -> Unit,
+        capture: () -> T,
     ): T {
         requireOwned(instance)
         if (!executionGate.tryAcquireCapture()) {
@@ -1105,7 +1134,7 @@ public class Store(
             }
             beforeCopy()
             snapshotCaptureActive = true
-            return capture(copySnapshotState(instance))
+            return capture()
         } finally {
             snapshotCaptureActive = false
             executionGate.releaseCapture()
@@ -1119,7 +1148,7 @@ public class Store(
         return false
     }
 
-    private fun copySnapshotState(instance: Instance): RuntimeStoreSnapshot {
+    private fun copySnapshotState(instance: Instance, copyMemories: Boolean): RuntimeStoreSnapshot {
         if (framesSpanOtherInstance(instance)) {
             throw SnapshotStateException(
                 "the suspended frame stack spans an instance not being snapshotted",
@@ -1171,7 +1200,7 @@ public class Store(
             RuntimePendingImportSnapshot(it.functionIndex, it.arguments)
         }
         return RuntimeStoreSnapshot(
-            instance = instance.captureRuntimeSnapshot(),
+            instance = instance.captureRuntimeSnapshot(copyMemories),
             valueStack = valueStack.toList(),
             frames = frameSnapshots,
             pendingImport = pending,

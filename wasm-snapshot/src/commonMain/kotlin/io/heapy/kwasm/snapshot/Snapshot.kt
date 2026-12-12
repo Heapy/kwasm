@@ -129,11 +129,12 @@ public object KwasmSnapshot {
     ): ByteArray {
         val store = instance.store
         requireSnapshotConfiguration(store)
-        return store.captureSnapshotState(
+        return store.encodeSnapshotState(
             instance,
+            hooks,
             beforeCopy = { SnapshotBinary.checkInstanceLimits(instance, limits) },
-        ) { state ->
-            SnapshotBinary.encode(instance, store, state, hooks, limits)
+        ) { state, directMemories ->
+            SnapshotBinary.encode(instance, store, state, hooks, limits, directMemories = directMemories)
         }
     }
 
