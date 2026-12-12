@@ -78,7 +78,14 @@ Override `kwasm.wabt.arguments` to test a different converter policy.
 Quoted `assert_malformed` text is checked for well-formed UTF-8 and parsed by
 kwasm's WAT composer. Valid syntax fails that assertion even if a later
 semantic check would reject the module. Quoted `assert_invalid` modules use
-a binary asset so they reach kwasm's validator.
+a binary asset so they reach kwasm's validator. Only an invalid module
+satisfies this assertion. A local resource limit or a deferred feature fails
+the command.
+
+The harness distinguishes an unknown import from a type mismatch and a
+linking error from an initialization trap. Trap and exhaustion assertions
+check the expected trap kind, including the shortened diagnostics used by
+the pinned scripts.
 
 Exclusions live in `src/commonMain/resources/exclusions` and are loaded by
 every adapter on each configured corpus run.

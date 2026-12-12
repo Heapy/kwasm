@@ -716,7 +716,7 @@ private class Validator(
     }
 
     private fun requireIndex(index: Int, size: Int, what: String) {
-        if (index < 0 || index >= size) invalid("unknown $what index $index (size $size)")
+        if (index < 0 || index >= size) invalid("unknown $what index ${index.toUInt()} (size $size)")
     }
 
     private fun checkLimit(name: String, actual: Long, maximum: Long, location: String? = null) {

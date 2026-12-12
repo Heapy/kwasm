@@ -326,6 +326,11 @@ public class ModuleDecoder(
         else -> r.fail("invalid ref type 0x${b.toString(16)}")
     }
 
+    // A signature index is never an allocation count or a sentinel. Preserve all
+    // u32 bits until validation checks it against the module's actual types.
+    // Malformed instructions later in the input must still fail during decode.
+    private fun readSignatureIndex(r: ByteReader): Int = r.readU32().toInt()
+
     private fun readIndex(r: ByteReader, description: String): Int {
         val offset = r.absolutePosition
         val value = r.readU32()
@@ -370,7 +375,7 @@ public class ModuleDecoder(
             val field = r.readName()
             val kind = r.readByte().toInt() and 0xFF
             val desc = when (kind) {
-                0x00 -> ImportDesc.Function(readIndex(r, "function type"))
+                0x00 -> ImportDesc.Function(readSignatureIndex(r))
                 0x01 -> ImportDesc.Table(TableType(readRefType(r), readLimits(r)))
                 0x02 -> ImportDesc.Memory(MemoryType(readLimits(r)))
                 0x03 -> ImportDesc.Global(readGlobalType(r))
@@ -383,7 +388,7 @@ public class ModuleDecoder(
                             attributeOffset,
                         )
                     }
-                    ImportDesc.Tag(readIndex(r, "tag type"), attribute)
+                    ImportDesc.Tag(readSignatureIndex(r), attribute)
                 }
                 else -> r.fail("invalid import kind $kind")
             }
@@ -422,7 +427,7 @@ public class ModuleDecoder(
             "function section",
         )
         repeat(count) {
-            module.functions.add(Function(readIndex(r, "function type"), emptyList(), emptyList()))
+            module.functions.add(Function(readSignatureIndex(r), emptyList(), emptyList()))
         }
     }
 
@@ -619,7 +624,7 @@ public class ModuleDecoder(
                     attributeOffset,
                 )
             }
-            val typeIndex = readIndex(r, "tag type")
+            val typeIndex = readSignatureIndex(r)
             module.tags.add(Tag(typeIndex, attribute))
         }
     }
@@ -666,11 +671,11 @@ public class ModuleDecoder(
             }
             0x0F -> Return
             0x10 -> Call(readIndex(r, "function"))
-            0x11 -> CallIndirect(readIndex(r, "function type"), readIndex(r, "table"))
+            0x11 -> CallIndirect(readSignatureIndex(r), readIndex(r, "table"))
             0x12 -> ReturnCall(readIndex(r, "function"))
-            0x13 -> ReturnCallIndirect(readIndex(r, "function type"), readIndex(r, "table"))
-            0x14 -> CallRef(readIndex(r, "function type"))
-            0x15 -> ReturnCallRef(readIndex(r, "function type"))
+            0x13 -> ReturnCallIndirect(readSignatureIndex(r), readIndex(r, "table"))
+            0x14 -> CallRef(readSignatureIndex(r))
+            0x15 -> ReturnCallRef(readSignatureIndex(r))
 
             0x1A -> Drop()
             0x1B -> Select

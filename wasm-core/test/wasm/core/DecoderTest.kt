@@ -416,6 +416,38 @@ class DecoderTest {
     }
 
     @Test
+    fun fullWidthSignatureIndicesAreInvalidOnlyAfterCompleteDecoding() {
+        for (index in listOf(0x8000_0000u, UInt.MAX_VALUE)) {
+            for (opcode in listOf(0x11, 0x13, 0x14, 0x15)) {
+                val signature = byteArrayOf(opcode.toByte()) + u32(index)
+                val table = if (opcode == 0x11 || opcode == 0x13) byteArrayOf(0) else byteArrayOf()
+                val failure = assertFailsWith<InvalidModule> {
+                    Module.decode(moduleWithFunction(signature + table))
+                }
+                assertTrue(failure.message.orEmpty().contains("type index $index"), failure.message)
+                // A later malformed opcode takes precedence over an unknown type.
+                assertFailsWith<WasmDecodeException> {
+                    Module.decode(moduleWithFunction(signature + table + byteArrayOf(0xff.toByte())))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun fullWidthSignaturesInDeclarationsAreNotHostResourceLimits() {
+        val max = u32(UInt.MAX_VALUE)
+        for (declaration in listOf(
+            section(2, byteArrayOf(1, 0, 0, 0) + max),
+            section(2, byteArrayOf(1, 0, 0, 4, 0) + max),
+            section(3, byteArrayOf(1) + max) + codeSection(byteArrayOf()),
+            section(13, byteArrayOf(1, 0) + max),
+        )) {
+            val failure = assertFailsWith<InvalidModule> { Module.decode(WASM_HEADER + declaration) }
+            assertTrue(failure.message.orEmpty().contains("type index 4294967295"), failure.message)
+        }
+    }
+
+    @Test
     fun syntacticallyValidIndicesBeyondTheRuntimeCarrierAreValidationLimits() {
         val failure = assertFailsWith<LimitExceeded> {
             Module.decode(
