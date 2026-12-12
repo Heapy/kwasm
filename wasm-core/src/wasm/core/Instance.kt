@@ -160,19 +160,7 @@ public class Instance(
                 is ImportDesc.Table -> {
                     val actual = imports.tables[tableIndex++]
                     val expected = desc.type
-                    val validMaximum =
-                        expected.limits.max == null ||
-                            actual.max?.toULong()?.let { it <= expected.limits.max } == true
-                    if (
-                        !valueTypesEquivalent(
-                            module,
-                            expected.element,
-                            actual.typeContext,
-                            actual.elementType,
-                        ) ||
-                        actual.size.toULong() < expected.limits.min ||
-                        !validMaximum
-                    ) {
+                    if (!actual.matchesImport(expected, module)) {
                         incompatibleImport(import, expected, "runtime table")
                     }
                 }

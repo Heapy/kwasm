@@ -17,7 +17,10 @@ public class ModuleDecoder(
     private val validationLimits: ModuleValidationLimits = ModuleValidationLimits(),
 ) {
 
-    public fun decode(): Module {
+    public fun decode(): Module = decodeWithTableLimit(validationLimits.maxTableElements.toULong())
+
+    /** Override the signed host ceiling for table64 declarations spanning the full u64 range. */
+    public fun decodeWithTableLimit(maxTableElements: ULong): Module {
         if (reader.data.size.toLong() > validationLimits.maxModuleSizeBytes) {
             throw LimitExceeded(
                 limit = "module size",
@@ -108,7 +111,7 @@ public class ModuleDecoder(
         }
 
         return module.build(reader.data).also {
-            ModuleValidator.validate(it, validationLimits)
+            ModuleValidator.validate(it, validationLimits, maxTableElements)
         }
     }
 
