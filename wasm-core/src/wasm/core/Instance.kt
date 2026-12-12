@@ -321,15 +321,15 @@ public class Instance(
                             (evaluator.eval(mode.offset, ValType.I64) as Value.I64).v.toULong()
                     }
                     if (
-                        seg.init.size > mem.byteSize ||
-                        address > (mem.byteSize - seg.init.size).toULong()
+                        seg.rawInit.size > mem.byteSize ||
+                        address > (mem.byteSize - seg.rawInit.size).toULong()
                     ) {
                         throw ExecutionTrap.oobMemory(
                             if (address > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else address.toLong(),
-                            seg.init.size,
+                            seg.rawInit.size,
                         )
                     }
-                    seg.init.copyInto(mem.data(), address.toInt(), 0, seg.init.size)
+                    seg.rawInit.copyInto(mem.data(), address.toInt())
                     // Active data is no longer observable by memory.init after
                     // the instantiation expression has initialized memory.
                     dataSegments[segmentIndex] = seg.dropped()
@@ -419,7 +419,7 @@ public class Instance(
             },
             globals = globals.map { it.value },
             elementSegmentsDropped = elementSegments.map { it.isEmpty() },
-            dataSegments = dataSegments.map { it.init },
+            dataPayloads = dataSegments.map { RuntimeMemorySnapshot(it) },
             elementValues = buildMap {
                 elementSegments.forEachIndexed { index, values ->
                     if (values.isNotEmpty() && module.elementSegments[index].requiresValues()) {
@@ -476,7 +476,7 @@ public class Instance(
                 }
             }
         }
-        val snapshotDataSegments = snapshot.dataSegments()
+        val snapshotDataSegments = snapshot.dataPayloads
         if (snapshotDataSegments.size != dataSegments.size) {
             throw SnapshotStateException(
                 "snapshot has ${snapshotDataSegments.size} data segments; instance has ${dataSegments.size}",
@@ -502,10 +502,10 @@ public class Instance(
             validateSnapshotValue(value, "global $index")
         }
         snapshotDataSegments.forEachIndexed { index, bytes ->
-            val original = module.dataSegments[index].init
-            if (bytes.isNotEmpty() && !bytes.contentEquals(original)) {
+            val original = module.dataSegments[index]
+            if (bytes.size != 0 && (original.mode !is DataMode.Passive || !bytes.matches(original))) {
                 throw SnapshotStateException(
-                    "data segment $index is neither its exact module payload nor the dropped empty state",
+                    "data segment $index must be dropped or contain its exact passive payload",
                 )
             }
         }
@@ -531,8 +531,9 @@ public class Instance(
                 else -> evaluateElements(original, original.mode as ElementMode.Passive, ConstExprEvaluator(this))
             }
         }
-        snapshot.dataSegments().forEachIndexed { index, bytes ->
-            dataSegments[index] = DataSegment(module.dataSegments[index].mode, bytes)
+        snapshot.dataPayloads.forEachIndexed { index, bytes ->
+            val original = module.dataSegments[index]
+            dataSegments[index] = if (bytes.size == 0) original.dropped() else original
         }
     }
 

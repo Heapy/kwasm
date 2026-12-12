@@ -33,6 +33,7 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.externalizeAny
 import io.heapy.kwasm.externalizedGuestOrNull
 import io.heapy.kwasm.wat.WatComposer
+import io.heapy.kwasm.snapshotSha256
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -75,10 +76,10 @@ class SnapshotTest {
         val header = KwasmSnapshot.inspect(encoded)
 
         assertEquals(KwasmSnapshot.FORMAT_VERSION, header.formatVersion)
-        assertContentEquals(sha256(module.encodedBytes()), header.moduleHash())
+        assertContentEquals(snapshotSha256(module.encodedBytes()), header.moduleHash())
         assertEquals(
             GOLDEN_SUSPENDED_SNAPSHOT_SHA256,
-            sha256(encoded).hex(),
+            snapshotSha256(encoded).hex(),
             "the portable suspended-state fixture must encode identically on every target",
         )
         invocation.cancelAndJoin()
@@ -904,7 +905,7 @@ class SnapshotTest {
     fun sha256MatchesPublishedTestVector() {
         assertEquals(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            sha256("abc".encodeToByteArray()).hex(),
+            snapshotSha256("abc".encodeToByteArray()).hex(),
         )
     }
 

@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.DataSegment
 import io.heapy.kwasm.binary.frozen
 
 /**
@@ -111,10 +112,21 @@ public class RuntimeHostSnapshot(
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
-public class RuntimeMemorySnapshot(bytes: ByteArray, startIndex: Int, endIndex: Int) {
+public class RuntimeMemorySnapshot {
+    private val contents: ByteArray
+
     public constructor(bytes: ByteArray) : this(bytes, 0, bytes.size)
 
-    private val contents: ByteArray = bytes.copyOfRange(startIndex, endIndex)
+    public constructor(bytes: ByteArray, startIndex: Int, endIndex: Int) {
+        contents = bytes.copyOfRange(startIndex, endIndex)
+    }
+
+    // Module data is immutable. A drop replaces the segment and never modifies its bytes.
+    internal constructor(segment: DataSegment) {
+        contents = segment.rawInit
+    }
+
+    internal fun matches(segment: DataSegment): Boolean = contents.contentEquals(segment.rawInit)
 
     public val size: Int get() = contents.size
     public fun bytes(): ByteArray = contents.copyOf()
@@ -142,9 +154,21 @@ public class RuntimeInstanceSnapshot(
     tables: List<RuntimeTableSnapshot>,
     globals: List<Value>,
     elementSegmentsDropped: List<Boolean>,
-    dataSegments: List<ByteArray>,
+    dataPayloads: Collection<RuntimeMemorySnapshot>,
     elementValues: Map<Int, RuntimeTableSnapshot>,
 ) {
+    public constructor(
+        memories: List<RuntimeMemorySnapshot>,
+        tables: List<RuntimeTableSnapshot>,
+        globals: List<Value>,
+        elementSegmentsDropped: List<Boolean>,
+        dataSegments: List<ByteArray>,
+        elementValues: Map<Int, RuntimeTableSnapshot>,
+    ) : this(
+        memories, tables, globals, elementSegmentsDropped,
+        dataSegments.map { RuntimeMemorySnapshot(it) }, elementValues,
+    )
+
     public constructor(
         memories: List<RuntimeMemorySnapshot>,
         tables: List<RuntimeTableSnapshot>,
@@ -162,11 +186,11 @@ public class RuntimeInstanceSnapshot(
         tables.map { RuntimeTableSnapshot(it.values()) }
     private val globalValues: List<Value> = globals.map(::copySnapshotValue)
     public val elementSegmentsDropped: List<Boolean> = elementSegmentsDropped.toList()
-    private val segmentBytes: List<ByteArray> = dataSegments.map(ByteArray::copyOf)
+    public val dataPayloads: List<RuntimeMemorySnapshot> = dataPayloads.frozen()
 
     public fun globals(): List<Value> = globalValues.map(::copySnapshotValue)
     internal fun globals(owner: Instance): List<Value> = globalValues.map { copySnapshotValue(it, owner) }
-    public fun dataSegments(): List<ByteArray> = segmentBytes.map(ByteArray::copyOf)
+    public fun dataSegments(): List<ByteArray> = dataPayloads.map { it.bytes() }
 }
 
 /** A stable route from a function body to one nested structured-control body. */

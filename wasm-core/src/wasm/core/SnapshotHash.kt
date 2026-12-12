@@ -1,9 +1,11 @@
 @file:OptIn(ExperimentalUnsignedTypes::class)
 
-package io.heapy.kwasm.snapshot
+package io.heapy.kwasm
 
 /** Small dependency-free SHA-256 used to bind snapshots to exact module bytes. */
-internal fun sha256(input: ByteArray): ByteArray = Sha256().apply { update(input) }.finish()
+@ExperimentalKwasmApi
+@InternalKwasmApi
+public fun snapshotSha256(input: ByteArray): ByteArray = Sha256().apply { update(input) }.finish()
 
 private class Sha256 {
     private val state = uintArrayOf(
@@ -17,6 +19,7 @@ private class Sha256 {
         0x5be0cd19u,
     )
     private val block = ByteArray(64)
+    private val words = UIntArray(64)
     private var blockSize = 0
     private var totalBytes = 0L
 
@@ -60,7 +63,6 @@ private class Sha256 {
     }
 
     private fun compress(bytes: ByteArray) {
-        val words = UIntArray(64)
         repeat(16) { index ->
             val offset = index * 4
             words[index] =

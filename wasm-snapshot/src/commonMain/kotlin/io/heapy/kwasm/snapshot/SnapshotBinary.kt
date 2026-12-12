@@ -116,7 +116,7 @@ internal object SnapshotBinary {
         writer.u16(KwasmSnapshot.FORMAT_VERSION)
         writer.u64(flags)
         writer.utf8U16(WASM_RUNTIME_VERSION, limits.maxRuntimeVersionBytes, "runtime version")
-        writer.bytes(sha256(instance.module.encodedBytes()))
+        writer.bytes(instance.module.encodedSha256())
         val sectionCount = REQUIRED_SECTION_COUNT +
             (if (graph.nodeCount > 0) 1 else 0) +
             (if (hasCaughtExceptions) 1 else 0) +
@@ -142,12 +142,12 @@ internal object SnapshotBinary {
         writer.section(SECTION_MEMORIES) {
             if (directMemories == null) {
                 u32(state.instance.memories.size)
-                for (memory in state.instance.memories) memoryPayload(memory.size, memory::copyInto)
+                for (memory in state.instance.memories) bytePayload(memory.size, memory::copyInto)
             } else {
                 u32(directMemories.size)
                 for (memory in directMemories) {
                     val bytes = memory.data()
-                    memoryPayload(bytes.size) { output, offset -> bytes.copyInto(output, offset) }
+                    bytePayload(bytes.size) { output, offset -> bytes.copyInto(output, offset) }
                 }
             }
         }
@@ -223,11 +223,10 @@ internal object SnapshotBinary {
             state.instance.elementSegmentsDropped.forEach { dropped ->
                 u8(if (dropped) 1 else 0)
             }
-            val dataSegments = state.instance.dataSegments()
+            val dataSegments = state.instance.dataPayloads
             u32(dataSegments.size)
             dataSegments.forEach { bytes ->
-                u64(bytes.size.toULong())
-                bytes(bytes)
+                bytePayload(bytes.size, bytes::copyInto)
             }
             val elements = state.instance.elementValues
             if (elements.isNotEmpty()) {
@@ -448,7 +447,7 @@ internal object SnapshotBinary {
             tables = tables,
             globals = globals,
             elementSegmentsDropped = segments.dropped,
-            dataSegments = segments.data,
+            dataPayloads = segments.data,
             elementValues = segments.values,
         )
         val state = RuntimeStoreSnapshot(
@@ -861,7 +860,7 @@ internal object SnapshotBinary {
 
     private data class Segments(
         val dropped: List<Boolean>,
-        val data: List<ByteArray>,
+        val data: List<RuntimeMemorySnapshot>,
         val values: Map<Int, RuntimeTableSnapshot>,
     )
 
@@ -878,10 +877,10 @@ internal object SnapshotBinary {
             dropped += reader.boolean("element segment $index dropped")
         }
         val dataCount = reader.count("data segment", limits.maxSegments, 8)
-        val data = ArrayList<ByteArray>(dataCount)
+        val data = ArrayList<RuntimeMemorySnapshot>(dataCount)
         repeat(dataCount) { index ->
             val size = reader.length("data segment $index bytes", limits.maxBlobBytes)
-            data += reader.bytes(size, "data segment $index bytes")
+            data += reader.memory(size, "data segment $index bytes")
         }
         val values = mutableMapOf<Int, RuntimeTableSnapshot>()
         if (hasValues) {
@@ -956,6 +955,11 @@ internal object SnapshotBinary {
 
     fun checkInstanceLimits(instance: Instance, limits: SnapshotLimits) {
         checkSectionCount(REQUIRED_SECTION_COUNT, limits)
+        if (instance.module.elementSegments.size > limits.maxSegments ||
+            instance.module.dataSegments.size > limits.maxSegments
+        ) {
+            throw SnapshotStateException("segment count exceeds limit ${limits.maxSegments}")
+        }
         checkStorageLimits(
             instance.memories.size, instance.memories.sumOf { it.byteSize.toLong() },
             instance.tables.size, instance.tables.sumOf { it.size.toLong() },
@@ -1058,7 +1062,7 @@ internal object SnapshotBinary {
         }
         if (
             state.instance.elementSegmentsDropped.size > limits.maxSegments ||
-            state.instance.dataSegments().size > limits.maxSegments
+            state.instance.dataPayloads.size > limits.maxSegments
         ) {
             throw SnapshotStateException("segment count exceeds limit ${limits.maxSegments}")
         }
@@ -1072,7 +1076,7 @@ internal object SnapshotBinary {
             }
             remaining -= segment.size
         }
-        state.instance.dataSegments().forEachIndexed { index, bytes ->
+        state.instance.dataPayloads.forEachIndexed { index, bytes ->
             if (bytes.size > limits.maxBlobBytes) {
                 throw SnapshotStateException(
                     "data segment $index has ${bytes.size} bytes; limit is ${limits.maxBlobBytes}",
@@ -1178,7 +1182,7 @@ private class SnapshotWriter(
         size += value.size
     }
 
-    fun memoryPayload(length: Int, copyInto: (ByteArray, Int) -> Unit) {
+    fun bytePayload(length: Int, copyInto: (ByteArray, Int) -> Unit) {
         u64(length.toULong())
         if (length == 0) return
         checkSize(length)
