@@ -335,6 +335,12 @@ fuel wait, or a suspended host import. `KwasmSnapshot.capture` refuses
 incompatible configuration and `restore` verifies the exact module hash before
 mutating runtime state.
 
+Resume a restored continuation with `resume()` on the instance that received
+it. A second instance sharing the store cannot capture or resume that work.
+Starting a new invocation while a restored call is pending fails without
+discarding the continuation. A snapshot with a pending host call requires a
+local host binding at that index on restore.
+
 `externref` values are host-owned. Supply `SnapshotHooks` to convert them to
 portable keys and rehydrate them; capture/restore fails if any reference is
 unresolved. Snapshot bytes are bounded and structurally checked, but they are

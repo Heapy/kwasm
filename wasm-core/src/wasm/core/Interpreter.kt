@@ -108,30 +108,24 @@ public class Interpreter : ResumableMachine {
 
     private suspend fun resumeConfined(instance: Instance): List<Value> {
         val store = instance.store
-        val rootResultTypes =
-            store.frames.firstOrNull()?.type?.results
-                ?: store.pendingImport?.let { instance.functionType(it.functionIndex).results }
-                ?: emptyList()
-        val pending =
-            store.beginRestoredInvocation(currentCoroutineContext()[kotlinx.coroutines.Job])
+        val pending = store.beginRestoredInvocation(instance, currentCoroutineContext()[kotlinx.coroutines.Job])
         try {
+            val rootResultTypes =
+                store.frames.firstOrNull()?.type?.results
+                    ?: pending?.let { instance.functionType(it.functionIndex).results }
+                    ?: emptyList()
+            store.job.ensureActive()
+            currentCoroutineContext().ensureActive()
             if (pending != null) {
-                val type = instance.functionType(pending.functionIndex)
-                store.enterHostImport(pending.functionIndex, pending.arguments)
-                val results =
-                    try {
-                        instance.callHost(pending.functionIndex, pending.arguments)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (trap: WasmTrap) {
-                        throw trap
-                    } catch (failure: Throwable) {
-                        throw HostImportFailure(failure, Unit)
-                    } finally {
-                        store.leaveHostImport()
-                    }
-                requireResults(instance, type, results, pending.functionIndex)
-                results.forEach { store.valueStack.addLast(canonicalize(store, it)) }
+                // The original call already paid its fuel and took its checkpoint.
+                // Honor a new pause before replaying any host side effects.
+                call(
+                    requestedInstance = instance,
+                    requestedFunctionIndex = pending.functionIndex,
+                    arguments = pending.arguments,
+                    tail = false,
+                    entryCheckpoint = store.controller.hasPauseRequest(),
+                )
             }
             run(store)
             val results = store.valueStack.toList()
@@ -2157,12 +2151,12 @@ public class Interpreter : ResumableMachine {
                 truncate(store.valueStack, replaced.stackBase)
                 store.releaseGuestFrame(replaced)
             }
-            store.enterHostImport(functionIndex, arguments)
+            store.enterHostImport(instance, functionIndex, arguments)
             if (entryCheckpoint && store.config.checkpointMode == CheckpointMode.Enabled) {
                 store.checkpoint(handleFuel = false)
                 // A completed checkpoint reports Running; the pending import
                 // must remain externally visible until its host call returns.
-                store.enterHostImport(functionIndex, arguments)
+                store.enterHostImport(instance, functionIndex, arguments)
             }
             store.config.listener?.onCallStarted(instance, functionIndex, arguments)
             val results =
@@ -2178,6 +2172,7 @@ public class Interpreter : ResumableMachine {
                     store.leaveHostImport()
                 }
             requireResults(instance, type, results, functionIndex)
+            store.ensureHostResultCapacity(results.size)
             for (result in results) store.valueStack.addLast(canonicalize(store, result))
             store.config.listener?.onCallFinished(instance, functionIndex, results)
             return
