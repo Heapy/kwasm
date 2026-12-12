@@ -142,7 +142,19 @@ public class RuntimeInstanceSnapshot(
     globals: List<Value>,
     elementSegmentsDropped: List<Boolean>,
     dataSegments: List<ByteArray>,
+    elementValues: Map<Int, RuntimeTableSnapshot>,
 ) {
+    public constructor(
+        memories: List<RuntimeMemorySnapshot>,
+        tables: List<RuntimeTableSnapshot>,
+        globals: List<Value>,
+        elementSegmentsDropped: List<Boolean>,
+        dataSegments: List<ByteArray>,
+    ) : this(memories, tables, globals, elementSegmentsDropped, dataSegments, emptyMap())
+
+    /** Live passive segments whose values cannot be reconstructed from simple ref.func / ref.null entries. */
+    public val elementValues: Map<Int, RuntimeTableSnapshot> = elementValues.toMap()
+
     public val memories: List<RuntimeMemorySnapshot> =
         memories.toList()
     public val tables: List<RuntimeTableSnapshot> =

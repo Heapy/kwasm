@@ -3,9 +3,6 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.CatchClause
-import io.heapy.kwasm.binary.ElementMode
-import io.heapy.kwasm.binary.ElementSegment
-import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.HeapType
@@ -13,7 +10,6 @@ import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.ValType
@@ -2835,10 +2831,8 @@ public class Interpreter : ResumableMachine {
                     readArrayData(type.field.storage, bytes, offset, count)
                 } else {
                     val segment = instance.elementSegments[instruction.secondIndex]
-                    checkElementRange(segment.exprs.size, offset, count)
-                    val evaluator = ConstExprEvaluator(instance)
-                    val elementType = segment.referenceType()
-                    MutableList<Value>(count) { evaluator.evalRef(segment.exprs[offset + it], elementType) }
+                    checkElementRange(segment.size, offset, count)
+                    MutableList<Value>(count) { segment[offset + it] }
                 }
                 stack.addLast(Value.Ref.Gc(ArrayObject(instance, instruction.firstIndex, elements)))
             }
@@ -2905,12 +2899,9 @@ public class Interpreter : ResumableMachine {
                     readArrayData(type.field.storage, bytes, sourceOffset, count, destination.elements, destinationOffset)
                 } else {
                     val segment = instance.elementSegments[instruction.secondIndex]
-                    checkElementRange(segment.exprs.size, sourceOffset, count)
-                    val evaluator = ConstExprEvaluator(instance)
-                    val elementType = segment.referenceType()
+                    checkElementRange(segment.size, sourceOffset, count)
                     repeat(count) { index ->
-                        destination.elements[destinationOffset + index] =
-                            evaluator.evalRef(segment.exprs[sourceOffset + index], elementType)
+                        destination.elements[destinationOffset + index] = segment[sourceOffset + index]
                     }
                 }
             }
@@ -2989,12 +2980,6 @@ public class Interpreter : ResumableMachine {
         val value = stack.removeLastI32().toUInt()
         if (value > Int.MAX_VALUE.toUInt()) throw ExecutionTrap.arrayOutOfBounds(Int.MAX_VALUE, 0)
         return value.toInt()
-    }
-
-    private fun ElementSegment.referenceType(): RefType = when (val mode = mode) {
-        is ElementMode.Active -> activeType ?: FuncRefType
-        is ElementMode.Passive -> mode.type
-        is ElementMode.Declarative -> mode.type
     }
 
     private fun checkElementRange(size: Int, offset: Int, count: Int) {
@@ -3200,30 +3185,19 @@ public class Interpreter : ResumableMachine {
         val table = instance.tables[tableIdx]
         val seg = instance.elementSegments.getOrNull(segIdx)
             ?: throw ExecutionTrap(TrapKind.UNDEFINED_ELEMENT, "unknown element segment $segIdx")
-        val evaluator = ConstExprEvaluator(instance)
         if (
-            source > seg.exprs.size.toULong() ||
-            count > seg.exprs.size.toULong() - source ||
+            source > seg.size.toULong() ||
+            count > seg.size.toULong() - source ||
             destination > table.size.toULong() ||
             count > table.size.toULong() - destination
         ) {
             throw ExecutionTrap.oobTable(destination.saturatedInt(), table.size)
         }
-        val d = destination.toInt()
-        val s = source.toInt()
-        val n = count.toInt()
-        val elementType = seg.referenceType()
-        for (k in 0 until n) {
-            val refValue = evaluator.evalRef(seg.exprs[s + k], elementType)
-            table.set(d + k, refValue)
-        }
+        table.initRange(seg, source.toInt(), destination.toInt(), count.toInt())
     }
 
     private fun elementDrop(instance: Instance, segIdx: Int) {
-        // Mark segment as dropped by clearing its expressions.
-        val seg = instance.elementSegments[segIdx]
-        // We cannot reassign; clear contents via copy.
-        instance.elementSegments[segIdx] = seg.copy(exprs = emptyList())
+        instance.elementSegments[segIdx] = emptyArray()
     }
 
     private fun tableCopy(

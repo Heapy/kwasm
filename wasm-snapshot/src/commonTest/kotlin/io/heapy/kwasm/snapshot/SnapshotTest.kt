@@ -1108,36 +1108,6 @@ class SnapshotTest {
         }
     }
 
-    private fun headerSize(bytes: ByteArray): Int {
-        val versionLength = littleU16(bytes, 18)
-        return 8 + 2 + 8 + 2 + versionLength + 32 + 2
-    }
-
-    private fun sectionPayloadOffset(bytes: ByteArray, wantedId: Int): Int {
-        var position = headerSize(bytes)
-        val sectionCount = littleU16(bytes, position - 2)
-        repeat(sectionCount) {
-            val id = littleU16(bytes, position)
-            val length = littleU64(bytes, position + 4).toInt()
-            val payload = position + 12
-            if (id == wantedId) return payload
-            position = payload + length
-        }
-        error("missing section $wantedId")
-    }
-
-    private fun littleU16(bytes: ByteArray, offset: Int): Int =
-        (bytes[offset].toInt() and 0xFF) or
-            ((bytes[offset + 1].toInt() and 0xFF) shl 8)
-
-    private fun littleU64(bytes: ByteArray, offset: Int): Long {
-        var value = 0L
-        repeat(8) { index ->
-            value = value or ((bytes[offset + index].toLong() and 0xFF) shl (index * 8))
-        }
-        return value
-    }
-
     private fun ByteArray.hex(): String {
         val alphabet = "0123456789abcdef"
         return buildString(size * 2) {
@@ -1260,4 +1230,34 @@ class SnapshotTest {
     )
 
     private data class HostToken(val label: String)
+}
+
+private fun headerSize(bytes: ByteArray): Int {
+    val versionLength = littleU16(bytes, 18)
+    return 8 + 2 + 8 + 2 + versionLength + 32 + 2
+}
+
+internal fun sectionPayloadOffset(bytes: ByteArray, wantedId: Int): Int {
+    var position = headerSize(bytes)
+    val sectionCount = littleU16(bytes, position - 2)
+    repeat(sectionCount) {
+        val id = littleU16(bytes, position)
+        val length = littleU64(bytes, position + 4).toInt()
+        val payload = position + 12
+        if (id == wantedId) return payload
+        position = payload + length
+    }
+    error("missing section $wantedId")
+}
+
+private fun littleU16(bytes: ByteArray, offset: Int): Int =
+    (bytes[offset].toInt() and 0xFF) or
+        ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+
+private fun littleU64(bytes: ByteArray, offset: Int): Long {
+    var value = 0L
+    repeat(8) { index ->
+        value = value or ((bytes[offset + index].toLong() and 0xFF) shl (index * 8))
+    }
+    return value
 }

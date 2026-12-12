@@ -53,11 +53,12 @@ internal object SnapshotBinary {
     private val FLAG_CAUGHT_EXCEPTIONS: ULong = 1uL shl 7
     private val FLAG_HOST_STATE: ULong = 1uL shl 8
     private val FLAG_EXTERNALIZED_GUEST_REFS: ULong = 1uL shl 9
+    private val FLAG_ELEMENT_VALUES: ULong = 1uL shl 10
     private val KNOWN_FLAGS: ULong =
         FLAG_CANONICAL_NANS or FLAG_PENDING_IMPORT or FLAG_EXECUTION_STACKS or
             FLAG_EXTERN_REFS or FLAG_HEAP_GRAPH or FLAG_HOST_EXTERN_REFS or
             FLAG_CONVERTED_REFS or FLAG_CAUGHT_EXCEPTIONS or FLAG_HOST_STATE or
-            FLAG_EXTERNALIZED_GUEST_REFS
+            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES
 
     private const val SECTION_CONFIGURATION = 1
     private const val SECTION_MEMORIES = 2
@@ -102,6 +103,7 @@ internal object SnapshotBinary {
         if (graph.nodeCount > 0) flags = flags or FLAG_HEAP_GRAPH
         if (externs.hasHostExternRefs) flags = flags or FLAG_HOST_EXTERN_REFS
         if (graph.hasConvertedRefs) flags = flags or FLAG_CONVERTED_REFS
+        if (state.instance.elementValues.isNotEmpty()) flags = flags or FLAG_ELEMENT_VALUES
         if (graph.hasExternalizedGuestRefs) flags = flags or FLAG_EXTERNALIZED_GUEST_REFS
         val hasCaughtExceptions = state.frames.any { frame ->
             frame.controls.any { it.caughtException != null }
@@ -226,6 +228,18 @@ internal object SnapshotBinary {
             dataSegments.forEach { bytes ->
                 u64(bytes.size.toULong())
                 bytes(bytes)
+            }
+            val elements = state.instance.elementValues
+            if (elements.isNotEmpty()) {
+                u32(elements.size)
+                for (segmentIndex in elements.keys.sorted()) {
+                    val segment = elements.getValue(segmentIndex)
+                    u32(segmentIndex)
+                    u32(segment.size)
+                    segment.values().forEachIndexed { index, ref ->
+                        value(ref, "element segment $segmentIndex slot $index", externs, graph)
+                    }
+                }
             }
         }
         if (graph.nodeCount > 0) {
@@ -418,7 +432,10 @@ internal object SnapshotBinary {
             decodeCaughtExceptions(it, baseFrames, externs, graph, limits)
         } ?: baseFrames
         val pending = decodePendingImport(pendingPayload!!, externs, graph, limits)
-        val segments = decodeSegments(segmentsPayload!!, limits)
+        val segments = decodeSegments(
+            segmentsPayload!!, externs, graph, limits,
+            hasValues = header.featureFlags and FLAG_ELEMENT_VALUES != 0uL,
+        )
         val hostStates = hostStatePayload?.let { decodeHostStates(it, limits) }
             ?: emptyList()
         if (graph.hasExternalizedGuestRefs != (header.featureFlags and FLAG_EXTERNALIZED_GUEST_REFS != 0uL)) {
@@ -430,8 +447,9 @@ internal object SnapshotBinary {
             memories = memories,
             tables = tables,
             globals = globals,
-            elementSegmentsDropped = segments.first,
-            dataSegments = segments.second,
+            elementSegmentsDropped = segments.dropped,
+            dataSegments = segments.data,
+            elementValues = segments.values,
         )
         val state = RuntimeStoreSnapshot(
             instance = instance,
@@ -841,10 +859,19 @@ internal object SnapshotBinary {
         return graph
     }
 
+    private data class Segments(
+        val dropped: List<Boolean>,
+        val data: List<ByteArray>,
+        val values: Map<Int, RuntimeTableSnapshot>,
+    )
+
     private fun decodeSegments(
         reader: SnapshotReader,
+        externs: ExternDecoder,
+        graph: DecodedGraph,
         limits: SnapshotLimits,
-    ): Pair<List<Boolean>, List<ByteArray>> {
+        hasValues: Boolean,
+    ): Segments {
         val elementCount = reader.count("element segment", limits.maxSegments, 1)
         val dropped = ArrayList<Boolean>(elementCount)
         repeat(elementCount) { index ->
@@ -856,8 +883,31 @@ internal object SnapshotBinary {
             val size = reader.length("data segment $index bytes", limits.maxBlobBytes)
             data += reader.bytes(size, "data segment $index bytes")
         }
+        val values = mutableMapOf<Int, RuntimeTableSnapshot>()
+        if (hasValues) {
+            val count = reader.count("live element segment", elementCount, 9)
+            if (count == 0) throw SnapshotFormatException("empty live element segment list")
+            var previous = -1
+            var remaining = limits.maxValues
+            repeat(count) {
+                val index = reader.int("live element segment index")
+                if (index <= previous || index >= elementCount || dropped[index]) {
+                    throw SnapshotFormatException("invalid live element segment index $index")
+                }
+                previous = index
+                val size = reader.count("element segment $index value", remaining, 1)
+                if (size == 0) throw SnapshotFormatException("empty live element segment $index")
+                remaining -= size
+                val refs = List(size) { slot ->
+                    val label = "element segment $index slot $slot"
+                    reader.value(label, externs, graph, limits) as? Value.Ref
+                        ?: throw SnapshotFormatException("$label is not a reference")
+                }
+                values[index] = RuntimeTableSnapshot(refs)
+            }
+        }
         reader.requireEof("segments section")
-        return dropped to data
+        return Segments(dropped, data, values)
     }
 
     private fun decodeHostStates(
@@ -1011,6 +1061,16 @@ internal object SnapshotBinary {
             state.instance.dataSegments().size > limits.maxSegments
         ) {
             throw SnapshotStateException("segment count exceeds limit ${limits.maxSegments}")
+        }
+        var remaining = limits.maxValues
+        for ((index, segment) in state.instance.elementValues) {
+            if (state.instance.elementSegmentsDropped.getOrNull(index) != false || segment.size == 0) {
+                throw SnapshotStateException("invalid live element segment $index")
+            }
+            if (segment.size > remaining) {
+                throw SnapshotStateException("live element value count exceeds limit ${limits.maxValues}")
+            }
+            remaining -= segment.size
         }
         state.instance.dataSegments().forEachIndexed { index, bytes ->
             if (bytes.size > limits.maxBlobBytes) {
@@ -1627,6 +1687,12 @@ private class SnapshotGraphEncoder(
         }
         state.pendingImport?.arguments()?.forEachIndexed { index, value ->
             scanValue(value, "pending import argument $index", 0)
+        }
+
+        for ((segmentIndex, segment) in state.instance.elementValues) {
+            segment.values().forEachIndexed { index, value ->
+                scanValue(value, "element segment $segmentIndex slot $index", 0)
+            }
         }
 
         var nodeIndex = 0

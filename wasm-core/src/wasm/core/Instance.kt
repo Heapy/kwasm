@@ -8,6 +8,7 @@ import io.heapy.kwasm.binary.ElementSegment
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncRefType
+import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Import
@@ -69,7 +70,8 @@ public class Instance(
         imports.tags + module.tags.map {
             TagInstance(module.functionTypeByTypeIndex(it.typeIndex), module)
         }
-    internal val elementSegments: MutableList<ElementSegment> = module.elementSegments.toMutableList()
+    // Passive element instances retain the references computed at instantiation.
+    internal val elementSegments: MutableList<Array<Value.Ref>> = MutableList(module.elementSegments.size) { emptyArray() }
     internal val dataSegments: MutableList<DataSegment> = module.dataSegments.toMutableList()
 
     /** Absolute function index space: host imports first, then locals. */
@@ -282,19 +284,27 @@ public class Instance(
                     values.forEachIndexed { i, refValue ->
                         table.set((offset + i.toULong()).toInt(), refValue)
                     }
-                    // Active segments are implicitly dropped once instance
-                    // initialization has consumed them.
-                    elementSegments[segmentIndex] = seg.copy(exprs = emptyList())
                 }
                 is ElementMode.Passive -> {
-                    // Passive segments remain available to table.init.
+                    elementSegments[segmentIndex] = evaluateElements(seg, mode, evaluator)
                 }
-                is ElementMode.Declarative -> {
-                    // Declarative segments exist only to declare ref.func
-                    // references and are dropped during instantiation.
-                    elementSegments[segmentIndex] = seg.copy(exprs = emptyList())
-                }
+                // Active and declarative segments remain empty after instantiation.
+                is ElementMode.Declarative -> Unit
             }
+        }
+    }
+
+    private fun evaluateElements(
+        segment: ElementSegment,
+        mode: ElementMode.Passive,
+        evaluator: ConstExprEvaluator,
+    ): Array<Value.Ref> =
+        Array(segment.exprs.size) { evaluator.evalRef(segment.exprs[it], mode.type) }
+
+    private fun ElementSegment.requiresValues(): Boolean = exprs.any { expression ->
+        when (expression.singleOrNull()) {
+            is Instr.RefFunc, is Instr.RefNull -> false
+            else -> true
         }
     }
 
@@ -408,8 +418,15 @@ public class Instance(
                 RuntimeTableSnapshot(List(table.size, table::get))
             },
             globals = globals.map { it.value },
-            elementSegmentsDropped = elementSegments.map { it.exprs.isEmpty() },
+            elementSegmentsDropped = elementSegments.map { it.isEmpty() },
             dataSegments = dataSegments.map { it.init },
+            elementValues = buildMap {
+                elementSegments.forEachIndexed { index, values ->
+                    if (values.isNotEmpty() && module.elementSegments[index].requiresValues()) {
+                        put(index, RuntimeTableSnapshot(values.asList()))
+                    }
+                }
+            },
         )
 
     internal fun validateRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot) {
@@ -434,6 +451,30 @@ public class Instance(
                 "snapshot has ${snapshot.elementSegmentsDropped.size} element segments; " +
                     "instance has ${elementSegments.size}",
             )
+        }
+        if (snapshot.elementValues.keys.any { it !in elementSegments.indices }) {
+            throw SnapshotStateException("unknown element segment in snapshot")
+        }
+        snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
+            val original = module.elementSegments[index]
+            val saved = snapshot.elementValues[index]
+            if (!dropped && (original.mode !is ElementMode.Passive || original.exprs.isEmpty())) {
+                throw SnapshotStateException("element segment $index cannot be live")
+            }
+            if ((saved != null) != (!dropped && original.requiresValues())) {
+                throw SnapshotStateException("inconsistent passive values for element segment $index")
+            }
+            if (saved != null) {
+                val type = (original.mode as ElementMode.Passive).type
+                if (saved.size != original.exprs.size) {
+                    throw SnapshotStateException("element segment $index has the wrong number of values")
+                }
+                saved.values().forEachIndexed { slot, value ->
+                    if (!value.matches(type, module)) {
+                        throw SnapshotStateException("element segment $index value $slot does not match $type")
+                    }
+                }
+            }
         }
         val snapshotDataSegments = snapshot.dataSegments()
         if (snapshotDataSegments.size != dataSegments.size) {
@@ -482,7 +523,13 @@ public class Instance(
         }
         snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
             val original = module.elementSegments[index]
-            elementSegments[index] = if (dropped) original.copy(exprs = emptyList()) else original
+            val saved = snapshot.elementValues[index]
+            elementSegments[index] = when {
+                dropped -> emptyArray()
+                saved != null -> saved.values().toTypedArray()
+                // Validation restricts this path to local functions and nulls.
+                else -> evaluateElements(original, original.mode as ElementMode.Passive, ConstExprEvaluator(this))
+            }
         }
         snapshot.dataSegments().forEachIndexed { index, bytes ->
             dataSegments[index] = DataSegment(module.dataSegments[index].mode, bytes)
@@ -502,6 +549,11 @@ public class Instance(
         snapshot.instance.tables.forEachIndexed { tableIndex, table ->
             table.values().forEachIndexed { elementIndex, value ->
                 pending.addLast(value to "table $tableIndex element $elementIndex")
+            }
+        }
+        snapshot.instance.elementValues.forEach { (index, segment) ->
+            segment.values().forEachIndexed { slot, value ->
+                pending.addLast(value to "element segment $index value $slot")
             }
         }
         snapshot.instance.globals().forEachIndexed { index, value ->
