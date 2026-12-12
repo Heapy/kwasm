@@ -4,6 +4,7 @@ import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.CatchClause
 import io.heapy.kwasm.binary.ElementMode
+import io.heapy.kwasm.binary.ElementSegment
 import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
@@ -12,6 +13,7 @@ import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.ValType
@@ -2824,49 +2826,32 @@ public class Interpreter : ResumableMachine {
                     Value.Ref.Gc(ArrayObject(instance, instruction.firstIndex, elements)),
                 )
             }
-            9 -> {
+            9, 10 -> {
                 val type = arrayType(module, instruction.firstIndex)
-                val count = popUnsignedI32(stack)
-                val offset = popUnsignedI32(stack)
-                val data = instance.dataSegments.getOrNull(instruction.secondIndex)?.init
-                    ?: throw ExecutionTrap.arrayOutOfBounds(instruction.secondIndex, instance.dataSegments.size)
-                val values = decodeArrayData(type.field.storage, data, offset, count)
-                stack.addLast(
-                    Value.Ref.Gc(ArrayObject(instance, instruction.firstIndex, values.toMutableList())),
-                )
-            }
-            10 -> {
-                val type = arrayType(module, instruction.firstIndex)
-                val count = popUnsignedI32(stack)
-                val offset = popUnsignedI32(stack)
-                val segment = instance.elementSegments.getOrNull(instruction.secondIndex)
-                    ?: throw ExecutionTrap.arrayOutOfBounds(instruction.secondIndex, instance.elementSegments.size)
-                if (offset > segment.exprs.size || count > segment.exprs.size - offset) {
-                    throw ExecutionTrap.arrayOutOfBounds(offset, segment.exprs.size)
+                val count = stack.removeLastI32()
+                val offset = stack.removeLastI32()
+                val elements = if (instruction.subOpcode == 9) {
+                    val bytes = instance.dataSegments[instruction.secondIndex].rawInit
+                    readArrayData(type.field.storage, bytes, offset, count)
+                } else {
+                    val segment = instance.elementSegments[instruction.secondIndex]
+                    checkElementRange(segment.exprs.size, offset, count)
+                    val evaluator = ConstExprEvaluator(instance)
+                    val elementType = segment.referenceType()
+                    MutableList<Value>(count) { evaluator.evalRef(segment.exprs[offset + it], elementType) }
                 }
-                val evaluator = ConstExprEvaluator(instance)
-                val elementType = when (val mode = segment.mode) {
-                    is ElementMode.Active -> segment.activeType ?: FuncRefType
-                    is ElementMode.Passive -> mode.type
-                    is ElementMode.Declarative -> mode.type
-                }
-                val values = segment.exprs.subList(offset, offset + count).map {
-                    coerceStoredValue(type.field.storage, evaluator.evalRef(it, elementType))
-                }
-                stack.addLast(
-                    Value.Ref.Gc(ArrayObject(instance, instruction.firstIndex, values.toMutableList())),
-                )
+                stack.addLast(Value.Ref.Gc(ArrayObject(instance, instruction.firstIndex, elements)))
             }
             in 11..14 -> {
                 val type = arrayType(module, instruction.firstIndex)
                 if (instruction.subOpcode == 14) {
                     val value = coerceStoredValue(type.field.storage, stack.removeLast())
-                    val index = popUnsignedI32(stack)
+                    val index = stack.removeLastI32()
                     val array = popArray(stack)
                     checkArrayIndex(array, index)
                     array.elements[index] = value
                 } else {
-                    val index = popUnsignedI32(stack)
+                    val index = stack.removeLastI32()
                     val array = popArray(stack)
                     checkArrayIndex(array, index)
                     stack.addLast(
@@ -2882,63 +2867,51 @@ public class Interpreter : ResumableMachine {
             15 -> stack.addLastI32(popArray(stack).elements.size)
             16 -> {
                 val type = arrayType(module, instruction.firstIndex)
-                val count = popUnsignedI32(stack)
+                val count = stack.removeLastI32()
                 val value = coerceStoredValue(type.field.storage, stack.removeLast())
-                val destination = popUnsignedI32(stack)
+                val destination = stack.removeLastI32()
                 val array = popArray(stack)
                 checkArrayRange(array, destination, count)
                 repeat(count) { array.elements[destination + it] = value }
             }
             17 -> {
-                val count = popUnsignedI32(stack)
-                val sourceOffset = popUnsignedI32(stack)
+                val count = stack.removeLastI32()
+                val sourceOffset = stack.removeLastI32()
                 val source = popArray(stack)
-                val destinationOffset = popUnsignedI32(stack)
+                val destinationOffset = stack.removeLastI32()
                 val destination = popArray(stack)
                 checkArrayRange(source, sourceOffset, count)
                 checkArrayRange(destination, destinationOffset, count)
-                val values = source.elements.subList(sourceOffset, sourceOffset + count).toList()
-                values.forEachIndexed { index, value ->
-                    destination.elements[destinationOffset + index] = value
+                // Like memmove, preserve overlapping sources without copying the range to a temporary list.
+                val backwards = source.elements === destination.elements &&
+                    destinationOffset > sourceOffset && destinationOffset < sourceOffset + count
+                if (backwards) {
+                    for (i in count - 1 downTo 0) {
+                        destination.elements[destinationOffset + i] = source.elements[sourceOffset + i]
+                    }
+                } else {
+                    repeat(count) { destination.elements[destinationOffset + it] = source.elements[sourceOffset + it] }
                 }
             }
-            18 -> {
+            18, 19 -> {
                 val type = arrayType(module, instruction.firstIndex)
-                val count = popUnsignedI32(stack)
-                val sourceOffset = popUnsignedI32(stack)
-                val destinationOffset = popUnsignedI32(stack)
+                val count = stack.removeLastI32()
+                val sourceOffset = stack.removeLastI32()
+                val destinationOffset = stack.removeLastI32()
                 val destination = popArray(stack)
                 checkArrayRange(destination, destinationOffset, count)
-                val data = instance.dataSegments.getOrNull(instruction.secondIndex)?.init
-                    ?: throw ExecutionTrap.arrayOutOfBounds(instruction.secondIndex, instance.dataSegments.size)
-                val values = decodeArrayData(type.field.storage, data, sourceOffset, count)
-                values.forEachIndexed { index, value ->
-                    destination.elements[destinationOffset + index] = value
-                }
-            }
-            19 -> {
-                val type = arrayType(module, instruction.firstIndex)
-                val count = popUnsignedI32(stack)
-                val sourceOffset = popUnsignedI32(stack)
-                val destinationOffset = popUnsignedI32(stack)
-                val destination = popArray(stack)
-                checkArrayRange(destination, destinationOffset, count)
-                val segment = instance.elementSegments.getOrNull(instruction.secondIndex)
-                    ?: throw ExecutionTrap.arrayOutOfBounds(instruction.secondIndex, instance.elementSegments.size)
-                if (sourceOffset > segment.exprs.size || count > segment.exprs.size - sourceOffset) {
-                    throw ExecutionTrap.arrayOutOfBounds(sourceOffset, segment.exprs.size)
-                }
-                val evaluator = ConstExprEvaluator(instance)
-                val elementType = when (val mode = segment.mode) {
-                    is ElementMode.Active -> segment.activeType ?: FuncRefType
-                    is ElementMode.Passive -> mode.type
-                    is ElementMode.Declarative -> mode.type
-                }
-                repeat(count) { index ->
-                    destination.elements[destinationOffset + index] = coerceStoredValue(
-                        type.field.storage,
-                        evaluator.evalRef(segment.exprs[sourceOffset + index], elementType),
-                    )
+                if (instruction.subOpcode == 18) {
+                    val bytes = instance.dataSegments[instruction.secondIndex].rawInit
+                    readArrayData(type.field.storage, bytes, sourceOffset, count, destination.elements, destinationOffset)
+                } else {
+                    val segment = instance.elementSegments[instruction.secondIndex]
+                    checkElementRange(segment.exprs.size, sourceOffset, count)
+                    val evaluator = ConstExprEvaluator(instance)
+                    val elementType = segment.referenceType()
+                    repeat(count) { index ->
+                        destination.elements[destinationOffset + index] =
+                            evaluator.evalRef(segment.exprs[sourceOffset + index], elementType)
+                    }
                 }
             }
             20, 21 -> {
@@ -2967,28 +2940,18 @@ public class Interpreter : ResumableMachine {
                     }
                 }
             }
-            26 -> {
-                val value = stack.removeLast() as Value.Ref
-                stack.addLast(
-                    if (value.isNullRef()) Value.NULL_GC else Value.Ref.AnyExtern(value),
-                )
-            }
-            27 -> {
-                val value = stack.removeLast() as Value.Ref
-                stack.addLast(
-                    when {
-                        value.isNullRef() -> Value.NULL_EXTERN
-                        value is Value.Ref.AnyExtern -> value.external
-                        else -> throw ExecutionTrap.castFailure()
-                    },
-                )
-            }
+            26 -> stack.addLast((stack.removeLast() as Value.Ref).internalizeExtern())
+            27 -> stack.addLast((stack.removeLast() as Value.Ref).externalizeAny())
             28 -> {
                 val value = stack.removeLastI32()
                 stack.addLast(Value.Ref.I31(value shl 1 shr 1))
             }
-            29 -> stack.addLastI32((stack.removeLast() as Value.Ref.I31).value)
-            30 -> stack.addLastI32((stack.removeLast() as Value.Ref.I31).value and 0x7FFF_FFFF)
+            29, 30 -> {
+                val ref = stack.removeLast() as Value.Ref
+                if (ref.isNullRef()) throw ExecutionTrap.nullReference()
+                val value = (ref as? Value.Ref.I31)?.value ?: throw ExecutionTrap.castFailure()
+                stack.addLastI32(if (instruction.subOpcode == 29) value else value and 0x7FFF_FFFF)
+            }
             else -> throw ExecutionTrap(
                 TrapKind.UNREACHABLE_PARENT,
                 "unknown GC opcode ${instruction.subOpcode}",
@@ -3022,12 +2985,22 @@ public class Interpreter : ResumableMachine {
         }
     }
 
-    private fun popAllocationLength(stack: RuntimeValueStack): Int = popUnsignedI32(stack)
-
-    private fun popUnsignedI32(stack: RuntimeValueStack): Int {
+    private fun popAllocationLength(stack: RuntimeValueStack): Int {
         val value = stack.removeLastI32().toUInt()
         if (value > Int.MAX_VALUE.toUInt()) throw ExecutionTrap.arrayOutOfBounds(Int.MAX_VALUE, 0)
         return value.toInt()
+    }
+
+    private fun ElementSegment.referenceType(): RefType = when (val mode = mode) {
+        is ElementMode.Active -> activeType ?: FuncRefType
+        is ElementMode.Passive -> mode.type
+        is ElementMode.Declarative -> mode.type
+    }
+
+    private fun checkElementRange(size: Int, offset: Int, count: Int) {
+        if (offset < 0 || count < 0 || offset > size - count) {
+            throw ExecutionTrap.oobTable(offset, size)
+        }
     }
 
     private fun checkArrayIndex(array: ArrayObject, index: Int) {
@@ -3071,32 +3044,33 @@ public class Interpreter : ResumableMachine {
         }
     }
 
-    private fun decodeArrayData(
+    private fun readArrayData(
         storage: StorageType,
         bytes: ByteArray,
         offset: Int,
         count: Int,
-    ): List<Value> {
+        destination: MutableList<Value>? = null,
+        destinationOffset: Int = 0,
+    ): MutableList<Value> {
         val width = when (storage) {
             StorageType.I8 -> 1
             StorageType.I16 -> 2
             is StorageType.Value -> when (storage.type) {
                 ValType.I32, ValType.F32 -> 4
                 ValType.I64, ValType.F64 -> 8
+                ValType.V128 -> 16
                 else -> throw ExecutionTrap.castFailure()
             }
         }
-        val byteCount = count.toLong() * width.toLong()
-        if (
-            byteCount > Int.MAX_VALUE ||
-            offset < 0 ||
-            offset > bytes.size - byteCount.toInt()
-        ) {
-            throw ExecutionTrap.arrayOutOfBounds(offset, bytes.size)
+        val byteCount = count.toUInt().toLong() * width
+        val start = offset.toUInt().toLong()
+        if (start + byteCount > bytes.size) {
+            throw ExecutionTrap.oobMemory(start, byteCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
-        return List(count) { index ->
+        val result = destination ?: ArrayList(count)
+        repeat(count) { index ->
             val position = offset + index * width
-            when (storage) {
+            val value = when (storage) {
                 StorageType.I8 -> Value.I32(bytes[position].toInt() and 0xFF)
                 StorageType.I16 -> Value.I32(
                     (bytes[position].toInt() and 0xFF) or
@@ -3107,10 +3081,13 @@ public class Interpreter : ResumableMachine {
                     ValType.I64 -> Value.I64(readLittleI64(bytes, position))
                     ValType.F32 -> Value.F32(Float.fromBits(readLittleI32(bytes, position)))
                     ValType.F64 -> Value.F64(Double.fromBits(readLittleI64(bytes, position)))
+                    ValType.V128 -> Value.V128(bytes.copyOfRange(position, position + width))
                     else -> throw ExecutionTrap.castFailure()
                 }
             }
+            if (destination == null) result.add(value) else result[destinationOffset + index] = value
         }
+        return result
     }
 
     private fun readLittleI32(bytes: ByteArray, offset: Int): Int =
@@ -3235,8 +3212,9 @@ public class Interpreter : ResumableMachine {
         val d = destination.toInt()
         val s = source.toInt()
         val n = count.toInt()
+        val elementType = seg.referenceType()
         for (k in 0 until n) {
-            val refValue = evaluator.evalRef(seg.exprs[s + k], seg.activeType ?: FuncRefType)
+            val refValue = evaluator.evalRef(seg.exprs[s + k], elementType)
             table.set(d + k, refValue)
         }
     }

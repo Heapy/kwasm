@@ -243,16 +243,20 @@ private class Validator(
 
     private fun isFieldSubtype(actual: FieldType, expected: FieldType): Boolean {
         if (actual.mutability != expected.mutability) return false
-        return when {
-            actual.storage is StorageType.Value && expected.storage is StorageType.Value ->
-                if (actual.mutability == Mutability.VAR) {
-                    valueTypesEquivalent(module, actual.storage.type, module, expected.storage.type)
-                } else {
-                    isSubtype(actual.storage.type, expected.storage.type)
-                }
-            else -> actual.storage == expected.storage
+        if (actual.mutability == Mutability.VAR &&
+            actual.storage is StorageType.Value && expected.storage is StorageType.Value
+        ) {
+            return valueTypesEquivalent(module, actual.storage.type, module, expected.storage.type)
         }
+        return isStorageSubtype(actual.storage, expected.storage)
     }
+
+    private fun isStorageSubtype(actual: StorageType, expected: StorageType): Boolean =
+        if (actual is StorageType.Value && expected is StorageType.Value) {
+            isSubtype(actual.type, expected.type)
+        } else {
+            actual == expected
+        }
 
     private fun validateFieldType(field: FieldType, location: String, visibleTypes: Int) {
         val storage = field.storage
@@ -1199,7 +1203,7 @@ private class Validator(
                     val source = array(instruction.secondIndex)
                     if (
                         destination.field.mutability != Mutability.VAR ||
-                        !owner.isFieldSubtype(source.field, destination.field)
+                        !owner.isStorageSubtype(source.field.storage, destination.field.storage)
                     ) {
                         invalidInstruction("array.copy field types are incompatible", instructionIndex)
                     }

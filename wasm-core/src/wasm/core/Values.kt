@@ -129,3 +129,30 @@ public fun Value.isNullRef(): Boolean =
         is Value.Ref.AnyExtern -> false
         else -> false
     }
+
+/** Only the runtime can box a guest reference. Arbitrary host payloads stay opaque. */
+@io.heapy.kwasm.ExperimentalKwasmApi
+private data class ExternalizedGuest(val reference: Value.Ref)
+
+@io.heapy.kwasm.ExperimentalKwasmApi
+@io.heapy.kwasm.InternalKwasmApi
+public fun Value.Ref.Host.externalizedGuestOrNull(): Value.Ref? =
+    (value as? ExternalizedGuest)?.reference
+
+@io.heapy.kwasm.ExperimentalKwasmApi
+@io.heapy.kwasm.InternalKwasmApi
+public fun Value.Ref.externalizeAny(): Value.Ref = when {
+    isNullRef() -> Value.NULL_EXTERN
+    this is Value.Ref.AnyExtern -> external
+    this is Value.Ref.I31 || this is Value.Ref.Gc -> Value.Ref.Host(ExternalizedGuest(this))
+    else -> throw ExecutionTrap.castFailure()
+}
+
+@io.heapy.kwasm.ExperimentalKwasmApi
+@io.heapy.kwasm.InternalKwasmApi
+internal fun Value.Ref.internalizeExtern(): Value.Ref = when {
+    isNullRef() -> Value.NULL_GC
+    this is Value.Ref.Host -> externalizedGuestOrNull() ?: Value.Ref.AnyExtern(this)
+    this is Value.Ref.Extern -> Value.Ref.AnyExtern(this)
+    else -> throw ExecutionTrap.castFailure()
+}

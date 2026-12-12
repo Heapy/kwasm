@@ -1,10 +1,12 @@
 package io.heapy.kwasm.tck
 
+import io.heapy.kwasm.ArrayObject
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.LinkException
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.TrapKind
 import io.heapy.kwasm.UncaughtWasmException
+import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.WasmInstantiationException
 import io.heapy.kwasm.WasmTrap
@@ -339,11 +341,11 @@ internal fun WastValue.toRuntimeValue(
     } else {
         Value.Ref.I31(parseIntegerBits(requireValue(), 32).toInt())
     }
-    "anyref", "eqref", "structref", "arrayref" -> {
+    "eqref", "structref", "arrayref" -> {
         requireNullReference()
         Value.NULL_GC
     }
-    "ref.host" -> if (isNull()) {
+    "anyref", "ref.host" -> if (isNull()) {
         Value.NULL_GC
     } else {
         Value.Ref.AnyExtern(
@@ -364,23 +366,33 @@ internal fun WastValue.matches(actual: Value): Boolean = when (type.lowercase())
     // Both denote a non-null function, independent of its numeric index.
     "funcref", "ref.func" -> actual is Value.Ref.Func &&
         if (value == "null") actual.isNullRef() else !actual.isNullRef()
-    "externref", "ref.extern" -> actual is Value.Ref.Extern &&
-        if (isNull()) actual.handle < 0 else actual.handle == parseIntegerBits(requireValue(), 32).toInt()
-    "exnref", "ref.exn" -> isNull() && actual is Value.Ref.Exn && actual.value == null
-    "i31ref", "ref.i31" -> actual is Value.Ref.I31 &&
-        !isNull() &&
-        actual.value == parseIntegerBits(requireValue(), 32).toInt() ||
-        isNull() && actual is Value.Ref.Gc && actual.value == null
-    "anyref", "eqref", "structref", "arrayref" ->
-        isNull() && actual is Value.Ref && actual.isNullReference()
-    "ref.host" -> when {
-        isNull() -> actual is Value.Ref && actual.isNullReference()
-        actual is Value.Ref.AnyExtern -> {
-            val external = actual.external
-            external is Value.Ref.Extern &&
-                external.handle == parseIntegerBits(requireValue(), 32).toInt()
+    "externref", "ref.extern" -> when (value) {
+        null -> (actual is Value.Ref.Extern || actual is Value.Ref.Host) && !actual.isNullRef()
+        "null" -> actual == Value.NULL_EXTERN || actual is Value.Ref.Host && actual.value == null
+        else -> actual is Value.Ref.Extern && actual.handle == parseIntegerBits(value, 32).toInt()
+    }
+    "exnref", "ref.exn" -> actual is Value.Ref.Exn && (actual.value == null) == (value == "null")
+    "i31ref", "ref.i31" -> when (value) {
+        null -> actual is Value.Ref.I31
+        "null" -> actual == Value.NULL_GC
+        else -> actual is Value.Ref.I31 && actual.value == parseIntegerBits(value, 32).toInt()
+    }
+    // wasm-tools omits the value for shape assertions and writes "null" for a null result.
+    "eqref", "structref", "arrayref" -> when (value) {
+        "null" -> actual == Value.NULL_GC
+        null -> when (type.lowercase()) {
+            "structref" -> actual is Value.Ref.Gc && actual.value is StructObject
+            "arrayref" -> actual is Value.Ref.Gc && actual.value is ArrayObject
+            else -> actual is Value.Ref.I31 || actual is Value.Ref.Gc && actual.value != null
         }
         else -> false
+    }
+    "anyref", "ref.host" -> when (value) {
+        "null" -> actual == Value.NULL_GC
+        null -> actual is Value.Ref.I31 || actual is Value.Ref.AnyExtern ||
+            actual is Value.Ref.Gc && actual.value != null
+        else -> actual is Value.Ref.AnyExtern &&
+            actual.external == Value.Ref.Extern(parseIntegerBits(value, 32).toInt())
     }
     "refnull" -> isNull() && actual is Value.Ref && actual.isNullReference()
     "nullref", "nullfuncref", "nullexternref", "nullexnref" ->
@@ -531,6 +543,13 @@ private fun WastValue.v128Bytes(): ByteArray {
 
 private fun messageMatches(failure: Throwable, expected: String): Boolean {
     val normalizedExpected = expected.normalizeDiagnostic()
+    if (failure is WasmTrap) {
+        when (normalizedExpected) {
+            "out of bounds array access" -> return failure.kind == TrapKind.ARRAY_OUT_OF_BOUNDS
+            "null array reference", "null structure reference", "null i31 reference" ->
+                return failure.kind == TrapKind.NULL_REFERENCE
+        }
+    }
     val candidates = buildList {
         failure.message?.let(::add)
         if (failure is WasmTrap) add(failure.kind.specMessage)
