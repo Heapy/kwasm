@@ -102,6 +102,17 @@ public data class FuncType(
     override val isFinal: Boolean = true,
     override val supertypes: List<Int> = emptyList(),
 ) : DefinedType {
+    // A module creates a distinct frozen copy per declaration. This index
+    // identifies its projection without changing data-class equality or copy().
+    internal var definitionIndex: Int = -1
+        private set
+
+    internal fun frozenAt(index: Int): FuncType = copy(
+        params = params.frozen(),
+        results = results.frozen(),
+        supertypes = supertypes.frozen(),
+    ).also { it.definitionIndex = index }
+
     override fun toString(): String =
         "(func${params.joinToString("") { " (param $it)" }}${results.joinToString("") { " (result $it)" }})"
 }

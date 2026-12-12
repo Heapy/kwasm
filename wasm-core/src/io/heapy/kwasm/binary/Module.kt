@@ -28,8 +28,22 @@ public class Module internal constructor(
     public val encodedSizeBytes: Int,
     originalBytes: ByteArray,
 ) {
-    public val types: List<DefinedType> = types.map(::freezeDefinedType).frozen()
+    public val types: List<DefinedType> = types.mapIndexed(::freezeDefinedType).frozen()
     public val recursionGroups: List<RecursionGroup> = recursionGroups.frozen()
+
+    // A plain type declaration is a singleton recursion group. Only modules
+    // with multi-member groups need an index to recover their boundaries.
+    private val groupByType: Array<RecursionGroup?>? =
+        if (recursionGroups.none { it.size > 1 }) null else {
+            arrayOfNulls<RecursionGroup>(types.size).also { groups ->
+                for (group in recursionGroups) {
+                    if (group.size > 1) groups.fill(group, group.startTypeIndex, group.startTypeIndex + group.size)
+                }
+            }
+        }
+
+    internal fun groupAt(index: Int): RecursionGroup? = groupByType?.get(index)
+
     public val imports: List<Import> = imports.frozen()
     public val functions: List<Function> = functions.map {
         it.copy(

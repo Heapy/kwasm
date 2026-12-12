@@ -15,7 +15,7 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.binary.functionTypesEquivalent
+import io.heapy.kwasm.binary.functionTypeMatches
 import kotlin.math.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -2145,20 +2145,11 @@ public class Interpreter : ResumableMachine {
         tail: Boolean,
         entryCheckpoint: Boolean = false,
     ) {
-        var instance = requestedInstance
-        var functionIndex = requestedFunctionIndex
-        val visitedAliases = mutableSetOf<GuestFunctionAddress>()
-        while (instance.isImportedFunction(functionIndex)) {
-            val guest = instance.importedFunction(functionIndex).guestAddress ?: break
-            if (guest.instance.store !== requestedInstance.store) {
-                throw LinkException("cross-instance guest call requires both instances to share a Store")
-            }
-            if (!visitedAliases.add(guest)) {
-                throw LinkException("cyclic guest function import alias")
-            }
-            instance = guest.instance
-            functionIndex = guest.functionIndex
-        }
+        val target = if (requestedInstance.isImportedFunction(requestedFunctionIndex)) {
+            requestedInstance.guestTarget(requestedFunctionIndex)
+        } else null
+        val instance = target?.instance ?: requestedInstance
+        val functionIndex = target?.functionIndex ?: requestedFunctionIndex
 
         val store = instance.store
         val type = instance.functionType(functionIndex)
@@ -2203,7 +2194,7 @@ public class Interpreter : ResumableMachine {
     }
 
     /**
-     * Resolves a local or re-exported guest function without touching runtime
+     * Resolves an imported guest function without touching runtime
      * stacks. A null result means the call ultimately targets a host import
      * and must use the suspending path.
      */
@@ -2211,26 +2202,8 @@ public class Interpreter : ResumableMachine {
         requestedInstance: Instance,
         requestedFunctionIndex: Int,
     ): GuestFunctionAddress? {
-        var instance = requestedInstance
-        var functionIndex = requestedFunctionIndex
-        if (!instance.isImportedFunction(functionIndex)) {
-            return GuestFunctionAddress(instance, functionIndex)
-        }
-        val visitedAliases = mutableSetOf<GuestFunctionAddress>()
-        while (instance.isImportedFunction(functionIndex)) {
-            val guest = instance.importedFunction(functionIndex).guestAddress ?: return null
-            if (guest.instance.store !== requestedInstance.store) {
-                throw LinkException(
-                    "cross-instance guest call requires both instances to share a Store",
-                )
-            }
-            if (!visitedAliases.add(guest)) {
-                throw LinkException("cyclic guest function import alias")
-            }
-            instance = guest.instance
-            functionIndex = guest.functionIndex
-        }
-        return GuestFunctionAddress(instance, functionIndex)
+        val target = requestedInstance.guestTarget(requestedFunctionIndex) ?: return null
+        return target.takeUnless { it.instance.isImportedFunction(it.functionIndex) }
     }
 
     private fun pushGuestCall(
@@ -2631,15 +2604,16 @@ public class Interpreter : ResumableMachine {
         functionIndex: Int,
         expectedTypeIndex: Int,
     ) {
+        if (targetInstance.store !== callingInstance.store) {
+            throw LinkException("cross-instance guest call requires both instances to share a Store")
+        }
+        if (functionIndex !in 0 until targetInstance.functionCount) {
+            throw LinkException("unknown guest function $functionIndex")
+        }
         val expected = callingInstance.module.functionTypeByTypeIndex(expectedTypeIndex)
         val actual = targetInstance.functionType(functionIndex)
-        if (!functionTypesEquivalent(
-                callingInstance.module,
-                expected,
-                targetInstance.module,
-                actual,
-            )
-        ) {
+        val actualModule = targetInstance.functionTypeContext(functionIndex)
+        if (!functionTypeMatches(actualModule, actual, callingInstance.module, expected)) {
             throw ExecutionTrap.indirectTypeMismatch(
                 expectedTypeIndex,
                 targetInstance.module.functionTypeIndex(functionIndex),

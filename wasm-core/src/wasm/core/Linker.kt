@@ -8,6 +8,7 @@ import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.TableType
+import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.binary.functionTypesEquivalent
 import io.heapy.kwasm.binary.valueTypeSubtypeAcross
 import io.heapy.kwasm.binary.valueTypesEquivalent
@@ -131,7 +132,7 @@ public class Linker {
                         ?: wrongKind(import, "function")
                     val expected = module.functionTypeByTypeIndex(desc.typeIndex)
                     val actualModule = function.resolvedTypeContext()
-                    if (!functionTypesEquivalent(module, expected, actualModule, function.type)) {
+                    if (!functionTypeMatches(actualModule, function.type, module, expected)) {
                         incompatible(import, "function type $expected", function.type.toString())
                     }
                     functions +=

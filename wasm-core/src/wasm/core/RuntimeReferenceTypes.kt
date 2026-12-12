@@ -23,6 +23,16 @@ private fun describeRuntimeHeapType(value: Value.Ref): RuntimeHeapType? = when (
         } else {
             val owner = value.owner ?: return RuntimeHeapType(HeapType.Func)
             if (value.index >= owner.functionCount) return null
+            // An import may be declared with a supertype of its implementation.
+            // Retain the defining module's projection even through a re-export.
+            if (owner.isImportedFunction(value.index)) {
+                val type = owner.functionType(value.index)
+                val context = owner.functionTypeContext(value.index)
+                val index = type.definitionIndex
+                if (context != null && context.types.getOrNull(index) === type) {
+                    return RuntimeHeapType(HeapType.Index(index), context)
+                }
+            }
             RuntimeHeapType(
                 HeapType.Index(owner.module.functionTypeIndex(value.index)),
                 owner.module,
@@ -53,10 +63,8 @@ private fun describeRuntimeHeapType(value: Value.Ref): RuntimeHeapType? = when (
 /**
  * Checks a runtime reference against a table, global, or instruction reference type.
  *
- * Indexed heap types are meaningful only in their defining module's type index
- * space. Consequently, a concrete runtime reference is compared nominally only
- * when its owner is [typeContext]. Abstract heap types remain portable between
- * instances and are checked against the reference's defining module.
+ * Indexed references carry their defining module. Matching across modules
+ * compares the closed type definitions and follows declared supertypes.
  */
 internal fun Value.Ref.matchesReference(expected: RefType, typeContext: Module?): Boolean {
     if (isNullRef() && !expected.nullable) return false

@@ -166,6 +166,10 @@ private class Validator(
 
     private fun validateTypes() {
         module.types.forEachIndexed { index, type ->
+            // The entire current recursion group is in scope, together with
+            // all earlier groups. Later groups are never visible here.
+            val group = module.groupAt(index)
+            val visibleTypes = if (group == null) index + 1 else group.startTypeIndex + group.size
             if (type.supertypes.size > 1) invalid("type $index declares more than one supertype")
             type.supertypes.forEach { supertypeIndex ->
                 requireIndex(supertypeIndex, module.types.size, "type $index supertype")
@@ -182,13 +186,13 @@ private class Validator(
             }
             when (type) {
                 is FuncType -> {
-                    type.params.forEach { validateValueType(it, "type $index parameter") }
-                    type.results.forEach { validateValueType(it, "type $index result") }
+                    type.params.forEach { validateValueType(it, "type $index parameter", visibleTypes) }
+                    type.results.forEach { validateValueType(it, "type $index result", visibleTypes) }
                 }
                 is StructType -> type.fields.forEachIndexed { fieldIndex, field ->
-                    validateFieldType(field, "type $index field $fieldIndex")
+                    validateFieldType(field, "type $index field $fieldIndex", visibleTypes)
                 }
-                is ArrayType -> validateFieldType(type.field, "type $index array field")
+                is ArrayType -> validateFieldType(type.field, "type $index array field", visibleTypes)
             }
         }
     }
@@ -225,17 +229,20 @@ private class Validator(
 
     private fun isFieldSubtype(actual: FieldType, expected: FieldType): Boolean {
         if (actual.mutability != expected.mutability) return false
-        if (actual.mutability == Mutability.VAR) return actual.storage == expected.storage
         return when {
             actual.storage is StorageType.Value && expected.storage is StorageType.Value ->
-                isSubtype(actual.storage.type, expected.storage.type)
+                if (actual.mutability == Mutability.VAR) {
+                    valueTypesEquivalent(module, actual.storage.type, module, expected.storage.type)
+                } else {
+                    isSubtype(actual.storage.type, expected.storage.type)
+                }
             else -> actual.storage == expected.storage
         }
     }
 
-    private fun validateFieldType(field: FieldType, location: String) {
+    private fun validateFieldType(field: FieldType, location: String, visibleTypes: Int) {
         val storage = field.storage
-        if (storage is StorageType.Value) validateValueType(storage.type, location)
+        if (storage is StorageType.Value) validateValueType(storage.type, location, visibleTypes)
     }
 
     private fun validateImportsAndDefinitions() {
@@ -332,6 +339,12 @@ private class Validator(
         } else {
             checkUnsignedLimit("table elements", min, limits.maxTableElements, location)
             if (max != null) checkUnsignedLimit("table elements", max, limits.maxTableElements, location)
+            if (
+                value.indexType == IndexType.I32 &&
+                (min > WASM32_MAX_TABLE_ELEMENTS || (max ?: 0uL) > WASM32_MAX_TABLE_ELEMENTS)
+            ) {
+                invalid("$location exceeds the WebAssembly i32 table maximum of $WASM32_MAX_TABLE_ELEMENTS elements")
+            }
         }
     }
 
@@ -654,11 +667,12 @@ private class Validator(
         if (!isSubtype(actual, expected)) invalid("$location has type $actual, expected $expected")
     }
 
-    private fun validateValueType(type: ValType, location: String) {
+    private fun validateValueType(type: ValType, location: String, visibleTypes: Int = module.types.size) {
         if (type === ValType.V128 && !limits.allowInertV128Types) {
             throw UnsupportedFeature("simd", location)
         }
-        asReferenceType(type)?.let { validateReferenceType(it, location) }
+        val heap = asReferenceType(type)?.heap
+        if (heap is HeapType.Index) requireIndex(heap.value, visibleTypes, "$location type")
     }
 
     private fun validateReferenceType(type: RefType, location: String) {
@@ -1960,6 +1974,7 @@ private class Validator(
 
     private companion object {
         val WASM32_MAX_MEMORY_PAGES: ULong = 65_536uL
+        val WASM32_MAX_TABLE_ELEMENTS: ULong = UInt.MAX_VALUE.toULong()
 
         fun saturatingAdd(left: Long, right: Long): Long =
             if (right > Long.MAX_VALUE - left) Long.MAX_VALUE else left + right

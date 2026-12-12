@@ -41,13 +41,9 @@ internal class FrozenInstructions(source: List<Instr>) : AbstractList<Instr>() {
     override fun get(index: Int): Instr = values[index]
 }
 
-internal fun freezeDefinedType(type: DefinedType): DefinedType =
+internal fun freezeDefinedType(index: Int, type: DefinedType): DefinedType =
     when (type) {
-        is FuncType -> type.copy(
-            params = type.params.frozen(),
-            results = type.results.frozen(),
-            supertypes = type.supertypes.frozen(),
-        )
+        is FuncType -> type.frozenAt(index)
         is StructType -> type.copy(
             fields = type.fields.frozen(),
             supertypes = type.supertypes.frozen(),
