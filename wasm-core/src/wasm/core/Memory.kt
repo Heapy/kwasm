@@ -187,6 +187,11 @@ public class TableInstance(
         entries[i] = v
     }
 
+    /** table.init has checked both ranges and validated the segment type against this table. */
+    internal fun initRange(source: Array<Value.Ref>, offset: Int, destination: Int, count: Int) {
+        source.copyInto(entries, destination, offset, offset + count)
+    }
+
     /** Grow by [delta], filling new slots with [value]. Returns old size or -1. */
     public fun grow(delta: Int, value: Value.Ref): Int {
         if (delta < 0 || delta > Int.MAX_VALUE - size) return -1
