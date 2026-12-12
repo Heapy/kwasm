@@ -1135,15 +1135,20 @@ public class Store(
                 "frame function ${frame.functionIndex} is not a local function in the snapshotted instance",
             )
             val controlSnapshots = ArrayList<RuntimeControlSnapshot>(frame.controls.size)
+            val route = RuntimeBodyPathBuilder()
             for (controlIndex in 0 until frame.controls.size) {
                 val control = frame.controls[controlIndex]
                 controlSnapshots.add(
                     RuntimeControlSnapshot(
                         kind = control.kind.toRuntimeKind(),
-                        bodyPath = findRuntimeBodyPath(function.body, control.body)
-                            ?: throw SnapshotStateException(
-                                "cannot locate control body in function ${frame.functionIndex}",
-                            ),
+                        bodyPath = if (controlIndex == 0) {
+                            if (function.body !== control.body) {
+                                throw SnapshotStateException("unknown root body in function ${frame.functionIndex}")
+                            }
+                            emptyList()
+                        } else {
+                            route.append(snapshotBodyStep(frame.controls[controlIndex - 1], control))
+                        },
                         pc = control.pc,
                         stackBase = control.stackBase,
                         parameterCount = control.parameterCount,
@@ -1183,8 +1188,8 @@ public class Store(
      */
     @io.heapy.kwasm.InternalKwasmApi
     public fun restoreSnapshotState(instance: Instance, snapshot: RuntimeStoreSnapshot) {
-        validateSnapshotForRestore(instance, snapshot)
-        installRuntimeSnapshot(instance, snapshot)
+        val controls = validateSnapshotForRestore(instance, snapshot)
+        installRuntimeSnapshot(instance, snapshot, controls)
     }
 
     /**
@@ -1214,7 +1219,7 @@ public class Store(
         hooks: HostSnapshotHooks?,
         freshInstance: Boolean,
     ) {
-        validateSnapshotForRestore(instance, snapshot)
+        val controls = validateSnapshotForRestore(instance, snapshot)
         val hostRestore = prepareHostSnapshotRestore(
             snapshots = hostSnapshots,
             instance = instance,
@@ -1222,7 +1227,7 @@ public class Store(
         )
         try {
             hostRestore.commit()
-            installRuntimeSnapshot(instance, snapshot, freshInstance)
+            installRuntimeSnapshot(instance, snapshot, controls, freshInstance)
         } catch (failure: Throwable) {
             poison()
             throw failure
@@ -1268,7 +1273,7 @@ public class Store(
     private fun validateSnapshotForRestore(
         instance: Instance,
         snapshot: RuntimeStoreSnapshot,
-    ) {
+    ): List<RuntimeObjectStack<GuestControlFrame>> {
         requireOwned(instance)
         if (running || statusState.value !in setOf(StoreStatus.Idle, StoreStatus.Poisoned)) {
             throw SnapshotStateException(
@@ -1277,12 +1282,13 @@ public class Store(
             )
         }
         instance.rebindAndValidateSnapshotGraph(snapshot)
-        validateRuntimeSnapshot(instance, snapshot)
+        return validateRuntimeSnapshot(instance, snapshot)
     }
 
     private fun installRuntimeSnapshot(
         instance: Instance,
         snapshot: RuntimeStoreSnapshot,
+        controls: List<RuntimeObjectStack<GuestControlFrame>>,
         freshInstance: Boolean = false,
     ) {
         instance.restoreRuntimeSnapshot(snapshot.instance, freshInstance)
@@ -1291,33 +1297,8 @@ public class Store(
         valueStack.clear()
         snapshot.valueStack().forEach(valueStack::addLast)
         localStack.clear()
-        snapshot.frames.forEach { frameSnapshot ->
+        snapshot.frames.forEachIndexed { index, frameSnapshot ->
             val type = instance.functionType(frameSnapshot.functionIndex)
-            val function = instance.module.functions[
-                frameSnapshot.functionIndex - instance.imports.functions.size
-            ]
-            val controls = RuntimeObjectStack<GuestControlFrame>()
-            frameSnapshot.controls.forEach { control ->
-                val body = resolveRuntimeBody(function.body, control.bodyPath)
-                controls.addLast(
-                    GuestControlFrame(
-                        kind = control.kind.toControlKind(),
-                        body = body,
-                        pc = control.pc,
-                        stackBase = control.stackBase,
-                        parameterCount = control.parameterCount,
-                        resultCount = control.resultCount,
-                        labelArity = control.labelArity,
-                        exceptionHandler = resolveRuntimeExceptionHandler(
-                            function.body,
-                            control.kind,
-                            control.bodyPath,
-                        ),
-                        caughtException = control.caughtException,
-                        linearHotCode = linearHotCode(body),
-                    ),
-                )
-            }
             val locals = frameSnapshot.locals()
             val localsBase = localStack.size
             locals.forEach(localStack::addLast)
@@ -1332,7 +1313,7 @@ public class Store(
                     localsBase = localsBase,
                     localCount = locals.size,
                     stackBase = frameSnapshot.stackBase,
-                    controls = controls,
+                    controls = controls[index],
                 ),
             )
         }
@@ -1354,7 +1335,10 @@ public class Store(
         stateRevision++
     }
 
-    private fun validateRuntimeSnapshot(instance: Instance, snapshot: RuntimeStoreSnapshot) {
+    private fun validateRuntimeSnapshot(
+        instance: Instance,
+        snapshot: RuntimeStoreSnapshot,
+    ): List<RuntimeObjectStack<GuestControlFrame>> {
         if (snapshot.fuel < 0) {
             throw SnapshotStateException("fuel is negative")
         }
@@ -1381,6 +1365,7 @@ public class Store(
                 "frame stack has ${snapshot.frames.size} frames; limit is ${config.limits.maxFrames}",
             )
         }
+        val controls = ArrayList<RuntimeObjectStack<GuestControlFrame>>(snapshot.frames.size)
         snapshot.frames.forEachIndexed { frameIndex, frame ->
             val localFunctionIndex = frame.functionIndex - instance.imports.functions.size
             val function = instance.module.functions.getOrNull(localFunctionIndex)
@@ -1409,36 +1394,7 @@ public class Store(
                     "frame $frameIndex stack base ${frame.stackBase} is outside 0..${values.size}",
                 )
             }
-            if (frame.controls.isEmpty()) {
-                throw SnapshotStateException("frame $frameIndex has no control frames")
-            }
-            if (frame.controls.first().kind != RuntimeControlKind.Function) {
-                throw SnapshotStateException("frame $frameIndex does not start with a function control")
-            }
-            frame.controls.forEachIndexed { controlIndex, control ->
-                val body = resolveRuntimeBody(function.body, control.bodyPath)
-                if (control.pc !in 0..body.size) {
-                    throw SnapshotStateException(
-                        "frame $frameIndex control $controlIndex pc ${control.pc} " +
-                            "is outside 0..${body.size}",
-                    )
-                }
-                if (control.stackBase !in 0..values.size) {
-                    throw SnapshotStateException(
-                        "frame $frameIndex control $controlIndex stack base ${control.stackBase} " +
-                            "is outside 0..${values.size}",
-                    )
-                }
-                if (
-                    control.parameterCount < 0 ||
-                    control.resultCount < 0 ||
-                    control.labelArity < 0
-                ) {
-                    throw SnapshotStateException(
-                        "frame $frameIndex control $controlIndex has a negative arity",
-                    )
-                }
-            }
+            controls.add(instance.prepareSnapshotControls(frame, frameIndex, function.body, type.results.size, values.size))
         }
         snapshot.pendingImport?.let { pending ->
             if (!instance.isImportedFunction(pending.functionIndex)) {
@@ -1463,6 +1419,7 @@ public class Store(
             }
         }
         instance.validateRuntimeSnapshot(snapshot.instance)
+        return controls
     }
 
     private fun applicableHostSnapshotParticipants(
@@ -1511,145 +1468,11 @@ private val StoreStatus.acceptsSnapshotCapture: Boolean
 private const val MAX_REUSABLE_FRAMES: Int = 256
 private const val MAX_REUSABLE_CONTROLS: Int = 1_024
 
-private fun ControlKind.toRuntimeKind(): RuntimeControlKind = when (this) {
+internal fun ControlKind.toRuntimeKind(): RuntimeControlKind = when (this) {
     ControlKind.Function -> RuntimeControlKind.Function
     ControlKind.Block -> RuntimeControlKind.Block
     ControlKind.Loop -> RuntimeControlKind.Loop
     ControlKind.If -> RuntimeControlKind.If
     ControlKind.TryTable -> RuntimeControlKind.TryTable
     ControlKind.LegacyTry -> RuntimeControlKind.LegacyTry
-}
-
-private fun RuntimeControlKind.toControlKind(): ControlKind = when (this) {
-    RuntimeControlKind.Function -> ControlKind.Function
-    RuntimeControlKind.Block -> ControlKind.Block
-    RuntimeControlKind.Loop -> ControlKind.Loop
-    RuntimeControlKind.If -> ControlKind.If
-    RuntimeControlKind.TryTable -> ControlKind.TryTable
-    RuntimeControlKind.LegacyTry -> ControlKind.LegacyTry
-}
-
-private fun findRuntimeBodyPath(
-    root: List<Instr>,
-    target: List<Instr>,
-): List<RuntimeBodyStep>? {
-    if (root === target) return emptyList()
-    root.forEachIndexed { index, instruction ->
-        val candidates: List<Triple<RuntimeBodyBranch, Int, List<Instr>>> = when (instruction) {
-            is Instr.Block -> listOf(Triple(RuntimeBodyBranch.Body, -1, instruction.body))
-            is Instr.Loop -> listOf(Triple(RuntimeBodyBranch.Body, -1, instruction.body))
-            is Instr.If -> listOf(
-                Triple(RuntimeBodyBranch.Then, -1, instruction.thenBody),
-                Triple(RuntimeBodyBranch.Else, -1, instruction.elseBody),
-            )
-            is Instr.TryTable ->
-                listOf(Triple(RuntimeBodyBranch.Body, -1, instruction.body))
-            is Instr.LegacyTry ->
-                buildList {
-                    add(Triple(RuntimeBodyBranch.Body, -1, instruction.body))
-                    instruction.catches.forEachIndexed { catchIndex, catch ->
-                        add(Triple(RuntimeBodyBranch.Catch, catchIndex, catch.body))
-                    }
-                    instruction.catchAll?.let {
-                        add(Triple(RuntimeBodyBranch.CatchAll, -1, it))
-                    }
-                }
-            else -> emptyList()
-        }
-        for ((branch, branchIndex, child) in candidates) {
-            val suffix = findRuntimeBodyPath(child, target) ?: continue
-            return listOf(RuntimeBodyStep(index, branch, branchIndex)) + suffix
-        }
-    }
-    return null
-}
-
-private fun resolveRuntimeBody(
-    root: List<Instr>,
-    path: List<RuntimeBodyStep>,
-): List<Instr> {
-    var body = root
-    path.forEachIndexed { depth, step ->
-        val instruction = body.getOrNull(step.instructionIndex)
-            ?: throw SnapshotStateException(
-                "control body path step $depth uses instruction ${step.instructionIndex}; " +
-                    "body size is ${body.size}",
-            )
-        body = when (step.branch) {
-            RuntimeBodyBranch.Body -> when (instruction) {
-                is Instr.Block -> instruction.body
-                is Instr.Loop -> instruction.body
-                else -> throw SnapshotStateException(
-                    "control body path step $depth requests Body from opcode 0x" +
-                        instruction.opcode.toString(16),
-                )
-            }
-            RuntimeBodyBranch.Then -> (instruction as? Instr.If)?.thenBody
-                ?: throw SnapshotStateException(
-                    "control body path step $depth requests Then from opcode 0x" +
-                        instruction.opcode.toString(16),
-                )
-            RuntimeBodyBranch.Else -> (instruction as? Instr.If)?.elseBody
-                ?: throw SnapshotStateException(
-                    "control body path step $depth requests Else from opcode 0x" +
-                        instruction.opcode.toString(16),
-                )
-            RuntimeBodyBranch.Catch -> {
-                val legacy = instruction as? Instr.LegacyTry
-                    ?: throw SnapshotStateException(
-                        "control body path step $depth requests Catch from opcode 0x" +
-                            instruction.opcode.toString(16),
-                    )
-                legacy.catches.getOrNull(step.branchIndex)?.body
-                    ?: throw SnapshotStateException(
-                        "control body path step $depth requests catch ${step.branchIndex}; " +
-                            "catch count is ${legacy.catches.size}",
-                    )
-            }
-            RuntimeBodyBranch.CatchAll -> (instruction as? Instr.LegacyTry)?.catchAll
-                ?: throw SnapshotStateException(
-                    "control body path step $depth requests CatchAll from opcode 0x" +
-                        instruction.opcode.toString(16),
-                )
-        }
-    }
-    return body
-}
-
-private fun resolveRuntimeExceptionHandler(
-    root: List<Instr>,
-    kind: RuntimeControlKind,
-    path: List<RuntimeBodyStep>,
-): GuestExceptionHandler? {
-    if (kind != RuntimeControlKind.TryTable && kind != RuntimeControlKind.LegacyTry) return null
-    val finalStep = path.lastOrNull()
-        ?: throw SnapshotStateException("$kind control has no source instruction path")
-    var parent = root
-    path.dropLast(1).forEach { step ->
-        parent = resolveRuntimeBody(parent, listOf(step))
-    }
-    val source = parent.getOrNull(finalStep.instructionIndex)
-        ?: throw SnapshotStateException(
-            "$kind control source instruction ${finalStep.instructionIndex} is out of bounds",
-        )
-    return when (kind) {
-        RuntimeControlKind.TryTable -> {
-            val instruction = source as? Instr.TryTable
-                ?: throw SnapshotStateException("TryTable control path does not identify try_table")
-            GuestExceptionHandler.Standard(instruction.catches)
-        }
-        RuntimeControlKind.LegacyTry -> {
-            val instruction = source as? Instr.LegacyTry
-                ?: throw SnapshotStateException("LegacyTry control path does not identify legacy try")
-            if (finalStep.branch != RuntimeBodyBranch.Body) {
-                null
-            } else {
-                GuestExceptionHandler.Legacy(
-                    instruction.catches,
-                    instruction.catchAll,
-                    instruction.delegateDepth,
-                )
-            }
-        }
-    }
 }

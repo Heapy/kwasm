@@ -1,5 +1,7 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.frozen
+
 /**
  * Marker implemented by snapshot-codec hooks that can also serve optional
  * host-state participants registered with a [Store].
@@ -162,6 +164,34 @@ public data class RuntimeBodyStep(
     public val branchIndex: Int = -1,
 )
 
+/**
+ * The body paths of successive active controls in a call frame are prefixes
+ * of one route. Append once per control. Each returned list retains its
+ * original length and cannot be mutated, even as the route grows.
+ */
+@io.heapy.kwasm.ExperimentalKwasmApi
+@io.heapy.kwasm.InternalKwasmApi
+public class RuntimeBodyPathBuilder {
+    private val steps = ArrayList<RuntimeBodyStep>()
+
+    public fun append(step: RuntimeBodyStep): List<RuntimeBodyStep> {
+        steps.add(step)
+        return Prefix(steps, steps.size)
+    }
+
+    internal class Prefix(
+        private val steps: List<RuntimeBodyStep>,
+        override val size: Int,
+    ) : AbstractList<RuntimeBodyStep>() {
+        override fun get(index: Int): RuntimeBodyStep {
+            if (index !in indices) throw IndexOutOfBoundsException("body path index $index outside 0 until $size")
+            return steps[index]
+        }
+
+        fun sharesRoute(other: List<RuntimeBodyStep>): Boolean = other is Prefix && other.steps === steps
+    }
+}
+
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
 public enum class RuntimeBodyBranch {
@@ -196,7 +226,8 @@ public class RuntimeControlSnapshot(
     /** Legacy-EH exception retained by this control for `rethrow`. */
     public val caughtException: GuestException? = null,
 ) {
-    public val bodyPath: List<RuntimeBodyStep> = bodyPath.toList()
+    public val bodyPath: List<RuntimeBodyStep> =
+        if (bodyPath is RuntimeBodyPathBuilder.Prefix) bodyPath else bodyPath.frozen()
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -208,18 +239,7 @@ public class RuntimeFrameSnapshot(
     controls: List<RuntimeControlSnapshot>,
 ) {
     private val localValues: List<Value> = locals.map(::copySnapshotValue)
-    public val controls: List<RuntimeControlSnapshot> = controls.map {
-        RuntimeControlSnapshot(
-            it.kind,
-            it.bodyPath,
-            it.pc,
-            it.stackBase,
-            it.parameterCount,
-            it.resultCount,
-            it.labelArity,
-            it.caughtException,
-        )
-    }
+    public val controls: List<RuntimeControlSnapshot> = controls.frozen()
 
     public fun locals(): List<Value> = localValues.map(::copySnapshotValue)
 }
@@ -245,9 +265,7 @@ public class RuntimeStoreSnapshot(
     public val instructionsUntilCheckpoint: Int,
 ) {
     private val values: List<Value> = valueStack.map(::copySnapshotValue)
-    public val frames: List<RuntimeFrameSnapshot> = frames.map {
-        RuntimeFrameSnapshot(it.functionIndex, it.locals(), it.stackBase, it.controls)
-    }
+    public val frames: List<RuntimeFrameSnapshot> = frames.frozen()
 
     public fun valueStack(): List<Value> = values.map(::copySnapshotValue)
 }

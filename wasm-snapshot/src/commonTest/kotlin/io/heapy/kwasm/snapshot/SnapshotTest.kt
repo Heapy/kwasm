@@ -12,6 +12,7 @@ import io.heapy.kwasm.Instance
 import io.heapy.kwasm.InstanceScopedHostSnapshotParticipant
 import io.heapy.kwasm.PauseHandle
 import io.heapy.kwasm.ResolvedImports
+import io.heapy.kwasm.RuntimeControlKind
 import io.heapy.kwasm.RuntimeInstanceSnapshot
 import io.heapy.kwasm.RuntimeMemorySnapshot
 import io.heapy.kwasm.RuntimeStoreSnapshot
@@ -625,6 +626,107 @@ class SnapshotTest {
     }
 
     @Test
+    fun unrelatedPathsKindsAndAritiesAreRejectedBeforeTargetMutation(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose("""
+            (module
+              (import "host" "pause" (func))
+              (memory 1)
+              (func (export "run")
+                (block (block (call 0)))
+                (block (block (nop)))))
+        """.trimIndent()))
+        val bytes = capture(module)
+        // One frame without locals. Each control has a 28-byte header and
+        // twelve bytes per path step in format 2.
+        val root = sectionPayloadOffset(bytes, 6) + 20
+        val block = root + 28
+        val nested = block + 28 + 12
+        val store = snapshotStore()
+        val target = Instance(store, module, noOpImports())
+        val memory = target.memories.single()
+        memory.data()[0] = 77
+        for ((offset, value) in listOf(
+            root + 16 to 1, // wrong result arity
+            block to RuntimeControlKind.TryTable.ordinal,
+            block + 12 to 1, // wrong parameter count
+            nested + 20 to 1, // wrong label arity
+            root + 4 to 2, // valid pc but inconsistent with the active child
+        )) {
+            val changed = bytes.copyOf().also { it[offset] = value.toByte() }
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(changed, target) }
+            assertEquals(StoreStatus.Idle, store.status.value)
+            assertEquals(77, memory.loadByte(0))
+        }
+        // Both outer blocks have a nested block, but their routes cannot
+        // be spliced together.
+        val spliced = bytes.copyOf().also { it[nested + 28] = 1 }
+        assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(spliced, target) }
+        assertEquals(StoreStatus.Idle, store.status.value)
+        assertEquals(77, memory.loadByte(0))
+        KwasmSnapshot.restore(bytes, target)
+        assertEquals(0, memory.loadByte(0))
+        assertEquals(emptyList(), target.resume())
+    }
+
+    @Test
+    fun deeplyNestedActiveBodiesKeepTheSameRouteAcrossRestore(): Unit = runBlocking {
+        val depth = 384
+        val module = Module.decode(WatComposer.compose(
+            "(module (import \"host\" \"pause\" (func)) (func (export \"run\") (result i32) " +
+                "(block ".repeat(depth) + "(call 0)" + ")".repeat(depth) + " i32.const 77))",
+        ))
+        val encoded = capture(module)
+        val restored = KwasmSnapshot.restore(
+            encoded, module, snapshotStore(), noOpImports(),
+            limits = SnapshotLimits(maxControlsPerFrame = depth + 1, maxBodyPathDepth = depth),
+        )
+        assertContentEquals(encoded, KwasmSnapshot.capture(restored, integerHooks()))
+        assertEquals(listOf(Value.I32(77)), restored.resume())
+        assertFailsWith<SnapshotFormatException> {
+            KwasmSnapshot.restore(
+                encoded, module, snapshotStore(), noOpImports(),
+                limits = SnapshotLimits(maxBodyPathDepth = depth - 1),
+            )
+        }
+    }
+
+    @Test
+    fun suspendingInTryTableRestoresTheHandlerAndExceptionPayload(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose("""
+            (module
+              (import "host" "pause" (func))
+              (tag (param i32))
+              (func (export "run") (result i32)
+                (block (result i32)
+                  (try_table (catch 0 0)
+                    (block (call 0))
+                    (throw 0 (i32.const 77)))
+                  unreachable)))
+        """.trimIndent()))
+        assertEquals(listOf(Value.I32(77)), restoreAtHostCall(module).resume())
+    }
+
+    @Test
+    fun suspendingInsideALegacyTryCanStillEnterItsCatch(): Unit = runBlocking {
+        val module = Module.decode(legacyTryModuleBytes(byteArrayOf(
+            0x06, 0x40, // try
+            0x10, 0x00, // call pause
+            0x41, 0x2A, 0x08, 0x00, // throw tag 0 with 42
+            0x07, 0x00, 0x1A, // catch tag 0 and drop its payload
+            0x0B,
+        )))
+        assertEquals(emptyList(), restoreAtHostCall(module).resume())
+    }
+
+    private suspend fun restoreAtHostCall(module: Module): Instance =
+        KwasmSnapshot.restore(
+            capture(module),
+            module,
+            snapshotStore(),
+            noOpImports(),
+        )
+
+    @Test
     fun caughtLegacyExceptionSurvivesSuspendRestoreAndRethrow(): Unit = runBlocking {
         val module = Module.decode(suspendInCatchModuleBytes())
         val release = CompletableDeferred<Unit>()
@@ -995,7 +1097,17 @@ class SnapshotTest {
     )
 
     /** Throw, enter a legacy catch, suspend in a host call, then rethrow. */
-    private fun suspendInCatchModuleBytes(): ByteArray = byteArrayOf(
+    private fun suspendInCatchModuleBytes(): ByteArray = legacyTryModuleBytes(byteArrayOf(
+        0x06, 0x40,
+        0x41, 0x2A,
+        0x08, 0x00,
+        0x07, 0x00,
+        0x10, 0x00,
+        0x09, 0x00,
+        0x0B,
+    ))
+
+    private fun legacyTryModuleBytes(instructions: ByteArray): ByteArray = byteArrayOf(
         0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
         // types: (i32)->(), ()->(), ()->()
         0x01, 0x0B, 0x03,
@@ -1013,16 +1125,9 @@ class SnapshotTest {
         0x0D, 0x03, 0x01, 0x00, 0x00,
         // export local function 1 as run
         0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6E, 0x00, 0x01,
-        // try { i32.const 42; throw 0 } catch 0 { call 0; rethrow 0 }
-        0x0A, 0x11, 0x01, 0x0F, 0x00,
-        0x06, 0x40,
-        0x41, 0x2A,
-        0x08, 0x00,
-        0x07, 0x00,
-        0x10, 0x00,
-        0x09, 0x00,
-        0x0B,
-        0x0B,
+        // One function with no locals. The fixture lengths each fit a single byte.
+        0x0A, (instructions.size + 4).toByte(), 0x01, (instructions.size + 2).toByte(), 0x00,
+        *instructions, 0x0B,
     )
 
     private data class HostToken(val label: String)
