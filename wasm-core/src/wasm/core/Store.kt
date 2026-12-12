@@ -3,7 +3,8 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
-import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -123,6 +124,41 @@ public interface ExecutionListener {
 }
 
 /**
+ * Calls and back-edges must observe all pending requests. Use one atomic load
+ * on the hot path and modify individual bits only when a request changes.
+ * In particular, resuming a pause must never erase a concurrent cancellation.
+ */
+@OptIn(ExperimentalAtomicApi::class)
+internal class CheckpointSignals {
+    private val bits = AtomicInt(0)
+
+    val pending: Boolean get() = bits.load() != 0
+    var pause: Boolean
+        get() = bits.load() and PAUSE != 0
+        set(value) = setFlag(PAUSE, value)
+    var invocationCancelled: Boolean
+        get() = bits.load() and INVOCATION != 0
+        set(value) = setFlag(INVOCATION, value)
+    val storeCancelled: Boolean get() = bits.load() and STORE != 0
+
+    fun cancelStore() = setFlag(STORE, true)
+
+    private fun setFlag(mask: Int, value: Boolean) {
+        while (true) {
+            val current = bits.load()
+            val next = if (value) current or mask else current and mask.inv()
+            if (next == current || bits.compareAndSet(current, next)) return
+        }
+    }
+
+    private companion object {
+        const val PAUSE = 1
+        const val INVOCATION = 2
+        const val STORE = 4
+    }
+}
+
+/**
  * Thread-safe control surface for a coroutine-confined [Store].
  *
  * Refuelling and pause requests may originate on another dispatcher. All guest
@@ -134,9 +170,8 @@ public class StoreController internal constructor(initialFuel: Long) {
     private val requestedPause = MutableStateFlow(0L)
     private val observedPause = MutableStateFlow(0L)
     private val resumedPause = MutableStateFlow(0L)
-    @Volatile
-    internal var pausePending: Boolean = false
-        private set
+    internal val signals = CheckpointSignals()
+    internal val pausePending: Boolean get() = signals.pause
 
     /**
      * Fuel remaining as of the last settlement.
@@ -158,7 +193,7 @@ public class StoreController internal constructor(initialFuel: Long) {
 
     public fun requestPause(): PauseHandle {
         val generation = increment(requestedPause)
-        pausePending = true
+        signals.pause = true
         return PauseHandle(generation, observedPause, this)
     }
 
@@ -210,12 +245,12 @@ public class StoreController internal constructor(initialFuel: Long) {
                 resumedPause.compareAndSet(current, generation)
             ) {
                 if (resumedPause.value >= requestedPause.value) {
-                    pausePending = false
+                    signals.pause = false
                     // A concurrent request can publish its generation before
                     // setting the fast hint. Recheck after clearing so an
                     // older resume cannot erase that newer request.
                     if (resumedPause.value < requestedPause.value) {
-                        pausePending = true
+                        signals.pause = true
                     }
                 }
                 return
@@ -301,12 +336,8 @@ public class Store(
     private var running: Boolean = false
     internal var invocationJob: Job? = null
     private var invocationCancellationHandle: DisposableHandle? = null
-    @Volatile
-    internal var storeCancellationPending: Boolean = false
-        private set
-    @Volatile
-    internal var invocationCancellationPending: Boolean = false
-        private set
+    internal val storeCancellationPending: Boolean get() = controller.signals.storeCancelled
+    internal val invocationCancellationPending: Boolean get() = controller.signals.invocationCancelled
     private var restoredExecution: Boolean = false
     private var snapshotCaptureActive: Boolean = false
     private var stateRevision: Long = 0
@@ -367,7 +398,7 @@ public class Store(
 
     /** Cancel the store lifetime and any invocation launched in [scope]. */
     public fun cancel() {
-        storeCancellationPending = true
+        controller.signals.cancelStore()
         scope.cancel("kwasm store lifetime ended")
     }
 
@@ -782,27 +813,27 @@ public class Store(
             onCancelling = true,
             invokeImmediately = true,
         ) { failure ->
-            if (failure != null) storeCancellationPending = true
+            if (failure != null) controller.signals.cancelStore()
         }
     }
 
     @OptIn(InternalCoroutinesApi::class)
     private fun observeInvocationCancellation(callerJob: Job?) {
         invocationCancellationHandle?.dispose()
-        invocationCancellationPending = false
+        controller.signals.invocationCancelled = false
         invocationJob = callerJob
         invocationCancellationHandle = callerJob?.invokeOnCompletion(
             onCancelling = true,
             invokeImmediately = true,
         ) { failure ->
-            if (failure != null) invocationCancellationPending = true
+            if (failure != null) controller.signals.invocationCancelled = true
         }
     }
 
     private fun clearInvocationCancellation() {
         invocationCancellationHandle?.dispose()
         invocationCancellationHandle = null
-        invocationCancellationPending = false
+        controller.signals.invocationCancelled = false
         invocationJob = null
     }
 

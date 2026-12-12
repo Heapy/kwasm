@@ -22,13 +22,18 @@ internal class I32Scope(
     val results: Int,
 )
 
-internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int)
+internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int) {
+    // Cost on entry by fallthrough, before any part of a fused row.
+    var offset = 0
+}
 
 /**
- * Each row stores the operation with its source instruction count, then the
+ * The high bits hold a source count during planning. The final code uses
+ * them for signed checkpoint adjustments on control transfers. Next are the
  * destination and two operands. A conditional binary row repurposes the
  * destination for its jump target. Other branches carry it in the last word.
- * Loads pack the address slot above their one-byte Wasm opcode.
+ * Loads pack the address slot above their one-byte Wasm opcode. A call may
+ * pack a nontrapping argument operation above its left operand slot.
  */
 internal object I32Op {
     const val MOVE = 0
@@ -152,17 +157,39 @@ private class I32Planner(
         val depth = minOf(if (recursive) MAX_DEPTH else 1, limits.maxFrames, limits.maxValueStackSlots / peak)
         if (depth == 0) return null
         emit(root, root.body.size, if (loopRoot) I32Op.END_LOOP else I32Op.RETURN, left = locals, cost = 0)
+        // A path's exact cost at a row is its static fallthrough offset plus
+        // a running correction for taken branches. Calls reset the budget,
+        // so their continuations start a new sequence at offset zero.
+        var offset = 0
+        for (row in rows) {
+            val count = row.operation ushr I32Op.COST_SHIFT
+            val call = row.operation and 255 == I32Op.CALL
+            row.site.offset = offset
+            offset = if (call) 0 else offset + count
+        }
         val code = IntArray(rows.size * I32Op.WIDTH)
         for ((i, row) in rows.withIndex()) {
             val pos = i * I32Op.WIDTH
-            code[pos] = row.operation
+            val after = row.site.offset + (row.operation ushr I32Op.COST_SHIFT)
+            val delta = when {
+                // A slow call resumes after computing any fused argument. A
+                // branch into this row must still land before that argument.
+                row.operation and 255 == I32Op.CALL -> after - 1
+                row.target == null -> after
+                else -> {
+                    val to = row.target.address
+                    (if (to <= i) 0 else after) - rows[to].site.offset
+                }
+            }
+            code[pos] = (row.operation and ((1 shl I32Op.COST_SHIFT) - 1)) or (delta shl I32Op.COST_SHIFT)
             val branch = row.operation and I32Op.BRANCH != 0
             code[pos + 1] = if (branch) checkNotNull(row.target).address else row.destination
             code[pos + 2] = row.left
             code[pos + 3] = if (branch) row.right else row.target?.address ?: row.right
         }
         return I32Program(
-            code, Array(rows.size) { rows[it].site }, parameters, locals, locals + peak, depth, usesMemory,
+            code, Array(rows.size) { rows[it].site }, parameters, locals, locals + peak, depth,
+            instance.store.config.checkpointInterval, instructions, usesMemory,
             Array(tables.size) { i -> IntArray(tables[i].size) { j -> tables[i][j].address } },
         )
     }
@@ -400,7 +427,18 @@ private class I32Planner(
             }
             val flags = (if (rhs is Instr.I32Const) I32Op.IMMEDIATE else 0) or
                 (if (branch != null) I32Op.BRANCH else 0)
-            emit(scope, pc, body[pc + producers].opcode or flags, destination, left, right, branch, cost)
+            val opcode = body[pc + producers].opcode
+            if (producers == 2 && consumer is Instr.Call && !loopRoot &&
+                consumer.funcIndex == function && parameters == 1
+            ) {
+                // Both inputs are local reads or constants and cannot trap.
+                // The only possible exit is at the call with its argument ready.
+                height++
+                recursive = true
+                emit(scope, pc + length, I32Op.CALL or flags, out, (opcode shl 8) or left, right, cost = length + 1)
+                return length + 1
+            }
+            emit(scope, pc, opcode or flags, destination, left, right, branch, cost)
         } else if (first is Instr.I32Const) {
             emit(scope, pc, I32Op.CONST, destination, first.value, cost = cost)
         } else {

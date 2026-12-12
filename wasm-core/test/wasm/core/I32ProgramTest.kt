@@ -95,6 +95,81 @@ class I32ProgramTest {
     }
 
     @Test
+    fun aBranchToAFusedCallChargesItsArgumentBeforePublishingThePause() {
+        for (prefix in listOf(
+            listOf(Br(0)),
+            listOf(get(0), BrIf(0)),
+            listOf(get(0), BrTable(intArrayOf(0), 0)),
+        )) {
+            val module = module(
+                parameters = 1,
+                body = listOf(
+                    Block(BlockType.Empty, prefix),
+                    get(0), I32Const(1), Simple(0x6b), Call(0),
+                ),
+            )
+            val guest = instance(module)
+            val store = guest.store
+            val root = store.acquireGuestControl(
+                ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
+            )
+            val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            store.frames.addLast(frame)
+            store.localStack.addLastI32(7)
+            val program = checkNotNull(store.i32Plans.plan(frame, root))
+            val pause = store.requestPause()
+            val before = store.instructionsUntilCheckpoint
+            assertEquals(false, program.execute(store, frame))
+            assertEquals(4, root.pc)
+            assertEquals(listOf(Value.I32(6)), store.valueStack.toList())
+            assertEquals(before - (1 + prefix.size + 3), store.instructionsUntilCheckpoint)
+            pause.resume()
+        }
+    }
+
+    @Test
+    fun countdownSurvivesRecursiveArgumentsReturnsAndEarlyExits(): Unit = runBlocking {
+        for (rhs in listOf(I32Const(1), get(1))) {
+            val module = module(
+                parameters = 1, locals = 1,
+                body = listOf(
+                    I32Const(1), set(1),
+                    get(0), I32Const(0), Simple(0x4a),
+                    If(
+                        BlockType.Single(ValType.I32),
+                        listOf(get(0), get(0), rhs, Simple(0x6b), Call(0), Simple(0x6a)),
+                        listOf(I32Const(0)),
+                    ),
+                ),
+            )
+            for (interval in (1..48) + listOf(127, 128, 255, 512, 16_384, Int.MAX_VALUE)) {
+                val reference = instance(module, observed.copy(checkpointInterval = interval))
+                val fast = instance(module, StoreConfig(checkpointInterval = interval))
+                for (n in listOf(0, 1, 2, 14, 35)) {
+                    assertEquals(reference.run(n), fast.run(n))
+                    assertEquals(
+                        reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint,
+                        "countdown after $n levels with interval $interval",
+                    )
+                }
+            }
+            val limits = ExecutionLimits(maxFrames = 5)
+            val reference = instance(module, observed.copy(limits = limits))
+            val expected = assertFailsWith<ExecutionTrap> { reference.run(6) }
+            for (mode in CheckpointMode.entries) {
+                val fast = instance(module, StoreConfig(checkpointMode = mode, limits = limits))
+                val trap = assertFailsWith<ExecutionTrap> { fast.run(6) }
+                assertEquals(expected.kind, trap.kind)
+                assertEquals(expected.guestStack, trap.guestStack)
+                if (mode == CheckpointMode.Enabled) {
+                    assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                }
+                assertTrue(fast.store.i32Plans.usedWords > 0)
+            }
+        }
+    }
+
+    @Test
     fun lowFrameAndValueLimitsKeepTheOriginalTrapAndGuestStack(): Unit = runBlocking {
         val module = recursive()
         for (limits in listOf(
@@ -160,8 +235,11 @@ class I32ProgramTest {
         )
         for (interval in listOf(1, 3, 5, 6, 8, 24, 16_384)) {
             val fast = instance(module, StoreConfig(checkpointInterval = interval))
+            val reference = instance(module, observed.copy(checkpointInterval = interval))
             for ((input, expected) in listOf(0 to 9, 1 to 24, 2 to 3, -1 to 3, Int.MIN_VALUE to 3)) {
                 assertEquals(listOf(Value.I32(expected)), fast.run(input))
+                assertEquals(listOf(Value.I32(expected)), reference.run(input))
+                assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
             }
             assertTrue(fast.store.i32Plans.usedWords > 0)
         }
@@ -574,6 +652,14 @@ class I32ProgramTest {
                 val guest = instance(module, config)
                 assertEquals(expected, guest.run(*args), "case $case, $config")
                 assertContentEquals(bytes, guest.memories.single().load(0, 64), "case $case, $config")
+                if (config.checkpointMode == CheckpointMode.Enabled) {
+                    val traced = instance(module, observed.copy(checkpointInterval = config.checkpointInterval))
+                    assertEquals(expected, traced.run(*args))
+                    assertEquals(
+                        traced.store.instructionsUntilCheckpoint, guest.store.instructionsUntilCheckpoint,
+                        "countdown for case $case, $config",
+                    )
+                }
                 assertTrue(guest.store.i32Plans.usedWords > 0)
             }
         }
