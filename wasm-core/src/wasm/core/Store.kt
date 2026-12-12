@@ -59,15 +59,31 @@ public enum class CheckpointMode {
 }
 
 /** Guest-owned execution ceilings. */
+@OptIn(ExperimentalVersionOverloading::class)
 @io.heapy.kwasm.ExperimentalKwasmApi
 public data class ExecutionLimits(
     public val maxFrames: Int = 65_536,
     public val maxValueStackSlots: Int = 1_048_576,
+    /** Maximum length of one guest GC array, measured in elements regardless of storage type. */
+    @IntroducedAt("0.1.0")
+    public val maxGcArrayElements: Int = 10_000_000,
 ) {
     init {
         require(maxFrames > 0) { "maxFrames must be positive" }
         require(maxValueStackSlots > 0) { "maxValueStackSlots must be positive" }
+        require(maxGcArrayElements >= 0) { "maxGcArrayElements must be non-negative" }
     }
+}
+
+/** Wasm lengths are unsigned even when the operand was an i32 with its high bit set. */
+internal fun ExecutionLimits.checkedArrayLength(length: Int): Int {
+    if (length.toUInt() > maxGcArrayElements.toUInt()) {
+        throw ExecutionTrap(
+            TrapKind.ARRAY_TOO_LARGE,
+            "array length ${length.toUInt()} exceeds the per-array limit $maxGcArrayElements",
+        )
+    }
+    return length
 }
 
 /** Store-level execution configuration. */

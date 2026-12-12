@@ -1,6 +1,7 @@
 package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ArrayObject
+import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.FuelExhaustionPolicy
 import io.heapy.kwasm.GcObject
 import io.heapy.kwasm.GuestException
@@ -54,11 +55,13 @@ internal object SnapshotBinary {
     private val FLAG_HOST_STATE: ULong = 1uL shl 8
     private val FLAG_EXTERNALIZED_GUEST_REFS: ULong = 1uL shl 9
     private val FLAG_ELEMENT_VALUES: ULong = 1uL shl 10
+    private val FLAG_GC_ARRAY_LIMIT: ULong = 1uL shl 11
+    private val defaultArrayLimit = ExecutionLimits().maxGcArrayElements
     private val KNOWN_FLAGS: ULong =
         FLAG_CANONICAL_NANS or FLAG_PENDING_IMPORT or FLAG_EXECUTION_STACKS or
             FLAG_EXTERN_REFS or FLAG_HEAP_GRAPH or FLAG_HOST_EXTERN_REFS or
             FLAG_CONVERTED_REFS or FLAG_CAUGHT_EXCEPTIONS or FLAG_HOST_STATE or
-            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES
+            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES or FLAG_GC_ARRAY_LIMIT
 
     private const val SECTION_CONFIGURATION = 1
     private const val SECTION_MEMORIES = 2
@@ -103,6 +106,7 @@ internal object SnapshotBinary {
         if (graph.nodeCount > 0) flags = flags or FLAG_HEAP_GRAPH
         if (externs.hasHostExternRefs) flags = flags or FLAG_HOST_EXTERN_REFS
         if (graph.hasConvertedRefs) flags = flags or FLAG_CONVERTED_REFS
+        if (store.config.limits.maxGcArrayElements != defaultArrayLimit) flags = flags or FLAG_GC_ARRAY_LIMIT
         if (state.instance.elementValues.isNotEmpty()) flags = flags or FLAG_ELEMENT_VALUES
         if (graph.hasExternalizedGuestRefs) flags = flags or FLAG_EXTERNALIZED_GUEST_REFS
         val hasCaughtExceptions = state.frames.any { frame ->
@@ -127,6 +131,7 @@ internal object SnapshotBinary {
         writer.section(SECTION_CONFIGURATION) {
             u32(store.config.limits.maxFrames)
             u32(store.config.limits.maxValueStackSlots)
+            if (flags and FLAG_GC_ARRAY_LIMIT != 0uL) u32(store.config.limits.maxGcArrayElements)
             u32(store.config.checkpointInterval)
             u8(if (store.config.fuelEnabled) 1 else 0)
             u8(
@@ -295,6 +300,7 @@ internal object SnapshotBinary {
         bytes: ByteArray,
         hooks: SnapshotHooks?,
         limits: SnapshotLimits,
+        targetArrayLimit: Int? = null,
     ): DecodedSnapshot {
         val parsed = parseHeader(bytes, limits)
         val header = parsed.header
@@ -390,6 +396,9 @@ internal object SnapshotBinary {
         val configuration = SnapshotConfiguration(
             maxFrames = configReader.int("maximum frames"),
             maxValueStackSlots = configReader.int("maximum value stack slots"),
+            maxGcArrayElements = if (header.featureFlags and FLAG_GC_ARRAY_LIMIT != 0uL) {
+                configReader.int("maximum GC array elements")
+            } else defaultArrayLimit,
             checkpointInterval = configReader.int("checkpoint interval"),
             fuelEnabled = configReader.boolean("fuel enabled"),
             fuelExhaustionPolicy = when (configReader.u8("fuel policy")) {
@@ -405,8 +414,11 @@ internal object SnapshotBinary {
         val checkpointCountdown = configReader.int("checkpoint countdown")
         configReader.requireEof("configuration section")
 
+        if (targetArrayLimit != null && targetArrayLimit != configuration.maxGcArrayElements) {
+            throw SnapshotStateException("store configuration differs from snapshot: GC array limits must match")
+        }
         val externs = ExternDecoder(hooks)
-        val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits) }
+        val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, configuration.maxGcArrayElements) }
             ?: DecodedGraph.empty()
         val memories = decodeMemories(memoriesPayload!!, limits)
         val tables = decodeTables(tablesPayload!!, externs, graph, limits)
@@ -784,6 +796,7 @@ internal object SnapshotBinary {
         reader: SnapshotReader,
         externs: ExternDecoder,
         limits: SnapshotLimits,
+        maxGcArrayElements: Int,
     ): DecodedGraph {
         val count = reader.count("heap node", limits.maxHeapObjects, 12)
         val descriptors = ArrayList<DecodedGraphNode>(count)
@@ -801,6 +814,9 @@ internal object SnapshotBinary {
             }
             val typeOrTagIndex = reader.int("heap node $nodeIndex type/tag index")
             val valueCount = reader.int("heap node $nodeIndex value count")
+            if (kind == 1 && valueCount > maxGcArrayElements) {
+                throw SnapshotFormatException("heap node $nodeIndex exceeds the per-array limit $maxGcArrayElements")
+            }
             valueCounts[nodeIndex] = valueCount
             if (valueCount > limits.maxHeapValues) {
                 throw SnapshotFormatException(
@@ -1796,6 +1812,9 @@ private class SnapshotGraphEncoder(
                 0 to objectValue.fields
             }
             is ArrayObject -> {
+                if (objectValue.elements.size > instance.store.config.limits.maxGcArrayElements) {
+                    throw SnapshotStateException("$path exceeds the per-array element limit")
+                }
                 if (definition !is ArrayType) {
                     throw SnapshotStateException(
                         "$path GC object type ${objectValue.typeIndex} is not an array",
