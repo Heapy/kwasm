@@ -1444,6 +1444,14 @@ private class SnapshotReader(
 
     fun i32(label: String): Int = u32(label).toInt()
 
+    private fun i31(label: String): Value.Ref.I31 {
+        val integer = i32(label)
+        if (integer !in -0x4000_0000..0x3fff_ffff) {
+            throw SnapshotFormatException("$label contains a non-canonical i31")
+        }
+        return Value.Ref.I31(integer)
+    }
+
     fun u64(label: String): ULong {
         requireBytes(8, label)
         var value = 0uL
@@ -1569,7 +1577,7 @@ private class SnapshotReader(
                 Value.Ref.Extern(externs.rehydrate(key, path))
             }
         }
-        7 -> Value.Ref.I31(i32("$path i31ref"))
+        7 -> i31("$path i31ref")
         8 -> {
             if (!boolean("$path host externref presence")) {
                 Value.Ref.Host(null)
@@ -1613,11 +1621,7 @@ private class SnapshotReader(
         }
         12 -> {
             graph.hasExternalizedGuestRefs = true
-            val integer = i32("$path externalized i31")
-            if (integer != integer shl 1 shr 1) {
-                throw SnapshotFormatException("$path has a non-canonical externalized i31")
-            }
-            Value.Ref.I31(integer).externalizeAny()
+            i31("$path externalized i31").externalizeAny()
         }
         13 -> {
             graph.hasExternalizedGuestRefs = true

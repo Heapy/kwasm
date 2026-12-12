@@ -3,10 +3,67 @@ package io.heapy.kwasm
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class RuntimeValueStackTest {
+    @Test
+    fun i31ReferencesUseSignedValuesAndRejectUnrepresentableHostInputs() {
+        for (invalid in listOf(Int.MIN_VALUE, -0x4000_0001, 0x4000_0000, Int.MAX_VALUE)) {
+            assertFailsWith<IllegalArgumentException> { Value.Ref.I31(invalid) }
+        }
+        for (value in listOf(-0x4000_0000, -1, 0, 0x3fff_ffff)) {
+            assertEquals(value, Value.Ref.I31(value).value)
+        }
+    }
+
+    @Test
+    fun signedI31BitsSurviveSlotMovesSelectAndMaterialization() {
+        val stack = RuntimeValueStack(initialCapacity = 1)
+        val locals = RuntimeValueStack(initialCapacity = 1)
+        val obj = Value.Ref.Host(Any())
+        locals.addLast(obj)
+        for (input in listOf(Int.MIN_VALUE, -1, 0, 0x3fff_ffff, 0x4000_0000, Int.MAX_VALUE)) {
+            val value = input shl 1 shr 1
+            stack.addLastI31(input)
+            assertFalse(stack.lastIsNullRef())
+            if (CHECK_VALIDATED_TYPED_STACK_TAGS) {
+                assertFailsWith<IllegalStateException> { stack.removeLastNumericBits() }
+            }
+            stack.moveLastTo(locals, 0)
+            assertEquals(Value.Ref.I31(value), locals[0])
+            stack.addLast(obj)
+            locals.copyTo(0, stack)
+            stack.selectLast(keepFirst = false)
+            assertEquals(listOf(Value.Ref.I31(value)), stack.toList())
+            assertEquals(value, stack.removeLastI31())
+        }
+    }
+
+    @Test
+    fun referenceComparisonDistinguishesZeroNullAndOtherReferences() {
+        val stack = RuntimeValueStack()
+        fun equal(left: Value.Ref, right: Value.Ref): Boolean {
+            stack.addLast(left)
+            stack.addLast(right)
+            return stack.removeLastRefsEqual().also { assertEquals(0, stack.size) }
+        }
+        val zero = Value.Ref.I31(0)
+        val other = Value.Ref.Host(Any())
+        assertTrue(equal(zero, Value.Ref.I31(0)))
+        assertTrue(equal(other, other))
+        assertTrue(equal(Value.NULL_GC, Value.NULL_GC))
+        assertFalse(equal(Value.Ref.I31(-1), zero))
+        assertFalse(equal(zero, Value.NULL_GC))
+        assertFalse(equal(other, zero))
+        stack.addLast(Value.NULL_GC)
+        assertTrue(stack.lastIsNullRef())
+        assertEquals(TrapKind.NULL_REFERENCE, assertFailsWith<WasmTrap> { stack.removeLastI31() }.kind)
+        stack.addLast(other)
+        assertEquals(TrapKind.CAST_FAILURE, assertFailsWith<WasmTrap> { stack.removeLastI31() }.kind)
+    }
+
     @Test
     fun selectKeepsReferenceIdentity() {
         val first = Value.Ref.Host(Any())
