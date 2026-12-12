@@ -1,5 +1,8 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ValType
+
 /**
  * Interpreter value stack with unboxed numeric slots.
  *
@@ -11,7 +14,14 @@ package io.heapy.kwasm
 internal class RuntimeValueStack(initialCapacity: Int = 32) {
     private var tags = ByteArray(initialCapacity)
     private var bits = LongArray(initialCapacity)
-    private var objects = arrayOfNulls<Value>(initialCapacity)
+    private var objects: Array<Value?>? = null
+
+    // Only the local stack needs these. Keep both retained bytes and entry count
+    // bounded independently of how many modules the store instantiates.
+    private class LocalTemplate(val locals: List<ValType>, val tags: ByteArray?)
+
+    private var templates: Array<LocalTemplate?>? = null
+    private var templateBytes = 0
 
     var size: Int = 0
         private set
@@ -19,7 +29,74 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
     val lastIndex: Int
         get() = size - 1
 
+    val capacity: Int
+        get() = tags.size
+
     fun isEmpty(): Boolean = size == 0
+
+    /** Physical capacity is independent of the number of live guest slots. */
+    fun reserve(required: Int) {
+        require(required >= 0) { "negative stack capacity $required" }
+        ensureCapacity(required)
+    }
+
+    fun appendZeroLocals(functionIndex: Int, locals: List<ValType>, module: Module) {
+        if (locals.isEmpty()) return
+        val end = size + locals.size
+        reserve(end)
+        if (locals.size >= MIN_TEMPLATE_SLOTS) {
+            val template = numericLocalTags(functionIndex, locals, module)
+            if (template != null) {
+                template.copyInto(tags, size)
+                bits.fill(0L, size, end)
+                clearObjects(size, end)
+                size = end
+                return
+            }
+        }
+        // References may depend on the defining module. Vectors own mutable
+        // bytes and must never be shared with a previous invocation.
+        for (type in locals) {
+            when (type) {
+                ValType.I32 -> addLastI32(0)
+                ValType.I64 -> addLastI64(0L)
+                ValType.F32 -> addLastF32(0f)
+                ValType.F64 -> addLastF64(0.0)
+                else -> addLast(zeroOf(type, module))
+            }
+        }
+    }
+
+    private fun numericLocalTags(functionIndex: Int, locals: List<ValType>, module: Module): ByteArray? {
+        val entries = templates ?: arrayOfNulls<LocalTemplate>(
+            module.functions.size.coerceIn(1, TEMPLATE_COUNT),
+        ).also { templates = it }
+        val slot = functionIndex % entries.size
+        val entry = entries[slot]
+        if (entry != null) {
+            // Different instances can use the same function index. Only reuse
+            // a template for the exact list of declarations that built it.
+            return if (entry.locals === locals) entry.tags else null
+        }
+        if (locals.size > MAX_TEMPLATE_BYTES - templateBytes) return null
+        val template = ByteArray(locals.size)
+        for (index in locals.indices) {
+            template[index] = when (locals[index]) {
+                ValType.I32 -> I32
+                ValType.I64 -> I64
+                ValType.F32 -> F32
+                ValType.F64 -> F64
+                else -> {
+                    entries[slot] = LocalTemplate(locals, null)
+                    templateBytes += template.size
+                    return null
+                }
+            }
+        }
+        entries[slot] = LocalTemplate(locals, template)
+        templateBytes += template.size
+        return template
+    }
 
     fun addLast(value: Value) {
         ensureCapacity(size + 1)
@@ -31,7 +108,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         ensureCapacity(size + 1)
         tags[size] = I32
         bits[size] = value.toLong()
-        objects[size] = null
+        objects?.set(size, null)
         size++
     }
 
@@ -39,7 +116,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         ensureCapacity(size + 1)
         tags[size] = I64
         bits[size] = value
-        objects[size] = null
+        objects?.set(size, null)
         size++
     }
 
@@ -47,7 +124,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         ensureCapacity(size + 1)
         tags[size] = F32
         bits[size] = value.toRawBits().toLong()
-        objects[size] = null
+        objects?.set(size, null)
         size++
     }
 
@@ -55,14 +132,14 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         ensureCapacity(size + 1)
         tags[size] = F64
         bits[size] = value.toRawBits()
-        objects[size] = null
+        objects?.set(size, null)
         size++
     }
 
     fun removeLast(): Value {
         val index = checkedLastIndex()
         val value = valueAt(index)
-        objects[index] = null
+        objects?.set(index, null)
         size = index
         return value
     }
@@ -130,9 +207,9 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         if (!keepFirst) {
             tags[firstIndex] = tags[secondIndex]
             bits[firstIndex] = bits[secondIndex]
-            objects[firstIndex] = objects[secondIndex]
+            objects?.let { it[firstIndex] = it[secondIndex] }
         }
-        objects[secondIndex] = null
+        objects?.set(secondIndex, null)
         size = secondIndex
     }
 
@@ -140,7 +217,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         check(count >= 0) { "drop count $count is negative" }
         check(count <= size) { "value stack holds $size values; cannot drop $count" }
         val target = size - count
-        for (index in target until size) objects[index] = null
+        clearObjects(target, size)
         size = target
     }
 
@@ -163,7 +240,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         if (CHECK_VALIDATED_TYPED_STACK_TAGS) checkIndex(index)
         tags[index] = I32
         bits[index] = value.toLong()
-        objects[index] = null
+        objects?.set(index, null)
     }
 
     operator fun set(index: Int, value: Value) {
@@ -188,7 +265,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         val sourceIndex = checkedLastIndex()
         target.checkIndex(targetIndex)
         copySlot(sourceIndex, target, targetIndex)
-        objects[sourceIndex] = null
+        objects?.set(sourceIndex, null)
         size = sourceIndex
     }
 
@@ -197,9 +274,9 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         check(size >= count) {
             "value stack underflow: need $count values, have $size"
         }
-        if (count == 0) return
+        if (count == 0 || target === this) return
         val sourceStart = size - count
-        target.ensureCapacity(target.size + count)
+        target.reserve(target.size + count)
         repeat(count) { offset ->
             copySlot(sourceStart + offset, target, target.size + offset)
         }
@@ -243,8 +320,8 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
 
     fun toList(fromIndex: Int, count: Int): List<Value> {
         require(count >= 0) { "count must be non-negative" }
-        check(fromIndex >= 0 && fromIndex + count <= size) {
-            "value stack range $fromIndex until ${fromIndex + count} is outside 0 until $size"
+        check(fromIndex >= 0 && fromIndex <= size - count) {
+            "value stack range at $fromIndex with count $count is outside 0 until $size"
         }
         return List(count) { offset -> valueAt(fromIndex + offset) }
     }
@@ -254,27 +331,27 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
             is Value.I32 -> {
                 tags[index] = I32
                 bits[index] = value.v.toLong()
-                objects[index] = null
+                objects?.set(index, null)
             }
             is Value.I64 -> {
                 tags[index] = I64
                 bits[index] = value.v
-                objects[index] = null
+                objects?.set(index, null)
             }
             is Value.F32 -> {
                 tags[index] = F32
                 bits[index] = value.v.toRawBits().toLong()
-                objects[index] = null
+                objects?.set(index, null)
             }
             is Value.F64 -> {
                 tags[index] = F64
                 bits[index] = value.v.toRawBits()
-                objects[index] = null
+                objects?.set(index, null)
             }
             else -> {
                 tags[index] = OBJECT
                 bits[index] = 0
-                objects[index] = value
+                objectSlots()[index] = value
             }
         }
     }
@@ -284,7 +361,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         I64 -> Value.I64(bits[index])
         F32 -> Value.F32(Float.fromBits(bits[index].toInt()))
         F64 -> Value.F64(Double.fromBits(bits[index]))
-        OBJECT -> checkNotNull(objects[index]) { "object value stack slot is empty" }
+        OBJECT -> checkNotNull(objects?.get(index)) { "object value stack slot is empty" }
         else -> error("unknown value stack tag ${tags[index]}")
     }
 
@@ -295,11 +372,19 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
     ) {
         target.tags[targetIndex] = tags[sourceIndex]
         target.bits[targetIndex] = bits[sourceIndex]
-        target.objects[targetIndex] = objects[sourceIndex]
+        val value = objects?.get(sourceIndex)
+        if (value == null) {
+            target.objects?.set(targetIndex, null)
+        } else {
+            target.objectSlots()[targetIndex] = value
+        }
     }
 
+    private fun objectSlots(): Array<Value?> =
+        objects ?: arrayOfNulls<Value>(capacity).also { objects = it }
+
     private fun clearObjects(fromIndex: Int, toIndex: Int) {
-        for (index in fromIndex until toIndex) objects[index] = null
+        objects?.fill(null, fromIndex, toIndex)
     }
 
     private fun checkedLastIndex(): Int {
@@ -314,14 +399,20 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
     }
 
     private fun ensureCapacity(required: Int) {
-        if (required <= tags.size) return
-        val capacity = maxOf(required, tags.size.coerceAtLeast(1) * 2)
+        if (required > tags.size) growTo(required)
+    }
+
+    private fun growTo(required: Int) {
+        val capacity = maxOf(required, tags.size.coerceIn(1, Int.MAX_VALUE / 2) * 2)
         tags = tags.copyOf(capacity)
         bits = bits.copyOf(capacity)
-        objects = objects.copyOf(capacity)
+        objects = objects?.copyOf(capacity)
     }
 
     private companion object {
+        const val MIN_TEMPLATE_SLOTS = 8
+        const val TEMPLATE_COUNT = 128
+        const val MAX_TEMPLATE_BYTES = 64 * 1024
         const val I32: Byte = 1
         const val I64: Byte = 2
         const val F32: Byte = 3
