@@ -6,6 +6,7 @@ import io.heapy.kwasm.GcObject
 import io.heapy.kwasm.GuestException
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.RuntimeBodyBranch
+import io.heapy.kwasm.RuntimeBodyPathBuilder
 import io.heapy.kwasm.RuntimeBodyStep
 import io.heapy.kwasm.RuntimeControlKind
 import io.heapy.kwasm.RuntimeControlSnapshot
@@ -569,6 +570,8 @@ internal object SnapshotBinary {
                 28,
             )
             val controls = ArrayList<RuntimeControlSnapshot>(controlCount)
+            val route = RuntimeBodyPathBuilder()
+            var path = emptyList<RuntimeBodyStep>()
             repeat(controlCount) { controlIndex ->
                 val kindCode = reader.u8("frame $frameIndex control $controlIndex kind")
                 val kind = RuntimeControlKind.entries.getOrNull(kindCode)
@@ -600,11 +603,13 @@ internal object SnapshotBinary {
                     limits.maxBodyPathDepth,
                     12,
                 )
-                val path = ArrayList<RuntimeBodyStep>(pathCount)
-                repeat(pathCount) { pathIndex ->
-                    val instructionIndex = reader.int(
-                        "frame $frameIndex control $controlIndex body path $pathIndex instruction",
+                if (pathCount != controlIndex) {
+                    throw SnapshotFormatException(
+                        "frame $frameIndex control $controlIndex has unexpected path depth $pathCount",
                     )
+                }
+                repeat(pathCount) { pathIndex ->
+                    val instructionIndex = reader.int("body path instruction")
                     val branchCode = reader.u8("control body branch")
                     val branch = RuntimeBodyBranch.entries.getOrNull(branchCode)
                         ?: throw SnapshotFormatException(
@@ -625,7 +630,18 @@ internal object SnapshotBinary {
                             "control body path has invalid branch index $branchIndex for $branch",
                         )
                     }
-                    path += RuntimeBodyStep(instructionIndex, branch, branchIndex)
+                    if (pathIndex == path.size) {
+                        path = route.append(RuntimeBodyStep(instructionIndex, branch, branchIndex))
+                    } else {
+                        val previous = path[pathIndex]
+                        if (previous.instructionIndex != instructionIndex ||
+                            previous.branch != branch || previous.branchIndex != branchIndex
+                        ) {
+                            throw SnapshotFormatException(
+                                "frame $frameIndex control $controlIndex path disagrees with parent at $pathIndex",
+                            )
+                        }
+                    }
                 }
                 controls += RuntimeControlSnapshot(
                     kind,
