@@ -61,6 +61,7 @@ private fun <T> BinaryWriter.section(id: Int, entries: List<T>, emit: BinaryWrit
 /** A fresh set of index spaces per composition. All references are resolved after collecting names. */
 internal class ModuleWriter {
     val typeIndices = IndexSpace("type")
+    val structFields = mutableMapOf<Int, IndexSpace>()
     val functions = IndexSpace("function")
     val tables = IndexSpace("table")
     val memories = IndexSpace("memory")
@@ -97,8 +98,14 @@ internal class ModuleWriter {
         val body: List<Sexpr>,
     )
     private class Global(val type: WatType, val mutable: Boolean, val init: List<Sexpr>)
-    private class Table(val refType: WatType, val min: Long, val max: Long?, val init: List<Sexpr> = emptyList())
-    private class Memory(val min: Long, val max: Long?, val is64: Boolean, val shared: Boolean)
+    private class Table(
+        val refType: WatType,
+        val min: ULong,
+        val max: ULong?,
+        val is64: Boolean,
+        val init: List<Sexpr> = emptyList(),
+    )
+    private class Memory(val min: ULong, val max: ULong?, val is64: Boolean, val shared: Boolean)
     private class Data(val memory: Sexpr?, val offset: List<Sexpr>?, val bytes: ByteArray)
     private class Elem(
         val table: Sexpr?,
@@ -177,7 +184,7 @@ internal class ModuleWriter {
             }
             "struct", "array" -> {
                 types.add(null)
-                writeAggregateType(typeBytes, body)
+                writeAggregateType(typeBytes, body, index)
             }
             else -> throw WatException("unsupported composite type at ${body.pos}")
         }
@@ -301,38 +308,48 @@ internal class ModuleWriter {
         }
     }
 
-    private fun table(items: List<Sexpr>, index: Int): Table {
+    private fun withoutAddressType(items: List<Sexpr>): List<Sexpr> = when (items.firstOrNull().symbol) {
+        "i32", "i64" -> items.drop(1)
+        else -> items
+    }
+
+    private fun table(declaration: List<Sexpr>, index: Int): Table {
+        val is64 = declaration.firstOrNull().symbol == "i64"
+        val items = withoutAddressType(declaration)
         val inline = items.lastOrNull()?.takeIf { it.head == "elem" } as? Node
         if (inline != null) {
-            val refType = valType(items.first())
+            if (items.size != 2) throw WatException("invalid inline table")
+            val refType = referenceType(items.first())
             val entries = inline.items.drop(1)
             val expressions = refType != functionReference || entries.firstOrNull() is Node
             elements.define(null)
             elems += Elem(
-                Sym(inline.pos, index.toString()), zeroOffset(), false,
+                Sym(inline.pos, index.toString()), zeroOffset(is64), false,
                 if (expressions) refType else null, entries,
             )
-            val size = entries.size.toLong()
-            return Table(refType, size, size)
+            val size = entries.size.toULong()
+            return Table(refType, size, size, is64)
         }
         val limits = items.takeWhile { it.symbol?.firstOrNull()?.isDigit() == true }.map { parseNat(it.expectSymbol()) }
         if (limits.size !in 1..2) throw WatException("invalid table limits")
-        val refType = valType(items.getOrNull(limits.size))
-        return Table(refType, limits.first(), limits.getOrNull(1), items.drop(limits.size + 1))
+        val refType = referenceType(items.getOrNull(limits.size))
+        return Table(refType, limits.first(), limits.getOrNull(1), is64, items.drop(limits.size + 1))
     }
 
-    private fun memory(items: List<Sexpr>, index: Int): Memory {
-        val is64 = items.firstOrNull().symbol == "i64"
+    private fun memory(declaration: List<Sexpr>, index: Int): Memory {
+        val is64 = declaration.firstOrNull().symbol == "i64"
+        val items = withoutAddressType(declaration)
         val inline = items.lastOrNull()?.takeIf { it.head == "data" } as? Node
         if (inline != null) {
+            if (items.size != 1) throw WatException("invalid inline memory")
             val bytes = dataBytes(inline.items.drop(1))
             data.define(null)
             segments += Data(Sym(inline.pos, index.toString()), zeroOffset(is64), bytes)
-            val pages = (bytes.size.toLong() + 65535) / 65536
+            val pages = (bytes.size.toULong() + 65535uL) / 65536uL
             return Memory(pages, pages, is64, false)
         }
         val shared = items.lastOrNull().symbol == "shared"
-        val limits = items.filterNot { it.symbol == "i64" || it.symbol == "i32" || it.symbol == "shared" }
+        val limits = (if (shared) items.dropLast(1) else items)
             .map { parseNat(it.expectSymbol()) }
         if (limits.size !in 1..2) throw WatException("invalid memory limits")
         return Memory(limits.first(), limits.getOrNull(1), is64, shared)
@@ -393,9 +410,10 @@ internal class ModuleWriter {
     private fun BinaryWriter.writeTable(table: Table) {
         if (table.init.isNotEmpty()) writeByte(0x40).writeByte(0)
         writeValType(table.refType)
-        writeByte(if (table.max == null) 0 else 1)
-        writeU32(table.min)
-        table.max?.let { writeU32(it) }
+        val flags = if (table.max == null) 0 else 1
+        writeByte(if (table.is64) flags or 4 else flags)
+        writeU64(table.min)
+        table.max?.let { writeU64(it) }
         if (table.init.isNotEmpty()) writeExpression(table.init)
     }
 
@@ -404,8 +422,8 @@ internal class ModuleWriter {
         if (memory.shared) flags = flags or 2
         if (memory.is64) flags = flags or 4
         writeByte(flags)
-        writeU32(memory.min)
-        memory.max?.let { writeU32(it) }
+        writeU64(memory.min)
+        memory.max?.let { writeU64(it) }
     }
 
     private fun BinaryWriter.writeGlobal(global: Global) {

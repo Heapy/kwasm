@@ -78,8 +78,23 @@ internal class InstrWriter(
             if (!next().isIndex()) throw WatException("expected index for ${match.text}")
             pos++
         }
+        fun requiredReference() {
+            if (next() !is Sym && next().head != "ref") throw WatException("expected reference type for ${match.text}")
+            pos++
+        }
         when (match.kind) {
-            MatchKind.PLAIN, MatchKind.SATURATING, MatchKind.REF_IS_NULL -> Unit
+            MatchKind.PLAIN, MatchKind.SATURATING, MatchKind.REF_IS_NULL, MatchKind.GC -> Unit
+            MatchKind.STRUCT_FIELD, MatchKind.ARRAY_FIXED, MatchKind.ARRAY_COPY,
+            MatchKind.ARRAY_DATA, MatchKind.ARRAY_ELEM -> {
+                requiredIndex()
+                requiredIndex()
+            }
+            MatchKind.REF_CAST -> requiredReference()
+            MatchKind.BR_CAST -> {
+                requiredIndex()
+                requiredReference()
+                requiredReference()
+            }
             MatchKind.I32_CONST, MatchKind.I64_CONST, MatchKind.F32_CONST, MatchKind.F64_CONST, MatchKind.REF_NULL -> {
                 if (next() !is Sym) throw WatException("expected immediate for ${match.text}")
                 pos++
@@ -224,6 +239,37 @@ internal class InstrWriter(
         when (m.kind) {
             MatchKind.PLAIN, MatchKind.REF_IS_NULL -> out.writeByte(m.opcode)
             MatchKind.SATURATING -> prefixed(m.opcode)
+            MatchKind.GC -> out.writeByte(0xfb).writeU32Int(m.opcode)
+            MatchKind.GC_TYPE -> out.writeByte(0xfb).writeU32Int(m.opcode).writeU32Int(index(composer.typeIndices))
+            MatchKind.STRUCT_FIELD, MatchKind.ARRAY_FIXED, MatchKind.ARRAY_COPY,
+            MatchKind.ARRAY_DATA, MatchKind.ARRAY_ELEM -> {
+                val type = index(composer.typeIndices)
+                val second = when (m.kind) {
+                    MatchKind.STRUCT_FIELD -> composer.structFields[type]?.resolve(args[1])
+                        ?: parseIndex(args[1].expectSymbol())
+                    MatchKind.ARRAY_FIXED -> parseIndex(args[1].expectSymbol())
+                    MatchKind.ARRAY_COPY -> composer.typeIndices.resolve(args[1])
+                    MatchKind.ARRAY_DATA -> {
+                        composer.needsDataCount = true
+                        composer.data.resolve(args[1])
+                    }
+                    MatchKind.ARRAY_ELEM -> composer.elements.resolve(args[1])
+                    else -> error("unexpected GC immediate")
+                }
+                out.writeByte(0xfb).writeU32Int(m.opcode).writeU32Int(type).writeU32Int(second)
+            }
+            MatchKind.REF_CAST -> {
+                val target = composer.referenceType(args.single())
+                val subopcode = if (target.nullable) m.opcode + 1 else m.opcode
+                out.writeByte(0xfb).writeU32Int(subopcode).writeS64(target.heapCode)
+            }
+            MatchKind.BR_CAST -> {
+                val source = composer.referenceType(args[1])
+                val target = composer.referenceType(args[2])
+                val flags = (if (source.nullable) 1 else 0) or (if (target.nullable) 2 else 0)
+                out.writeByte(0xfb).writeU32Int(m.opcode).writeByte(flags).writeU32Int(resolveLabel(args.first()))
+                out.writeS64(source.heapCode).writeS64(target.heapCode)
+            }
             MatchKind.I32_CONST -> out.writeByte(0x41).writeS32(integerBits(args[0].expectSymbol(), 32).toInt())
             MatchKind.I64_CONST -> out.writeByte(0x42).writeS64(integerBits(args[0].expectSymbol(), 64))
             MatchKind.F32_CONST -> out.writeByte(0x43).writeU32Le(floatBits(args[0].expectSymbol(), 32).toInt())
@@ -297,7 +343,7 @@ internal class InstrWriter(
             else -> 0
         }
         var memory = 0
-        var offset = 0L
+        var offset = 0uL
         var alignment = natural
         for (arg in args) {
             val text = arg.expectSymbol()
@@ -305,7 +351,7 @@ internal class InstrWriter(
                 text.startsWith("offset=") -> offset = parseNat(text.substringAfter('='))
                 text.startsWith("align=") -> {
                     val bytes = parseNat(text.substringAfter('='))
-                    if (bytes.countOneBits() != 1) throw WatException("alignment must be a power of two")
+                    if (bytes > UInt.MAX_VALUE.toULong() || bytes.countOneBits() != 1) throw WatException("alignment must be a power of two")
                     alignment = bytes.countTrailingZeroBits()
                 }
                 else -> memory = composer.memories.resolve(arg)
@@ -313,7 +359,7 @@ internal class InstrWriter(
         }
         out.writeByte(opcode).writeU32Int(if (memory == 0) alignment else alignment or 0x40)
         if (memory != 0) out.writeU32Int(memory)
-        out.writeU32(offset)
+        out.writeU64(offset)
     }
 }
 
@@ -324,6 +370,7 @@ internal enum class MatchKind {
     LOCAL_GET, LOCAL_SET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET,
     BR, BR_IF, BR_TABLE, CALL, CALL_INDIRECT, RETURN_CALL, RETURN_CALL_INDIRECT,
     REF_NULL, REF_FUNC, REF_IS_NULL, CALL_REF, THROW,
+    GC, GC_TYPE, STRUCT_FIELD, ARRAY_FIXED, ARRAY_COPY, ARRAY_DATA, ARRAY_ELEM, REF_CAST, BR_CAST,
     MEMORY_SIZE, MEMORY_GROW, MEMORY_COPY, MEMORY_FILL, MEMORY_INIT, DATA_DROP,
     TABLE_GET, TABLE_SET, TABLE_SIZE, TABLE_GROW, TABLE_FILL, TABLE_COPY, TABLE_INIT, ELEM_DROP,
     LOAD_STORE,
@@ -416,6 +463,38 @@ private fun buildMnemonicTable(): Map<String, Match> {
     t["ref.is_null"] = Match("ref.is_null", MatchKind.REF_IS_NULL, 0xD1)
     t["call_ref"] = Match("call_ref", MatchKind.CALL_REF, 0x14)
     t["return_call_ref"] = Match("return_call_ref", MatchKind.CALL_REF, 0x15)
+    fun gc(name: String, opcode: Int, kind: MatchKind = MatchKind.GC) {
+        t[name] = Match(name, kind, opcode)
+    }
+    gc("struct.new", 0, MatchKind.GC_TYPE)
+    gc("struct.new_default", 1, MatchKind.GC_TYPE)
+    gc("struct.get", 2, MatchKind.STRUCT_FIELD)
+    gc("struct.get_s", 3, MatchKind.STRUCT_FIELD)
+    gc("struct.get_u", 4, MatchKind.STRUCT_FIELD)
+    gc("struct.set", 5, MatchKind.STRUCT_FIELD)
+    gc("array.new", 6, MatchKind.GC_TYPE)
+    gc("array.new_default", 7, MatchKind.GC_TYPE)
+    gc("array.new_fixed", 8, MatchKind.ARRAY_FIXED)
+    gc("array.new_data", 9, MatchKind.ARRAY_DATA)
+    gc("array.new_elem", 10, MatchKind.ARRAY_ELEM)
+    gc("array.get", 11, MatchKind.GC_TYPE)
+    gc("array.get_s", 12, MatchKind.GC_TYPE)
+    gc("array.get_u", 13, MatchKind.GC_TYPE)
+    gc("array.set", 14, MatchKind.GC_TYPE)
+    gc("array.len", 15)
+    gc("array.fill", 16, MatchKind.GC_TYPE)
+    gc("array.copy", 17, MatchKind.ARRAY_COPY)
+    gc("array.init_data", 18, MatchKind.ARRAY_DATA)
+    gc("array.init_elem", 19, MatchKind.ARRAY_ELEM)
+    gc("ref.test", 20, MatchKind.REF_CAST)
+    gc("ref.cast", 22, MatchKind.REF_CAST)
+    gc("br_on_cast", 24, MatchKind.BR_CAST)
+    gc("br_on_cast_fail", 25, MatchKind.BR_CAST)
+    gc("any.convert_extern", 26)
+    gc("extern.convert_any", 27)
+    gc("ref.i31", 28)
+    gc("i31.get_s", 29)
+    gc("i31.get_u", 30)
     plain("ref.eq", 0xd3)
     plain("ref.as_non_null", 0xd4)
     t["br_on_null"] = Match("br_on_null", MatchKind.BR_IF, 0xd5)

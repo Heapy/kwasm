@@ -45,8 +45,10 @@ public class BinaryWriter {
 
     /** Unsigned LEB128 (32-bit). */
     public fun writeU32(v: UInt): BinaryWriter = writeU32(v.toLong() and 0xFFFFFFFFL)
-    public fun writeU32(v: Long): BinaryWriter {
-        var value = v
+    public fun writeU32(v: Long): BinaryWriter = writeU64(v.toULong())
+
+    internal fun writeU64(v: ULong): BinaryWriter {
+        var value = v.toLong()
         while (true) {
             var b = (value and 0x7F).toInt()
             value = value ushr 7

@@ -41,13 +41,21 @@ internal fun ModuleWriter.valType(item: Sexpr?): WatType {
     return valueTypes[item.symbol] ?: throw WatException("expected value type at ${item?.pos}")
 }
 
+internal fun ModuleWriter.referenceType(item: Sexpr?): WatType = valType(item).also {
+    if (it.code in 0x7b..0x7f) throw WatException("expected reference type at ${item?.pos}")
+}
+
+// Abstract nullable references use the one-byte abbreviation for their heap type.
+internal val WatType.nullable: Boolean get() = code != 0x64
+internal val WatType.heapCode: Long get() = heap ?: (code - 128L)
+
 internal fun BinaryWriter.writeValType(type: WatType) {
     writeByte(type.code)
     if (type.heap != null) writeS64(type.heap)
 }
 
 /** Structure fields may be grouped, named, mutable, or packed. An array has one storage type. */
-internal fun ModuleWriter.writeAggregateType(out: BinaryWriter, type: Node) {
+internal fun ModuleWriter.writeAggregateType(out: BinaryWriter, type: Node, typeIndex: Int) {
     fun field(item: Sexpr) {
         val mutable = item is Node && item.head == "mut"
         val storage = if (mutable) {
@@ -69,14 +77,19 @@ internal fun ModuleWriter.writeAggregateType(out: BinaryWriter, type: Node) {
         return
     }
     val fields = mutableListOf<Sexpr>()
-    val names = mutableSetOf<String>()
+    val names = IndexSpace("field")
+    structFields[typeIndex] = names
     for (group in type.items.drop(1)) {
         if (group !is Node || group.head != "field") throw WatException("expected field at ${group.pos}")
         val name = group.items.getOrNull(1).identifier
         if (name == null) {
-            fields.addAll(group.items.drop(1))
+            for (item in group.items.drop(1)) {
+                names.define(null)
+                fields += item
+            }
         } else {
-            if (group.items.size != 3 || !names.add(name)) throw WatException("invalid field $name")
+            if (group.items.size != 3) throw WatException("invalid field $name")
+            names.define(name)
             fields += group.items[2]
         }
     }
