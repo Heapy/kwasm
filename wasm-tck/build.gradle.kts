@@ -435,6 +435,7 @@ kotlin {
             }
         }
         commonTest.dependencies {
+            implementation(project(":snapshot"))
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.core)
         }
@@ -522,6 +523,11 @@ val configuredNativeCorpusTestTasks = setOf(
 )
 
 tasks.named<Test>("jvmTest") {
+    providers.gradleProperty("kwasm.tck.snapshotInput").orNull?.let { input ->
+        val snapshot = rootProject.file(input)
+        inputs.file(snapshot).withPropertyName("kwasm.tck.snapshotInput").withPathSensitivity(PathSensitivity.NONE)
+        systemProperty("kwasm.tck.snapshotInput", snapshot.absolutePath)
+    }
     inputs.property(
         "kwasm.tck.corpusConfigured",
         configuredTckCorpus.map { true }.orElse(false),

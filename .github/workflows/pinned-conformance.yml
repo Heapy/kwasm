@@ -132,11 +132,24 @@ jobs:
             -Pkwasm.wabt.wast2json="$GITHUB_WORKSPACE/upstream/wabt/build/wast2json" \
             2>&1 | tee "artifacts/${{ matrix.id }}.log"
           python3 scripts/verify-pinned-results.py "${gradle_tasks[@]}" | tee artifacts/counts.md
+          python3 scripts/verify-snapshot-transfer.py --write artifacts/portable.bin "${gradle_tasks[@]}" |
+            tee -a artifacts/counts.md
+
+      - name: Resume the macOS and iOS fixture on the JVM
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --stacktrace --console=plain :tck:jvmTest --tests '*GeneratedSpecCorpusTest.portableSnapshot*' \
+            -Pkwasm.tck.snapshotInput="$GITHUB_WORKSPACE/artifacts/portable.bin"
+          python3 scripts/verify-snapshot-transfer.py --received artifacts/portable.bin jvmTest |
+            tee -a artifacts/counts.md
 
       - name: Package Linux arm64 test executable and converted core corpus
         if: runner.os == 'Linux'
         run: |
           tar -czf "$RUNNER_TEMP/arm64.tar.gz" \
+            artifacts/portable.bin \
             wasm-tck/build/bin/linuxArm64/debugTest/test.kexe \
             wasm-tck/build/generated/tck
 
@@ -211,9 +224,16 @@ jobs:
           name: linux-arm64-inputs
           path: ${{ runner.temp }}
 
+      - name: Download the Apple snapshot for comparison
+        uses: actions/download-artifact@v8
+        with:
+          name: pinned-macos-arm64-ios-simulator
+          path: ${{ runner.temp }}/apple-evidence
+
       - name: Execute the cross-compiled tests on Linux arm64
         shell: bash
         env:
+          KWASM_TCK_SNAPSHOT_INPUT: ${{ github.workspace }}/artifacts/portable.bin
           KWASM_TCK_GENERATED_DIR: ${{ github.workspace }}/wasm-tck/build/generated/tck
           KWASM_TCK_EXCLUSIONS_DIR: ${{ github.workspace }}/wasm-tck/src/commonMain/resources/exclusions
           KWASM_WASI_TESTSUITE_DIR: ${{ github.workspace }}/upstream/wasi-testsuite
@@ -223,8 +243,11 @@ jobs:
           mkdir -p artifacts
           test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
           tar -xzf "$RUNNER_TEMP/arm64.tar.gz"
+          cmp "$RUNNER_TEMP/apple-evidence/artifacts/portable.bin" "$KWASM_TCK_SNAPSHOT_INPUT"
           wasm-tck/build/bin/linuxArm64/debugTest/test.kexe 2>&1 | tee artifacts/linux-arm64.log
           python3 scripts/verify-pinned-results.py linuxArm64 | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/verify-snapshot-transfer.py --received "$KWASM_TCK_SNAPSHOT_INPUT" linuxArm64 |
+            tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Linux arm64 conformance evidence
         if: always()

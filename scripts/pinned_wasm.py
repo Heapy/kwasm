@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from pathlib import Path
 import shutil
+import xml.etree.ElementTree as ET
 
 
 SCRIPT_COUNTS = {
@@ -25,6 +26,18 @@ def inventory(root, extension, *, staging=False):
     if counts != SCRIPT_COUNTS:
         raise SystemExit(f"unexpected {extension} coverage under {root}. Expected {SCRIPT_COUNTS}, got {dict(counts)}")
     return paths
+
+
+def test_output(target, test_class):
+    if target == "linuxArm64":
+        # This cross-compiled binary runs directly, without a Gradle test task.
+        return Path("artifacts/linux-arm64.log").read_text()
+
+    directory = Path("wasm-tck/build/test-results") / target
+    reports = list(directory.glob(f"TEST-*{test_class}*Test.xml"))
+    if len(reports) != 1:
+        raise SystemExit(f"{target}: expected one {test_class} report, found {len(reports)}")
+    return ET.parse(reports[0]).findtext("system-out") or ""
 
 
 def stage(source, destination):

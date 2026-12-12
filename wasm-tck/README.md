@@ -161,6 +161,14 @@ executable and generated core corpus together. An arm64 runner then runs
 the binary directly against those inputs and the same WASI checkout. This
 avoids a dependency on a Linux arm64 Kotlin/Native host compiler.
 
+The pinned run also transfers a small suspended-state fixture. The guest
+parks in a host import with a live operand, nested frames, and two references
+to the same struct. Each target restores it, resumes and compares the result,
+mutable global and remaining fuel with uninterrupted execution. The Apple
+runner passes matching macOS and iOS bytes to a JVM test. The Linux arm64
+runner checks that the Apple and Linux artifacts agree, then restores the
+JVM and Linux x64 bytes. CI rejects missing, stale or differing evidence.
+
 Each job uploads execution logs and the converter summary. Gradle jobs also
 upload per-target XML and HTML reports. The arm64 job checks the test
 process output directly.

@@ -31,6 +31,12 @@ private const val TCK_MAX_FRAMES: Int = 4_096
  */
 class GeneratedSpecCorpusTest {
     @Test
+    fun portableSnapshot(): Unit = runBlocking {
+        val incoming = System.getProperty("kwasm.tck.snapshotInput")?.let { Files.readAllBytes(Path.of(it)) }
+        verifyPortableSnapshot(incoming)
+    }
+
+    @Test
     fun generatedSpecCorpus() = runBlocking {
         val summary = executeConfiguredCorpus(System.getProperties().stringEntries())
             ?: return@runBlocking

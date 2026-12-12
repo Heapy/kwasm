@@ -39,6 +39,12 @@ import kotlin.test.assertNull
  */
 class GeneratedSpecCorpusNativeTest {
     @Test
+    fun portableSnapshot(): Unit = runBlocking {
+        val incoming = environment("KWASM_TCK_SNAPSHOT_INPUT")?.let { readNativeBytes(it) }
+        verifyPortableSnapshot(incoming)
+    }
+
+    @Test
     fun generatedSpecCorpus() = runBlocking {
         val summary = executeConfiguredNativeCorpus(
             generatedDirectory = environment(GENERATED_DIRECTORY_ENVIRONMENT),

@@ -170,6 +170,7 @@ internal class SnapshotRobustnessDriver(
                 }
                 withTimeout(configuration.processTimeoutMillis) {
                     pause.awaitPaused()
+                    sourceStore.awaitSnapshotCapturable()
                 }
                 KwasmSnapshot.capture(source, limits = limits)
             } finally {
@@ -210,6 +211,7 @@ internal class SnapshotRobustnessDriver(
                 }
                 withTimeout(configuration.processTimeoutMillis) {
                     pause.awaitPaused()
+                    store.awaitSnapshotCapturable()
                 }
                 KwasmSnapshot.capture(instance, limits = limits)
             } finally {
