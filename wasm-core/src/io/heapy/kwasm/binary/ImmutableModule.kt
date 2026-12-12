@@ -30,8 +30,10 @@ internal interface FrozenCodeCache
  * two planners racing over a shared module can only lose an entry; neither can
  * read an owner and a plan that belong to different planners.
  */
-internal class FrozenInstructions(source: List<Instr>) : AbstractList<Instr>() {
-    private val values: Array<Instr> = source.toTypedArray()
+internal class FrozenInstructions private constructor(
+    source: List<Instr>,
+) : AbstractList<Instr>() {
+    private val values = source.toTypedArray()
 
     internal var linearHotCodeCache: FrozenCodeCache? = null
 
@@ -39,6 +41,53 @@ internal class FrozenInstructions(source: List<Instr>) : AbstractList<Instr>() {
         get() = values.size
 
     override fun get(index: Int): Instr = values[index]
+
+    internal companion object {
+        // Build private arrays first and publish only once all child bodies are
+        // detached. The host call stack is independent of the nesting limit.
+        fun freeze(source: List<Instr>): FrozenInstructions {
+            val pending = ArrayDeque<FrozenInstructions>()
+            fun child(body: List<Instr>): FrozenInstructions {
+                val copy = FrozenInstructions(body)
+                if (body.isNotEmpty()) pending.addLast(copy)
+                return copy
+            }
+            val root = child(source)
+            while (pending.isNotEmpty()) {
+                val values = pending.removeLast().values
+                for (index in values.indices) {
+                    values[index] = when (val instruction = values[index]) {
+                        is Instr.SelectT -> instruction.copy(types = instruction.types.frozen())
+                        is Instr.Block -> instruction.copy(body = child(instruction.body))
+                        is Instr.Loop -> instruction.copy(body = child(instruction.body))
+                        is Instr.If -> instruction.copy(
+                            thenBody = child(instruction.thenBody),
+                            elseBody = child(instruction.elseBody),
+                        )
+                        is Instr.BrTable -> Instr.BrTable(instruction.rawTargets, instruction.defaultTarget)
+                        is Instr.TryTable -> instruction.copy(
+                            catches = instruction.catches.frozen(),
+                            body = child(instruction.body),
+                        )
+                        is Instr.LegacyTry -> instruction.copy(
+                            body = child(instruction.body),
+                            catches = instruction.catches.map {
+                                it.copy(body = child(it.body))
+                            }.frozen(),
+                            catchAll = instruction.catchAll?.let(::child),
+                        )
+                        is Instr.RawImmediate -> Instr.RawImmediate(
+                            instruction.opcode,
+                            instruction.rawImmediates,
+                            instruction.rawBytes,
+                        )
+                        else -> instruction
+                    }
+                }
+            }
+            return root
+        }
+    }
 }
 
 internal fun freezeDefinedType(index: Int, type: DefinedType): DefinedType =
@@ -52,36 +101,7 @@ internal fun freezeDefinedType(index: Int, type: DefinedType): DefinedType =
     }
 
 internal fun freezeInstructions(instructions: List<Instr>): List<Instr> =
-    FrozenInstructions(instructions.map(::freezeInstruction))
-
-private fun freezeInstruction(instruction: Instr): Instr =
-    when (instruction) {
-        is Instr.SelectT -> instruction.copy(types = instruction.types.frozen())
-        is Instr.Block -> instruction.copy(body = freezeInstructions(instruction.body))
-        is Instr.Loop -> instruction.copy(body = freezeInstructions(instruction.body))
-        is Instr.If -> instruction.copy(
-            thenBody = freezeInstructions(instruction.thenBody),
-            elseBody = freezeInstructions(instruction.elseBody),
-        )
-        is Instr.BrTable -> Instr.BrTable(instruction.rawTargets, instruction.defaultTarget)
-        is Instr.TryTable -> instruction.copy(
-            catches = instruction.catches.frozen(),
-            body = freezeInstructions(instruction.body),
-        )
-        is Instr.LegacyTry -> instruction.copy(
-            body = freezeInstructions(instruction.body),
-            catches = instruction.catches.map {
-                it.copy(body = freezeInstructions(it.body))
-            }.frozen(),
-            catchAll = instruction.catchAll?.let(::freezeInstructions),
-        )
-        is Instr.RawImmediate -> Instr.RawImmediate(
-            instruction.opcode,
-            instruction.rawImmediates,
-            instruction.rawBytes,
-        )
-        else -> instruction
-    }
+    FrozenInstructions.freeze(instructions)
 
 internal fun freezeElementSegment(segment: ElementSegment): ElementSegment {
     val frozenOffset = segment.offset?.let(::freezeInstructions)

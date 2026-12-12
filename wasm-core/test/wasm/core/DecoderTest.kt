@@ -8,6 +8,7 @@ import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.LimitExceeded
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleValidationLimits
+import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.UnsupportedFeature
 import io.heapy.kwasm.binary.ValidationException
@@ -280,6 +281,48 @@ class DecoderTest {
         }
         assertEquals("control nesting", failure.limit)
         assertEquals(513, failure.actual)
+    }
+
+    @Test
+    fun deeplyNestedControlsRespectTheConfiguredLimitThroughValidationAndExecution(): Unit = runBlocking {
+        val depth = 12_000
+        val limits = ModuleValidationLimits(maxControlNesting = depth.toLong())
+        val prefix = ByteArray(depth * 2) { if (it % 2 == 0) 0x02 else 0x40 }
+        val suffix = ByteArray(depth) { 0x0B }
+        val bytes = moduleWithFunction(prefix + byteArrayOf(0x01) + suffix)
+        val module = Module.decode(bytes, limits)
+        assertContentEquals(bytes, module.encodedBytes())
+        assertEquals(emptyList(), Interpreter().invoke(Instance(module), 0))
+        assertFailsWith<InvalidModule> {
+            Module.decode(moduleWithFunction(prefix + byteArrayOf(0x1A) + suffix), limits)
+        }
+    }
+
+    @Test
+    fun revalidationCountsNestedAlternativeArmsAndExceptionHandlers() {
+        // Loop, else arm, try_table and a legacy catch_all. Each group adds
+        // four nested constructs, even though several bodies are empty.
+        val group = byteArrayOf(
+            0x03, 0x40,
+            0x41, 0x00, 0x04, 0x40, 0x05,
+            0x1F, 0x40, 0x00,
+            0x06, 0x40, 0x19,
+        )
+        val count = 2_048
+        val depth = count * 4
+        val prefix = ByteArray(count * group.size) { group[it % group.size] }
+        val suffix = ByteArray(depth) { 0x0B }
+        val limits = ModuleValidationLimits(maxControlNesting = depth.toLong())
+        val module = Module.decode(moduleWithFunction(prefix + suffix), limits)
+        ModuleValidator.validate(module, limits)
+        val rejected = assertFailsWith<LimitExceeded> {
+            ModuleValidator.validate(module, limits.copy(maxControlNesting = depth - 1L))
+        }
+        assertEquals("control nesting", rejected.limit)
+        assertEquals(depth.toLong(), rejected.actual)
+        assertFailsWith<InvalidModule> {
+            Module.decode(moduleWithFunction(prefix + byteArrayOf(0x1A) + suffix), limits)
+        }
     }
 
     @Test
