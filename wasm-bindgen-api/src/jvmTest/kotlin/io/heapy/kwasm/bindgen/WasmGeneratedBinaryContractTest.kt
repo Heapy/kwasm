@@ -1,141 +1,63 @@
 package io.heapy.kwasm.bindgen
 
+import io.heapy.kwasm.binary.ExportDesc
+import io.heapy.kwasm.binary.FuncType
+import io.heapy.kwasm.binary.ImportDesc
+import io.heapy.kwasm.binary.IndexType
+import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ModuleValidationLimits
+import io.heapy.kwasm.binary.ValType.I32
+import io.heapy.kwasm.binary.ValType.I64
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import kotlin.test.assertIs
 
 class WasmGeneratedBinaryContractTest {
     @Test
-    fun linkedKotlinWasmGuestHasCompilerImportsAndFourRuntimeExports() {
+    fun linkedKotlinWasmGuestsHaveTypedImportsExportsAndAccessibleMemory() {
         val binaries = checkNotNull(
             System.getProperty("kwasm.bindgen.contract.binaries"),
         ) {
             "kwasm.bindgen.contract.binaries was not configured"
-        }.split(File.pathSeparator).map { File(it).readBytes() }
-
+        }.split(File.pathSeparator)
         assertEquals(2, binaries.size, "expected wasmJs and wasmWasi linked modules")
-        binaries.forEach { binary ->
-            assertTrue(
-                binary.containsSubsequence(
-                    wasmName(WasmGuestRuntimeAbi.HOST_IMPORT_MODULE) +
-                        wasmName(WasmGuestRuntimeAbi.HOST_BEGIN_IMPORT),
-                ),
-                "linked module is missing the begin host import",
-            )
-            assertTrue(
-                binary.containsSubsequence(
-                    wasmName(WasmGuestRuntimeAbi.HOST_IMPORT_MODULE) +
-                        wasmName(WasmGuestRuntimeAbi.HOST_FINISH_IMPORT),
-                ),
-                "linked module is missing the finish host import",
-            )
+        val (js, wasi) = binaries.map {
+            Module.decode(File(it).readBytes(), ModuleValidationLimits(allowInertV128Types = true))
+        }
 
-            val exports = binary.exports()
-            val transportExports = exports.keys.filterTo(mutableSetOf()) {
-                it == WasmGuestRuntimeAbi.MEMORY_EXPORT ||
-                    it == WasmGuestRuntimeAbi.ALLOCATE_EXPORT ||
-                    it == WasmGuestRuntimeAbi.FREE_EXPORT ||
-                    it == WasmGuestRuntimeAbi.INVOKE_EXPORT
+        // Kotlin 2.5's JS loader supplies the memory. The identically named
+        // externref global in that binary cannot stand in for the memory import.
+        val memory = js.imports.single { it.desc is ImportDesc.Memory }
+        assertEquals("intrinsics", memory.module)
+        assertEquals("memory", memory.field)
+        assertEquals(IndexType.I32, assertIs<ImportDesc.Memory>(memory.desc).type.limits.indexType)
+        assertEquals(0, js.memories.size)
+
+        assertEquals(0, wasi.importedMemoryCount)
+        assertEquals(IndexType.I32, wasi.memories.single().type.limits.indexType)
+        assertEquals(ExportDesc.Memory(0), wasi.exports.single { it.name == WasmGuestRuntimeAbi.MEMORY_EXPORT }.desc)
+
+        for (module in listOf(js, wasi)) {
+            val imports = module.imports.filter { it.module == WasmGuestRuntimeAbi.HOST_IMPORT_MODULE }
+            fun importType(name: String): FuncType {
+                val function = assertIs<ImportDesc.Function>(imports.single { it.field == name }.desc)
+                return module.functionTypeByTypeIndex(function.typeIndex)
             }
+            fun exportType(name: String): FuncType {
+                val function = assertIs<ExportDesc.Function>(module.exports.single { it.name == name }.desc)
+                return module.functionType(function.index)
+            }
+
+            val twoIntsToLong = FuncType(listOf(I32, I32), listOf(I64))
+            assertEquals(twoIntsToLong, importType(WasmGuestRuntimeAbi.HOST_BEGIN_IMPORT))
             assertEquals(
-                setOf(
-                    WasmGuestRuntimeAbi.MEMORY_EXPORT,
-                    WasmGuestRuntimeAbi.ALLOCATE_EXPORT,
-                    WasmGuestRuntimeAbi.FREE_EXPORT,
-                    WasmGuestRuntimeAbi.INVOKE_EXPORT,
-                ),
-                transportExports,
+                FuncType(listOf(I32, I32, I32), listOf(I32)),
+                importType(WasmGuestRuntimeAbi.HOST_FINISH_IMPORT),
             )
-            assertEquals(2, exports.getValue(WasmGuestRuntimeAbi.MEMORY_EXPORT))
-            assertEquals(0, exports.getValue(WasmGuestRuntimeAbi.ALLOCATE_EXPORT))
-            assertEquals(0, exports.getValue(WasmGuestRuntimeAbi.FREE_EXPORT))
-            assertEquals(0, exports.getValue(WasmGuestRuntimeAbi.INVOKE_EXPORT))
+            assertEquals(FuncType(listOf(I32), listOf(I32)), exportType(WasmGuestRuntimeAbi.ALLOCATE_EXPORT))
+            assertEquals(FuncType(listOf(I32, I32), emptyList()), exportType(WasmGuestRuntimeAbi.FREE_EXPORT))
+            assertEquals(twoIntsToLong, exportType(WasmGuestRuntimeAbi.INVOKE_EXPORT))
         }
     }
 }
-
-private fun ByteArray.exports(): Map<String, Int> {
-    require(size >= 8)
-    require(copyOfRange(0, 4).contentEquals(byteArrayOf(0, 0x61, 0x73, 0x6D))) {
-        "not a WebAssembly binary"
-    }
-    var offset = 8
-    while (offset < size) {
-        val sectionId = this[offset++].toInt() and 0xFF
-        val sectionSize = readUnsignedLeb(offset)
-        offset = sectionSize.nextOffset
-        val sectionEnd = offset + sectionSize.value
-        require(sectionEnd in offset..size) { "invalid section size" }
-        if (sectionId == 7) {
-            val count = readUnsignedLeb(offset)
-            offset = count.nextOffset
-            return buildMap {
-                repeat(count.value) {
-                    val name = readWasmName(offset)
-                    offset = name.nextOffset
-                    require(offset < sectionEnd) { "truncated export descriptor" }
-                    val kind = this@exports[offset++].toInt() and 0xFF
-                    put(name.value, kind)
-                    offset = readUnsignedLeb(offset).nextOffset // external index
-                }
-                require(offset == sectionEnd) { "trailing bytes in export section" }
-            }
-        }
-        offset = sectionEnd
-    }
-    error("WebAssembly binary has no export section")
-}
-
-private fun ByteArray.readWasmName(offset: Int): Parsed<String> {
-    val length = readUnsignedLeb(offset)
-    val end = length.nextOffset + length.value
-    require(end <= size) { "truncated WebAssembly name" }
-    return Parsed(
-        value = decodeToString(
-            startIndex = length.nextOffset,
-            endIndex = end,
-            throwOnInvalidSequence = true,
-        ),
-        nextOffset = end,
-    )
-}
-
-private fun ByteArray.readUnsignedLeb(offset: Int): Parsed<Int> {
-    var cursor = offset
-    var result = 0
-    var shift = 0
-    while (true) {
-        require(cursor < size && shift < 35) { "invalid unsigned LEB128" }
-        val byte = this[cursor++].toInt() and 0xFF
-        result = result or ((byte and 0x7F) shl shift)
-        if (byte and 0x80 == 0) return Parsed(result, cursor)
-        shift += 7
-    }
-}
-
-private fun ByteArray.containsSubsequence(expected: ByteArray): Boolean {
-    if (expected.isEmpty()) return true
-    for (start in 0..size - expected.size) {
-        var matches = true
-        for (index in expected.indices) {
-            if (this[start + index] != expected[index]) {
-                matches = false
-                break
-            }
-        }
-        if (matches) return true
-    }
-    return false
-}
-
-private fun wasmName(value: String): ByteArray {
-    val bytes = value.encodeToByteArray()
-    require(bytes.size < 128) { "test helper only supports short names" }
-    return byteArrayOf(bytes.size.toByte()) + bytes
-}
-
-private data class Parsed<T>(
-    val value: T,
-    val nextOffset: Int,
-)

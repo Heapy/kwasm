@@ -106,9 +106,9 @@ The v1 build declares these targets:
 | macOS | `macosArm64` | Current Kotlin-supported macOS |
 | Linux | `linuxArm64`, `linuxX64` | Current Kotlin/Native toolchain |
 
-CI runs executable tests on JVM, both Linux architectures, macOS arm64, and
-the arm64 iOS simulator. Android and physical-device iOS
-artifacts are compile-checked. `:bindgen-api` and its lightweight
+CI runs executable tests on JVM, Linux x64, macOS arm64, and the arm64 iOS
+simulator. It compiles the Linux arm64 tests and checks Android and
+physical-device iOS builds. `:bindgen-api` and its lightweight
 `:annotations` dependency additionally declare experimental `wasmJs` and
 `wasmWasi` targets. `:bindgen-runtime` declares the same JVM, Android, and
 Kotlin/Native host targets as `:core`.
@@ -126,8 +126,12 @@ target being built. Use the checked-in Gradle wrapper:
   :bindgen-runtime:jvmTest \
   :bindgen-ksp:test \
   :gradle-plugin:check \
+  :test-support-wat:jvmTest \
+  :benchmarks:jvmTest \
+  :benchmarks:performanceGateToolTest \
   :tck:jvmTest \
   :tck:verifyTckExclusions \
+  :tck:verifyWast2JsonExclusions \
   :tck:verifyWasiTestsuiteExclusions
 ```
 
@@ -376,11 +380,13 @@ imports/exports and a routed guest dispatcher; the runtime invokes guest
 exports through `Instance` and registers a host implementation through
 caller-aware `begin`/`finish` imports. Variable-length results are retained in
 a bounded, caller-scoped pending table and copied into guest memory exactly
-once. Linked `wasmJs` and `wasmWasi` binaries verify the compiler-facing
-contract, and the `wasmWasi` binary is decoded, validated, instantiated, and
-executed by kwasm in the JVM compatibility test. The compiler gate builds the
-same pinned corpus with Kotlin `2.4.10` and previous stable `2.3.21`, in both
-legacy and standardized exception-handling modes. Every row exercises WASI
+once. Both linked binaries are decoded and checked for the exact function
+signatures and wasm32 memory contract. Kotlin 2.5's `wasmJs` loader supplies
+`intrinsics.memory`, while `wasmWasi` exports `memory`. The JVM compatibility
+test also instantiates and executes the `wasmWasi` binary. The compiler gate
+builds the same pinned corpus with the catalog Kotlin version and the
+previous stable release line, in both legacy and standardized
+exception-handling modes. Every row exercises WASI
 hello-world/stdlib behavior, a JSON round-trip, exception-heavy control flow,
 and the generated bindgen boundary; see
 [the compatibility guide](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md).

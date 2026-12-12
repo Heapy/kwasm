@@ -56,5 +56,6 @@ For `wasmJs` and `wasmWasi`, KSP also emits top-level compiler-recognized
 `kotlin.wasm.WasmExport`/`WasmImport` transport glue. Generated guest export
 adapters must be installed explicitly with
 `FooGuestExports(implementation).install()`. The runtime document specifies
-the four linked exports, the two caller-memory imports, allocation ownership,
-and blocking-style suspend behavior.
+the three function exports, the target-specific memory contract, the two
+caller-memory imports, allocation ownership, and blocking-style suspend
+behavior.

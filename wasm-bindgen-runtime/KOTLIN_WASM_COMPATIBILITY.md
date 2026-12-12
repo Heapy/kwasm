@@ -6,10 +6,10 @@ module, rather than a hand-authored fixture. The required gate follows the
 
 | Compiler row | EH encoding | Binary source |
 | --- | --- | --- |
-| Current (`2.4.10`) | Standardized `try_table` | `:bindgen-api` wasmWasi test executable from the working checkout |
-| Current (`2.4.10`) | Legacy `try`/`catch` | The exact same source fixture built in an isolated copied checkout |
-| Previous stable (`2.3.21`) | Legacy `try`/`catch` | The source fixture built with the pinned previous compiler in an isolated copied checkout |
-| Previous stable (`2.3.21`) | Standardized `try_table` | The same pinned previous-compiler checkout rebuilt with `-Xwasm-use-new-exception-proposal` |
+| Current (`2.5.0`) | Standardized `try_table` | `:bindgen-api` wasmWasi test executable from the working checkout |
+| Current (`2.5.0`) | Legacy `try`/`catch` | The exact same source fixture built in an isolated copied checkout |
+| Previous stable (`2.4.21`) | Legacy `try`/`catch` | The source fixture built with the pinned previous compiler in an isolated copied checkout |
+| Previous stable (`2.4.21`) | Standardized `try_table` | The same pinned previous-compiler checkout rebuilt with `-Xwasm-use-new-exception-proposal` |
 
 Every row must decode, validate, instantiate, run the module start function
 and Kotlin test suite, then cross the generated bindgen `begin`/`finish`
@@ -24,13 +24,17 @@ Run the complete local gate from the repository root:
 bash scripts/verify-kotlin-wasm-compiler-compatibility.sh
 ```
 
+The current compiler comes from `gradle/libs.versions.toml`. When adopting
+a new Kotlin release line, update `PREVIOUS_KOTLIN_VERSION` in the script
+to the last stable patch of the preceding line.
+
 The script copies source inputs into new `mktemp` directories, excludes
 checkout metadata and all build products, and changes the Kotlin version
 catalog only in the disposable previous-compiler copy. Each EH row is built
 from a clean `:bindgen-api` output with Gradle's build cache disabled so a
 linked artifact cannot leak between compiler modes. It then feeds all three
 isolated binaries into the current runtime test alongside the working
-checkout's default `2.4.10-new-eh` binary. The source checkout is never
+checkout's default `2.5.0-new-eh` binary. The source checkout is never
 rewritten. Set `KWASM_COMPAT_KEEP_WORK=1` to preserve the isolated copies for
 diagnosis.
 
@@ -39,9 +43,9 @@ The Gradle seam remains directly usable for a prebuilt row:
 ```shell
 ./gradlew :bindgen-runtime:jvmTest \
   --tests io.heapy.kwasm.bindgen.runtime.KotlinWasmCompilerCompatibilityTest \
-  -Pkwasm.kotlinWasmCompatibilityBinaries=/tmp/2.4.10-legacy.wasm:/tmp/2.3.21-legacy.wasm:/tmp/2.3.21-new.wasm \
-  -Pkwasm.kotlinWasmCompatibilityVersions=2.4.10-legacy-eh,2.3.21-legacy-eh,2.3.21-new-eh \
-  -Pkwasm.kotlinWasmCompatibilityRequiredVersions=2.4.10-new-eh,2.4.10-legacy-eh,2.3.21-legacy-eh,2.3.21-new-eh
+  -Pkwasm.kotlinWasmCompatibilityBinaries=/tmp/2.5.0-legacy.wasm:/tmp/2.4.21-legacy.wasm:/tmp/2.4.21-new.wasm \
+  -Pkwasm.kotlinWasmCompatibilityVersions=2.5.0-legacy-eh,2.4.21-legacy-eh,2.4.21-new-eh \
+  -Pkwasm.kotlinWasmCompatibilityRequiredVersions=2.5.0-new-eh,2.5.0-legacy-eh,2.4.21-legacy-eh,2.4.21-new-eh
 ```
 
 Binary paths use the platform path separator; compiler labels and required
