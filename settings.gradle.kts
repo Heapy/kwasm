@@ -1,6 +1,10 @@
 pluginManagement {
     repositories {
         google()
+        // Shared GitHub-hosted runners can hit Maven Central's request limit.
+        if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -17,6 +21,9 @@ dependencyResolutionManagement {
     }
     repositories {
         google()
+        if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
     }
 }
