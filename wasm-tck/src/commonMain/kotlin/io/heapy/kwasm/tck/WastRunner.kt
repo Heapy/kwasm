@@ -17,6 +17,8 @@ import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.ValidationException
 import io.heapy.kwasm.binary.WasmDecodeException
 import io.heapy.kwasm.isNullRef
+import io.heapy.kwasm.wat.WatComposer
+import io.heapy.kwasm.wat.WatException
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Supplies `.wasm` assets named by a `wast2json` manifest. */
@@ -152,9 +154,13 @@ public class WastRunner(
                 }
             }
             is WastCommand.AssertMalformed -> {
-                val failure = captureFailure { decode(command.filename) }
-                if (failure !is WasmDecodeException) {
-                    throw TckAssertionFailure("expected malformed module, got ${failure.describe()}")
+                if (command.moduleType == "text") {
+                    assertMalformedText(assets.load(command.filename))
+                } else {
+                    val failure = captureFailure { decode(command.filename) }
+                    if (failure !is WasmDecodeException) {
+                        throw TckAssertionFailure("expected malformed binary, got ${failure.describe()}")
+                    }
                 }
             }
             is WastCommand.AssertInvalid -> {
@@ -181,6 +187,19 @@ public class WastRunner(
                 }
             }
         }
+    }
+
+    private fun assertMalformedText(bytes: ByteArray) {
+        // Quoted WAT must exercise the text parser. Passing it to the binary
+        // decoder would also reject well-formed text for its missing magic.
+        val text = bytes.decodeToString()
+        if (!text.encodeToByteArray().contentEquals(bytes)) return
+        try {
+            WatComposer.compose(text)
+        } catch (_: WatException) {
+            return
+        }
+        throw TckAssertionFailure("expected malformed text, but WAT composition succeeded")
     }
 
     private fun decode(filename: String): Module = Module.decode(assets.load(filename))

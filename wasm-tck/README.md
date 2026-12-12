@@ -72,10 +72,10 @@ only the text-to-binary converter in this harness. kwasm still decodes and
 validates every emitted module, including negative validation assertions.
 Override `kwasm.wabt.arguments` to test a different converter policy.
 
-Quoted malformed modules remain textual decoder inputs. A quoted
-`assert_invalid` module is re-encoded with `--no-check` during generation so
-the assertion reaches kwasm's binary validator instead of failing on a raw
-`.wat` magic header.
+Quoted `assert_malformed` text is checked for well-formed UTF-8 and parsed by
+kwasm's WAT composer. Valid syntax fails that assertion even if a later
+semantic check would reject the module. Quoted `assert_invalid` modules use
+a binary asset so they reach kwasm's validator.
 
 Exclusions live in `src/commonMain/resources/exclusions` and are loaded by
 every adapter on each configured corpus run.

@@ -17,31 +17,23 @@ public class WatLexer(private val src: String) {
             val c = src[pos]
             when {
                 c == ' ' || c == '\t' || c == '\r' || c == '\n' -> pos++
-                c == ';' && pos + 1 < src.length && src[pos + 1] == ';' -> {
-                    // line comment
-                    while (pos < src.length && src[pos] != '\n') pos++
-                }
-                c == '(' && pos + 1 < src.length && src[pos + 1] == ';' -> {
-                    // block comment (nestable)
-                    var depth = 1
-                    pos += 2
-                    while (pos < src.length && depth > 0) {
-                        if (src[pos] == '(' && pos + 1 < src.length && src[pos + 1] == ';') { depth++; pos += 2 }
-                        else if (src[pos] == ';' && pos + 1 < src.length && src[pos + 1] == ')') { depth--; pos += 2 }
-                        else pos++
-                    }
-                    if (depth != 0) throw WatException("unclosed block comment")
-                }
+                c == ';' && src.getOrNull(pos + 1) == ';' -> skipLineComment()
+                c == '(' && src.getOrNull(pos + 1) == ';' -> skipBlockComment()
+                c == '(' && src.getOrNull(pos + 1) == '@' -> skipAnnotation()
                 c == '(' -> { out.add(Token.LParen(pos)); pos++ }
                 c == ')' -> { out.add(Token.RParen(pos)); pos++ }
                 c == '$' && src.getOrNull(pos + 1) == '"' -> {
                     val start = pos++
                     val literal = readString()
+                    requireDelimiter()
                     val name = Sexpr.Str(literal).name()
                     if (name.isEmpty()) throw WatException("empty identifier at $start")
                     out.add(Token.Atom(start, "$" + name))
                 }
-                c == '"' -> out.add(readString())
+                c == '"' -> {
+                    out.add(readString())
+                    requireDelimiter()
+                }
                 c == ';' -> throw WatException("unexpected ';' at $pos")
                 else -> {
                     val start = pos
@@ -51,15 +43,96 @@ public class WatLexer(private val src: String) {
                             cc == '(' || cc == ')' || cc == '"'
                         ) break
                         if (cc == ';') break
+                        if (!cc.isIdChar()) throw WatException("illegal character at $pos")
                         pos++
                     }
                     if (c == '$' && pos == start + 1) throw WatException("empty identifier at $start")
+                    requireDelimiter()
                     out.add(Token.Atom(start, src.substring(start, pos)))
                 }
             }
         }
         return out
     }
+
+    private fun Char.isIdChar(): Boolean =
+        this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' ||
+            this in "!#$%&'*+-./:<=>?@\\^_`|~"
+
+    private fun requireDelimiter() {
+        val c = src.getOrNull(pos) ?: return
+        if (c in " \t\r\n()" || (c == ';' && src.getOrNull(pos + 1) == ';')) return
+        throw WatException("missing token separator at $pos")
+    }
+
+    private fun skipLineComment() {
+        while (pos < src.length && src[pos] != '\n' && src[pos] != '\r') advanceCharacter()
+    }
+
+    // Kotlin strings may contain isolated UTF-16 surrogates. Do not silently
+    // replace them when encoding the original text to UTF-8.
+    private fun advanceCharacter() {
+        val c = src[pos++]
+        if (c.isHighSurrogate() && src.getOrNull(pos)?.isLowSurrogate() == true) {
+            pos++
+        } else if (c.isSurrogate()) {
+            throw WatException("invalid Unicode character at ${pos - 1}")
+        }
+    }
+
+    private fun skipBlockComment() {
+        var depth = 1
+        pos += 2
+        while (pos < src.length) {
+            when {
+                src.startsWith("(;", pos) -> {
+                    depth++
+                    pos += 2
+                }
+                src.startsWith(";)", pos) -> {
+                    pos += 2
+                    if (--depth == 0) return
+                }
+                else -> advanceCharacter()
+            }
+        }
+        throw WatException("unclosed block comment")
+    }
+
+    /** Annotations behave like whitespace. Balance their contents without parsing instructions. */
+    private fun skipAnnotation() {
+        val start = pos
+        pos += 2
+        val id = pos
+        if (src.getOrNull(pos) == '"') {
+            if (Sexpr.Str(readString()).name().isEmpty()) throw WatException("empty annotation id at $start")
+        } else {
+            while (pos < src.length && src[pos].isIdChar()) pos++
+            if (pos == id) throw WatException("empty annotation id at $start")
+        }
+        var depth = 1
+        while (pos < src.length) {
+            val c = src[pos]
+            when {
+                c == '"' -> readString()
+                c == ';' && src.getOrNull(pos + 1) == ';' -> skipLineComment()
+                c == '(' && src.getOrNull(pos + 1) == ';' -> skipBlockComment()
+                c == '(' -> {
+                    pos++
+                    depth++
+                }
+                c == ')' -> {
+                    pos++
+                    if (--depth == 0) return
+                }
+                c in ' '..'~' || c in "\t\r\n" -> pos++
+                else -> throw WatException("illegal character in annotation at $pos")
+            }
+        }
+        throw WatException("unclosed annotation at $start")
+    }
+
+    private fun Char.hexDigit(): Int? = if (code < 128) digitToIntOrNull(16) else null
 
     private fun readString(): Token.Str {
         val start = pos++
@@ -80,8 +153,8 @@ public class WatLexer(private val src: String) {
                         '"', '\'', '\\' -> bytes.writeByte(c.code)
                         'u' -> bytes.writeBytes(readUnicodeEscape(escape).encodeToByteArray())
                         else -> {
-                            val hi = c.digitToIntOrNull(16)
-                            val lo = src.getOrNull(pos)?.digitToIntOrNull(16)
+                            val hi = c.hexDigit()
+                            val lo = src.getOrNull(pos)?.hexDigit()
                             if (hi == null || lo == null) throw WatException("invalid byte escape at $escape")
                             bytes.writeByte((hi shl 4) or lo)
                             pos++
@@ -94,7 +167,7 @@ public class WatLexer(private val src: String) {
                         if (src[pos].code < 32 || src[pos].code == 127) {
                             throw WatException("control character in string at $pos")
                         }
-                        pos++
+                        advanceCharacter()
                     }
                     bytes.writeBytes(src.encodeToByteArray(begin, pos))
                 }
@@ -111,7 +184,7 @@ public class WatLexer(private val src: String) {
         pos = end + 1
         val code = hex.replace("_", "").toIntOrNull(16)
         if (code == null || code !in 0..0x10ffff || code in 0xd800..0xdfff ||
-            hex.startsWith('_') || hex.endsWith('_') || "__" in hex || hex.startsWith('+') || hex.startsWith('-')
+            hex.startsWith('_') || hex.endsWith('_') || "__" in hex || hex.any { it != '_' && it.hexDigit() == null }
         ) {
             throw WatException("invalid Unicode escape at $start")
         }
@@ -160,42 +233,31 @@ public sealed class Sexpr {
 
 /** Reads a flat token stream into an [Sexpr] tree. */
 public class SexprReader(tokens: List<Token>) {
-    private val it = tokens.iterator()
-    private var current: Token? = null
-
-    init { if (it.hasNext()) current = it.next() }
+    private val input = tokens.iterator()
+    private class OpenList(val pos: Int, val parent: ArrayList<Sexpr>)
 
     public fun readAll(): List<Sexpr> {
-        val out = ArrayList<Sexpr>()
-        while (current != null) {
-            val e = readOne() ?: break
-            out.add(e)
-        }
-        return out
-    }
-
-    private fun readOne(): Sexpr? {
-        val tok = current ?: return null
-        return when (tok) {
-            is Token.LParen -> {
-                val startPos = tok.pos
-                advance()
-                val items = ArrayList<Sexpr>()
-                while (current != null && current !is Token.RParen) {
-                    val child = readOne() ?: break
-                    items.add(child)
+        var current = ArrayList<Sexpr>()
+        val parents = ArrayDeque<OpenList>()
+        for (token in input) {
+            when (token) {
+                is Token.LParen -> {
+                    parents.addLast(OpenList(token.pos, current))
+                    current = ArrayList()
                 }
-                if (current is Token.RParen) advance()
-                else throw WatException("unclosed list at $startPos")
-                Sexpr.Node(startPos, items)
+                is Token.RParen -> {
+                    val open = parents.removeLastOrNull() ?: throw WatException("unexpected ')' at ${token.pos}")
+                    val node = Sexpr.Node(open.pos, current)
+                    current = open.parent
+                    current.add(node)
+                }
+                is Token.Atom -> current.add(Sexpr.Sym(token.pos, token.text))
+                is Token.Str -> current.add(Sexpr.Str(token))
             }
-            is Token.RParen -> { advance(); throw WatException("unexpected ')' at ${tok.pos}") }
-            is Token.Atom -> { advance(); Sexpr.Sym(tok.pos, tok.text) }
-            is Token.Str -> { advance(); Sexpr.Str(tok) }
         }
+        if (parents.isNotEmpty()) throw WatException("unclosed list at ${parents.last().pos}")
+        return current
     }
-
-    private fun advance() { current = if (it.hasNext()) it.next() else null }
 }
 
 public class WatException(message: String) : RuntimeException(message)

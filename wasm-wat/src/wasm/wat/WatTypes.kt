@@ -10,7 +10,7 @@ internal val functionReference = WatType(0x70)
 private val valueTypes = mapOf(
     "i32" to WatType(0x7f), "i64" to WatType(0x7e),
     "f32" to WatType(0x7d), "f64" to WatType(0x7c), "v128" to WatType(0x7b),
-    "funcref" to functionReference, "anyfunc" to functionReference, "externref" to WatType(0x6f),
+    "funcref" to functionReference, "externref" to WatType(0x6f),
     "anyref" to WatType(0x6e), "eqref" to WatType(0x6d), "i31ref" to WatType(0x6c),
     "structref" to WatType(0x6b), "arrayref" to WatType(0x6a), "exnref" to WatType(0x69),
     "nullref" to WatType(0x71), "nullexternref" to WatType(0x72),

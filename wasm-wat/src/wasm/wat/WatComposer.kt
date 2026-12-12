@@ -209,6 +209,7 @@ internal class ModuleWriter {
             val items = item.expectNode().items
             val name = items.getOrNull(1).identifier
             if (name != null) {
+                if (kind == "result") throw WatException("a result cannot be named")
                 if (items.size != 3) throw WatException("expected one type for $kind $name")
                 add(name to valType(items[2]))
             } else {
@@ -217,12 +218,26 @@ internal class ModuleWriter {
         }
     }
 
-    private fun signature(items: List<Sexpr>) =
-        Signature(bindings(items, "param").map { it.second }, bindings(items, "result").map { it.second })
+    private fun signature(items: List<Sexpr>, allowNames: Boolean = true): Signature {
+        var results = false
+        for (item in items) {
+            when (item.head) {
+                "param" -> {
+                    if (results) throw WatException("parameter after result at ${item.pos}")
+                    if (!allowNames && item.expectNode().items.getOrNull(1).identifier != null) {
+                        throw WatException("named parameter in instruction signature at ${item.pos}")
+                    }
+                }
+                "result" -> results = true
+                else -> throw WatException("unexpected signature item at ${item.pos}")
+            }
+        }
+        return Signature(bindings(items, "param").map { it.second }, bindings(items, "result").map { it.second })
+    }
 
-    fun typeUse(items: List<Sexpr>): Int {
-        val explicit = items.firstOrNull { it.head == "type" } as? Node
-        val sig = signature(items)
+    fun typeUse(items: List<Sexpr>, allowNames: Boolean = true): Int {
+        val explicit = (items.firstOrNull() as? Node)?.takeIf { it.head == "type" }
+        val sig = signature(if (explicit == null) items else items.drop(1), allowNames)
         if (explicit != null) {
             val index = typeIndices.resolve(explicit.argument())
             if (items.size > 1 && types.getOrNull(index) != sig) throw WatException("type use differs from type $index")

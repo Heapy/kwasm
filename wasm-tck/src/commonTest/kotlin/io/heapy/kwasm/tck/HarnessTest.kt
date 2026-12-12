@@ -21,6 +21,24 @@ import kotlinx.coroutines.runBlocking
 
 class HarnessTest {
     @Test
+    fun malformedTextAssertionsRequireARealSyntaxError() = runBlocking {
+        val assets = mapOf(
+            "valid.wat" to "(func)".encodeToByteArray(),
+            "invalid.wat" to "(func (result i32) (param i32))".encodeToByteArray(),
+            "bad-utf8.wat" to byteArrayOf(0xff.toByte()),
+            "invalid-semantics.wat" to "(func (result i32))".encodeToByteArray(),
+        )
+        val commands = (assets.keys + "missing.wat").mapIndexed { index, file ->
+            WastCommand.AssertMalformed(index + 1, file, "malformed text", "text")
+        }
+        val report = WastRunner(TckAssetLoader { assets.getValue(it) }).run(WastScript("a.wast", commands))
+        assertEquals(
+            listOf(TckOutcome.Failed, TckOutcome.Passed, TckOutcome.Passed, TckOutcome.Failed, TckOutcome.Failed),
+            report.results.map { it.outcome },
+        )
+    }
+
+    @Test
     fun runnerRethrowsCoroutineCancellation() = runBlocking {
         val cancellation = CancellationException("cancelled by test")
         val script = WastScript(
