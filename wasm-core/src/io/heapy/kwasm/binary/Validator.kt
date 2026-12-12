@@ -53,7 +53,18 @@ public object ModuleValidator {
     }
 }
 
-private data class ValidatorControlFrame(
+private class ValidatorArms(
+    val instruction: Instr,
+    val signature: ValidatorBlockSignature,
+    val height: Int,
+) {
+    var next = 0
+    var reachable = false
+}
+
+private class ValidatorControlFrame(
+    val body: List<Instr>,
+    val instructionIndex: Int,
     val labelTypes: List<ValType>,
     val endTypes: List<ValType>,
     val height: Int,
@@ -64,7 +75,10 @@ private data class ValidatorControlFrame(
     var unreachable: Boolean = false,
     var pathUnreachable: Boolean = false,
     var hasBranchExit: Boolean = false,
-)
+    val arms: ValidatorArms? = null,
+) {
+    var pc = 0
+}
 
 private data class ValidatorBlockSignature(
     val params: List<ValType>,
@@ -452,7 +466,6 @@ private class Validator(
     private fun validateFunctions() {
         module.functions.forEachIndexed { localIndex, function ->
             val absoluteIndex = module.importedFunctionCount + localIndex
-            validateControlNesting(function.body, "function $absoluteIndex")
             val type = requireTypeIndex(function.typeIndex, "function $absoluteIndex")
             FunctionValidator(
                 owner = this,
@@ -461,38 +474,6 @@ private class Validator(
                 locals = type.params + function.locals,
                 parameterCount = type.params.size,
             ).validate(function.body)
-        }
-    }
-
-    private fun validateControlNesting(body: List<Instr>, location: String) {
-        val pending = ArrayDeque<Pair<List<Instr>, Long>>()
-        pending.addLast(body to 0L)
-        while (pending.isNotEmpty()) {
-            val (sequence, parentDepth) = pending.removeLast()
-            sequence.forEach { instruction ->
-                val children: List<List<Instr>> = when (instruction) {
-                    is Block -> listOf(instruction.body)
-                    is Loop -> listOf(instruction.body)
-                    is If -> listOf(instruction.thenBody, instruction.elseBody)
-                    is TryTable -> listOf(instruction.body)
-                    is LegacyTry -> buildList {
-                        add(instruction.body)
-                        instruction.catches.forEach { add(it.body) }
-                        instruction.catchAll?.let(::add)
-                    }
-                    else -> emptyList()
-                }
-                if (children.isNotEmpty()) {
-                    val depth = parentDepth + 1L
-                    checkLimit(
-                        "control nesting",
-                        depth,
-                        limits.maxControlNesting,
-                        location,
-                    )
-                    children.forEach { pending.addLast(it to depth) }
-                }
-            }
         }
     }
 
@@ -860,22 +841,28 @@ private class Validator(
 
         fun validate(body: List<Instr>) {
             enterControl(
+                body = body,
                 labelTypes = functionType.results,
                 endTypes = functionType.results,
                 startTypes = emptyList(),
                 isLoop = false,
             )
-            validateSequence(body)
+            // The control stack also carries the traversal cursor. Nested
+            // instructions never consume the host call stack.
+            while (true) {
+                val frame = controls.last()
+                if (frame.pc < frame.body.size) {
+                    currentInstructionIndex = nextInstructionIndex++
+                    validateInstruction(frame.body[frame.pc++], currentInstructionIndex)
+                } else if (controls.size == 1) {
+                    break
+                } else {
+                    finishNested(frame)
+                }
+            }
             leaveControl(currentInstructionIndex)
             if (operands.size != functionType.results.size) {
                 invalidInstruction("function leaves ${operands.size} values, expected ${functionType.results.size}")
-            }
-        }
-
-        private fun validateSequence(body: List<Instr>) {
-            body.forEach { instruction ->
-                currentInstructionIndex = nextInstructionIndex++
-                validateInstruction(instruction, currentInstructionIndex)
             }
         }
 
@@ -1043,35 +1030,18 @@ private class Validator(
                 }
             }
             enterControl(
+                body = instruction.body,
                 labelTypes = signature.results,
                 endTypes = signature.results,
                 startTypes = signature.params,
                 isLoop = false,
             )
-            validateSequence(instruction.body)
-            currentInstructionIndex = instructionIndex
-            leaveControl(instructionIndex)
         }
 
         private fun validateLegacyTry(instruction: LegacyTry, instructionIndex: Int) {
             val signature = blockSignature(instruction.blockType, instructionIndex)
             popAll(signature.params)
-            val height = operands.size
-            var reachable = validateArm(signature, height, instructionIndex, instruction.body)
-            instruction.catches.forEach { catch ->
-                val payload = owner.tagType(
-                    catch.tagIndex,
-                    instructionLocation(instructionIndex),
-                ).params
-                if (validateArm(signature, height, instructionIndex, catch.body, payload)) reachable = true
-            }
-            instruction.catchAll?.let {
-                if (validateArm(signature, height, instructionIndex, it, emptyList())) reachable = true
-            }
-            if (instruction.delegateDepth != null) {
-                controlAtDepth(instruction.delegateDepth, instructionIndex)
-            }
-            if (!reachable) markPathUnreachable()
+            enterArm(ValidatorArms(instruction, signature, operands.size), instruction.body)
         }
 
         private fun validateGc(instruction: Gc, instructionIndex: Int) {
@@ -1468,51 +1438,82 @@ private class Validator(
         ) {
             val signature = blockSignature(blockType, instructionIndex)
             enterControl(
+                body = body,
                 labelTypes = if (isLoop) signature.params else signature.results,
                 endTypes = signature.results,
                 startTypes = signature.params,
                 isLoop = isLoop,
             )
-            validateSequence(body)
-            currentInstructionIndex = instructionIndex
-            leaveControl(instructionIndex)
         }
 
         private fun validateIf(instruction: If, instructionIndex: Int) {
             pop(ValType.I32)
             val signature = blockSignature(instruction.blockType, instructionIndex)
             popAll(signature.params)
-            val height = operands.size
-            val thenReachable = validateArm(signature, height, instructionIndex, instruction.thenBody)
-            val elseReachable = validateArm(signature, height, instructionIndex, instruction.elseBody)
-            if (!thenReachable && !elseReachable) markPathUnreachable()
+            enterArm(ValidatorArms(instruction, signature, operands.size), instruction.thenBody)
         }
 
-        private fun validateArm(
-            signature: ValidatorBlockSignature,
-            height: Int,
-            instructionIndex: Int,
+        private fun enterArm(
+            arms: ValidatorArms,
             body: List<Instr>,
             catchPayload: List<ValType>? = null,
-        ): Boolean {
+        ) {
             // Each arm protects the stack prefix below its frame. Only the
             // previous arm's results need to be discarded before the next arm.
-            while (operands.size > height) operands.removeAt(operands.lastIndex)
-            pushAll(catchPayload ?: signature.params)
-            controls.add(
+            while (operands.size > arms.height) operands.removeAt(operands.lastIndex)
+            pushAll(catchPayload ?: arms.signature.params)
+            pushControl(
                 ValidatorControlFrame(
-                    labelTypes = signature.results,
-                    endTypes = signature.results,
-                    height = height,
+                    body = body,
+                    instructionIndex = currentInstructionIndex,
+                    labelTypes = arms.signature.results,
+                    endTypes = arms.signature.results,
+                    height = arms.height,
                     isLoop = false,
                     enteredFromReachablePath = isCurrentPathReachable(),
                     entryInitializationCount = initializations.size,
                     isLegacyCatch = catchPayload != null,
+                    arms = arms,
                 ),
             )
-            validateSequence(body)
-            currentInstructionIndex = instructionIndex
-            return leaveControl(instructionIndex, propagatePathUnreachable = false)
+        }
+
+        private fun finishNested(frame: ValidatorControlFrame) {
+            currentInstructionIndex = frame.instructionIndex
+            val arms = frame.arms
+            val reachable = leaveControl(frame.instructionIndex, propagatePathUnreachable = arms == null)
+            if (arms == null) return
+
+            // All arms start in the surrounding context. Join their reachability
+            // once, after the last arm, even if an earlier arm cannot return.
+            if (reachable) arms.reachable = true
+            val index = arms.next++
+            when (val instruction = arms.instruction) {
+                is If -> if (index == 0) return enterArm(arms, instruction.elseBody)
+                is LegacyTry -> {
+                    val catch = instruction.catches.getOrNull(index)
+                    if (catch != null) {
+                        val payload = owner.tagType(catch.tagIndex, instructionLocation(frame.instructionIndex)).params
+                        return enterArm(arms, catch.body, payload)
+                    }
+                    if (index == instruction.catches.size && instruction.catchAll != null) {
+                        return enterArm(arms, instruction.catchAll, emptyList())
+                    }
+                    instruction.delegateDepth?.let { controlAtDepth(it, frame.instructionIndex) }
+                }
+                else -> error("unexpected control instruction with alternative arms")
+            }
+            if (!arms.reachable) markPathUnreachable()
+        }
+
+        private fun pushControl(frame: ValidatorControlFrame) {
+            // The implicit function label does not count. Revalidation may
+            // have a tighter ceiling than the one applied by the decoder.
+            val depth = controls.size.toLong()
+            if (depth > limits.maxControlNesting) {
+                checkLimit("control nesting", depth, limits.maxControlNesting, "function $functionIndex")
+            }
+            controls.add(frame)
         }
 
         private fun validateBrTable(instruction: BrTable, instructionIndex: Int) {
@@ -1814,6 +1815,7 @@ private class Validator(
         }
 
         private fun enterControl(
+            body: List<Instr>,
             labelTypes: List<ValType>,
             endTypes: List<ValType>,
             startTypes: List<ValType>,
@@ -1823,8 +1825,10 @@ private class Validator(
             popAll(startTypes)
             val height = operands.size
             pushAll(startTypes)
-            controls.add(
+            pushControl(
                 ValidatorControlFrame(
+                    body,
+                    currentInstructionIndex,
                     labelTypes,
                     endTypes,
                     height,
