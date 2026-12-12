@@ -44,8 +44,12 @@ public sealed class Value {
             override fun hashCode(): Int = value?.hashCode() ?: 0
             override fun toString(): String = if (value == null) "ref.null extern" else "externref"
         }
-        /** Unboxed signed 31-bit reference. */
-        public data class I31(public val value: Int) : Ref()
+        /** Signed 31-bit reference. Use the sign-extended value of the low 31 bits. */
+        public data class I31(public val value: Int) : Ref() {
+            init {
+                require(value in -0x4000_0000..0x3fff_ffff) { "i31 reference is out of range: $value" }
+            }
+        }
         /** A nullable reference to a guest struct or array object. */
         public data class Gc(public val value: GcObject?) : Ref()
         /** A nullable standardized exception reference. */
@@ -164,4 +168,18 @@ internal fun Value.Ref.internalizeExtern(): Value.Ref = when {
     this is Value.Ref.Host -> externalizedGuestOrNull() ?: Value.Ref.AnyExtern(this)
     this is Value.Ref.Extern -> Value.Ref.AnyExtern(this)
     else -> throw ExecutionTrap.castFailure()
+}
+
+internal tailrec fun sameReference(left: Value.Ref, right: Value.Ref): Boolean = when {
+    left.isNullRef() && right.isNullRef() -> true
+    left is Value.Ref.I31 && right is Value.Ref.I31 -> left.value == right.value
+    left is Value.Ref.Func && right is Value.Ref.Func ->
+        left.index == right.index && left.owner === right.owner
+    left is Value.Ref.Extern && right is Value.Ref.Extern -> left.handle == right.handle
+    left is Value.Ref.Host && right is Value.Ref.Host -> left.value === right.value
+    left is Value.Ref.Gc && right is Value.Ref.Gc -> left.value === right.value
+    left is Value.Ref.Exn && right is Value.Ref.Exn -> left.value === right.value
+    left is Value.Ref.AnyExtern && right is Value.Ref.AnyExtern ->
+        sameReference(left.external, right.external)
+    else -> false
 }

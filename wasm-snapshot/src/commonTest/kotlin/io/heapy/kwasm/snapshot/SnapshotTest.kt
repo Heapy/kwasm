@@ -680,6 +680,27 @@ class SnapshotTest {
     }
 
     @Test
+    fun directI31ReferencesMustBeCanonicalBeforeRestore() {
+        val module = Module.decode(graphModuleBytes())
+        val source = Instance(snapshotStore(), module, ResolvedImports())
+        val globals = listOf(Value.NULL_GC, Value.NULL_GC, Value.NULL_EXN, Value.NULL_EXTERN)
+        for (integer in listOf(-0x4000_0000, -1, 0, 0x3fff_ffff)) {
+            val value = Value.Ref.I31(integer)
+            val bytes = SnapshotBinary.encode(
+                source, source.store, graphState(source, globals + value), null, SnapshotLimits(),
+                preCapturedHostStates = emptyList(),
+            )
+            val restored = KwasmSnapshot.restore(bytes, module, snapshotStore())
+            assertEquals(value, restored.globals[4].value)
+            val tag = sectionPayloadOffset(bytes, 4) + 4 + 4 * 2
+            assertEquals(7, bytes[tag].toInt())
+            // Flip the sign extension while preserving the original 31 bits.
+            bytes[tag + 4] = (bytes[tag + 4].toInt() xor 0x80).toByte()
+            assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(bytes, module, snapshotStore()) }
+        }
+    }
+
+    @Test
     fun externalizedGuestReferencesRemainPartOfTheGraphWithoutHostHooks() {
         val module = Module.decode(graphModuleBytes())
         val source = Instance(snapshotStore(), module, ResolvedImports())

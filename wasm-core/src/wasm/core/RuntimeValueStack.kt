@@ -4,7 +4,7 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
 
 /**
- * Interpreter value stack with unboxed numeric slots.
+ * Interpreter value stack with unboxed numeric and i31 reference slots.
  *
  * Numeric [Value] wrappers remain the public boundary representation, but
  * retaining one heap object per intermediate Wasm value makes numeric loops
@@ -112,6 +112,15 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         size++
     }
 
+    /** ref.i31 discards the high bit and stores the signed representation. */
+    fun addLastI31(value: Int) {
+        ensureCapacity(size + 1)
+        tags[size] = I31
+        bits[size] = (value shl 1 shr 1).toLong()
+        objects?.set(size, null)
+        size++
+    }
+
     fun addLastI64(value: Long) {
         ensureCapacity(size + 1)
         tags[size] = I64
@@ -154,6 +163,36 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         return bits[index].toInt()
     }
 
+    fun removeLastI31(): Int {
+        val index = checkedLastIndex()
+        if (tags[index] != I31) {
+            if (removeLast().isNullRef()) throw ExecutionTrap.nullReference()
+            throw ExecutionTrap.castFailure()
+        }
+        size = index
+        return bits[index].toInt()
+    }
+
+    fun lastIsNullRef(): Boolean {
+        val index = checkedLastIndex()
+        return tags[index] != I31 && valueAt(index).isNullRef()
+    }
+
+    fun removeLastRefsEqual(): Boolean {
+        val right = checkedLastIndex()
+        val left = right - 1
+        check(left >= 0) { "ref.eq needs two references" }
+        if (tags[left] == I31 || tags[right] == I31) {
+            val equal = tags[left] == tags[right] && bits[left] == bits[right]
+            clearObjects(left, size)
+            size = left
+            return equal
+        }
+        val rhs = removeLast() as Value.Ref
+        val lhs = removeLast() as Value.Ref
+        return sameReference(lhs, rhs)
+    }
+
     fun removeLastI64(): Long {
         val index = size - 1
         if (CHECK_VALIDATED_TYPED_STACK_TAGS) {
@@ -193,7 +232,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         val index = size - 1
         if (CHECK_VALIDATED_TYPED_STACK_TAGS) {
             check(index >= 0) { "value stack is empty" }
-            check(tags[index] != OBJECT) { "value stack top is not a numeric value" }
+            check(tags[index] != OBJECT && tags[index] != I31) { "value stack top is not a numeric value" }
         }
         size = index
         return bits[index]
@@ -348,6 +387,11 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
                 bits[index] = value.v.toRawBits()
                 objects?.set(index, null)
             }
+            is Value.Ref.I31 -> {
+                tags[index] = I31
+                bits[index] = value.value.toLong()
+                objects?.set(index, null)
+            }
             else -> {
                 tags[index] = OBJECT
                 bits[index] = 0
@@ -361,6 +405,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         I64 -> Value.I64(bits[index])
         F32 -> Value.F32(Float.fromBits(bits[index].toInt()))
         F64 -> Value.F64(Double.fromBits(bits[index]))
+        I31 -> Value.Ref.I31(bits[index].toInt())
         OBJECT -> checkNotNull(objects?.get(index)) { "object value stack slot is empty" }
         else -> error("unknown value stack tag ${tags[index]}")
     }
@@ -418,5 +463,6 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         const val F32: Byte = 3
         const val F64: Byte = 4
         const val OBJECT: Byte = 5
+        const val I31: Byte = 6
     }
 }

@@ -2053,21 +2053,19 @@ public class Interpreter : ResumableMachine {
             is F64Const -> stack.addLastF64(instruction.value)
             is RefNull -> stack.addLast(nullRefFor(instruction.heap, instance.module))
             RefIsNull -> {
-                val value = stack.removeLast()
-                stack.addLastI32(if (value.isNullRef()) 1 else 0)
+                val isNull = stack.lastIsNullRef()
+                stack.dropLast(1)
+                stack.addLastI32(if (isNull) 1 else 0)
             }
             is RefFunc -> stack.addLast(Value.Ref.Func(instruction.funcIndex, instance))
             RefEq -> {
-                val right = stack.removeLast() as Value.Ref
-                val left = stack.removeLast() as Value.Ref
-                stack.addLastI32(if (sameReference(left, right)) 1 else 0)
+                stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
             }
             RefAsNonNull -> {
-                val value = stack.last()
-                if (value.isNullRef()) throw ExecutionTrap.nullReference()
+                if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
             }
             is BrOnNull -> {
-                if (stack.last().isNullRef()) {
+                if (stack.lastIsNullRef()) {
                     stack.removeLast()
                     if (branch(store, frame, instruction.depth)) {
                         store.checkpoint(
@@ -2078,7 +2076,7 @@ public class Interpreter : ResumableMachine {
                 }
             }
             is BrOnNonNull -> {
-                if (stack.last().isNullRef()) {
+                if (stack.lastIsNullRef()) {
                     stack.removeLast()
                 } else {
                     if (branch(store, frame, instruction.depth)) {
@@ -2533,20 +2531,6 @@ public class Interpreter : ResumableMachine {
         }
     }
 
-    private fun sameReference(left: Value.Ref, right: Value.Ref): Boolean = when {
-        left.isNullRef() && right.isNullRef() -> true
-        left is Value.Ref.I31 && right is Value.Ref.I31 -> left.value == right.value
-        left is Value.Ref.Func && right is Value.Ref.Func ->
-            left.index == right.index && left.owner === right.owner
-        left is Value.Ref.Extern && right is Value.Ref.Extern -> left.handle == right.handle
-        left is Value.Ref.Host && right is Value.Ref.Host -> left.value === right.value
-        left is Value.Ref.Gc && right is Value.Ref.Gc -> left.value === right.value
-        left is Value.Ref.Exn && right is Value.Ref.Exn -> left.value === right.value
-        left is Value.Ref.AnyExtern && right is Value.Ref.AnyExtern ->
-            sameReference(left.external, right.external)
-        else -> false
-    }
-
     private fun finishControl(store: Store, frame: GuestCallFrame, control: GuestControlFrame) {
         if (control.kind == ControlKind.Function) {
             finishFunction(store, frame)
@@ -2937,14 +2921,9 @@ public class Interpreter : ResumableMachine {
             }
             26 -> stack.addLast((stack.removeLast() as Value.Ref).internalizeExtern())
             27 -> stack.addLast((stack.removeLast() as Value.Ref).externalizeAny())
-            28 -> {
-                val value = stack.removeLastI32()
-                stack.addLast(Value.Ref.I31(value shl 1 shr 1))
-            }
+            28 -> stack.addLastI31(stack.removeLastI32())
             29, 30 -> {
-                val ref = stack.removeLast() as Value.Ref
-                if (ref.isNullRef()) throw ExecutionTrap.nullReference()
-                val value = (ref as? Value.Ref.I31)?.value ?: throw ExecutionTrap.castFailure()
+                val value = stack.removeLastI31()
                 stack.addLastI32(if (instruction.subOpcode == 29) value else value and 0x7FFF_FFFF)
             }
             else -> throw ExecutionTrap(
