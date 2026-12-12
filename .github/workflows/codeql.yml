@@ -44,11 +44,13 @@ jobs:
           languages: java-kotlin
           build-mode: manual
           queries: security-extended
-          tools: nightly
 
+      # The extractor supports Kotlin through 2.4.2x. Remove this override
+      # once it accepts 2.5. Regular CI uses the checked-in catalog version.
       - name: Compile JVM Kotlin sources
         run: >-
           ./gradlew --stacktrace --no-build-cache --rerun-tasks
+          -Pkwasm.kotlinVersion=2.4.21
           :core:compileKotlinJvm
           :snapshot:compileKotlinJvm
           :wasi:compileKotlinJvm

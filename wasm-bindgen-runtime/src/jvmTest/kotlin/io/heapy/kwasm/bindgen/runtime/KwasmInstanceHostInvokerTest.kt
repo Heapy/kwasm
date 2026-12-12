@@ -1,8 +1,12 @@
 package io.heapy.kwasm.bindgen.runtime
 
 import io.heapy.kwasm.Instance
+import io.heapy.kwasm.Linker
+import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.binary.Limits
+import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.bindgen.WasmAbiCodec
 import io.heapy.kwasm.bindgen.WasmAbiValue
@@ -104,6 +108,35 @@ class KwasmInstanceHostInvokerTest {
     }
 
     @Test
+    fun generatedClientUsesTheMemoryProvidedByTheKotlinJsLoader() {
+        val memory = MemoryInstance(MemoryType(Limits(1u, null)))
+        val instance = Linker().defineMemory("intrinsics", "memory", memory)
+            .instantiate(Module.decode(WatComposer.compose(fixtureWat(importMemory = true))))
+
+        val client = RuntimeFixtureHostClient(instance.asBindgenHostInvoker())
+        assertEquals(42, client.add(19, 23))
+        assertEquals(0x4B, memory.data()[FIRST_ALLOCATION].toInt())
+    }
+
+    @Test
+    fun privateUnrelatedAndAmbiguousMemoriesDoNotSatisfyTheBindgenContract() {
+        val linker = Linker()
+            .defineMemory("other", "memory", MemoryInstance(MemoryType(Limits(1u, null))))
+            .defineMemory("intrinsics", "memory", MemoryInstance(MemoryType(Limits(1u, null))))
+        for (declarations in listOf(
+            "(memory 1)",
+            """(import "other" "memory" (memory 1))""",
+            """(import "intrinsics" "memory" (memory 1)) (memory 1)""",
+        )) {
+            val instance = linker.instantiate(Module.decode(WatComposer.compose("(module $declarations)")))
+            val failure = assertFailsWith<KwasmBindgenContractException>(declarations) {
+                instance.asBindgenHostInvoker()
+            }
+            assertEquals(KwasmBindgenRuntimeAbi.MEMORY_EXPORT, failure.contractElement)
+        }
+    }
+
+    @Test
     fun argumentsAreLimitedBeforeGuestAllocation() {
         val instance = fixtureInstance()
         val invoker = instance.asBindgenHostInvoker(
@@ -142,14 +175,7 @@ class KwasmInstanceHostInvokerTest {
     ): Instance =
         Instance.instantiate(
             store = Store(),
-            module = Module.decode(
-                WatComposer.compose(
-                    FIXTURE_WAT.replace(
-                        "(export \"${KwasmBindgenRuntimeAbi.MEMORY_EXPORT}\"",
-                        "(export \"$memoryExportName\"",
-                    ),
-                ),
-            ),
+            module = Module.decode(WatComposer.compose(fixtureWat(memoryExportName))),
         )
 
     private fun firstRequestSize(): Int =
@@ -164,10 +190,13 @@ class KwasmInstanceHostInvokerTest {
     private companion object {
         const val FIRST_ALLOCATION: Int = 1024
 
-        val FIXTURE_WAT: String =
+        fun fixtureWat(
+            memoryExportName: String = KwasmBindgenRuntimeAbi.MEMORY_EXPORT,
+            importMemory: Boolean = false,
+        ): String =
             """
             (module
-              (memory ${'$'}memory 1)
+              ${if (importMemory) """(import "intrinsics" "memory" (memory 1))""" else "(memory 1)"}
               (global ${'$'}next (mut i32) (i32.const $FIRST_ALLOCATION))
               (global ${'$'}free_count (mut i32) (i32.const 0))
 
@@ -245,8 +274,7 @@ class KwasmInstanceHostInvokerTest {
                 i64.shl
                 i64.or)
 
-              (export "${KwasmBindgenRuntimeAbi.MEMORY_EXPORT}"
-                (memory ${'$'}memory))
+              ${if (importMemory) "" else """(export "$memoryExportName" (memory 0))"""}
               (export "${KwasmBindgenRuntimeAbi.ALLOCATE_EXPORT}"
                 (func ${'$'}allocate))
               (export "${KwasmBindgenRuntimeAbi.FREE_EXPORT}"

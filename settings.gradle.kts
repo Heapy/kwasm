@@ -1,6 +1,10 @@
 pluginManagement {
     repositories {
         google()
+        // Shared GitHub-hosted runners can hit Maven Central's request limit.
+        if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -8,8 +12,18 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    // Keep compiler, serialization plugin and Gradle plugin dependencies in
+    // sync when testing a second compiler or running the CodeQL extractor.
+    providers.gradleProperty("kwasm.kotlinVersion").orNull?.let { kotlinVersion ->
+        versionCatalogs.create("libs") {
+            version("kotlin", kotlinVersion)
+        }
+    }
     repositories {
         google()
+        if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
     }
 }

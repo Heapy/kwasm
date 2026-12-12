@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   kotlin-wasm-compiler-compatibility:
-    name: Kotlin/Wasm 2.4.10/2.3.21 × 2 EH encodings
+    name: Kotlin/Wasm current and previous × 2 EH encodings
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
@@ -65,6 +65,9 @@ jobs:
           :bindgen-runtime:jvmTest
           :bindgen-ksp:test
           :gradle-plugin:check
+          :test-support-wat:jvmTest
+          :benchmarks:jvmTest
+          :benchmarks:performanceGateToolTest
           :tck:jvmTest
           :tck:verifyTckExclusions
           :tck:verifyWast2JsonExclusions

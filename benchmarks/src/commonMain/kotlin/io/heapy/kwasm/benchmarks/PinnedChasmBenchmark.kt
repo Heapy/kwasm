@@ -12,6 +12,7 @@ import io.github.charlietap.chasm.embedding.shapes.Memory
 import io.github.charlietap.chasm.embedding.shapes.Store
 import io.github.charlietap.chasm.embedding.shapes.expect
 import io.github.charlietap.chasm.embedding.store
+import io.github.charlietap.chasm.host.writeI64
 import io.github.charlietap.chasm.runtime.value.ExecutionValue
 import io.github.charlietap.chasm.runtime.value.NumberValue
 import kotlinx.benchmark.Benchmark
@@ -108,12 +109,8 @@ private class ChasmGuest(
                         type {
                             results { i64() }
                         }
-                        reference {
-                            listOf(
-                                NumberValue.I64(
-                                    clock.readMilliseconds(),
-                                ),
-                            )
+                        reference { _, results ->
+                            results.writeI64(0, clock.readMilliseconds())
                         }
                     }
                 }

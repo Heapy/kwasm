@@ -233,18 +233,7 @@ public class KwasmPluginFunctionalTest {
     public fun `guest project compilation is wired and its wasm output is embedded`() {
         withFixture { fixture ->
             fixture.resolve("guest/source.wasm").writeBytes(minimalWasm())
-            fixture.resolve("settings.gradle.kts").writeText(
-                """
-                rootProject.name = "kwasm-plugin-fixture"
-                include(":guest")
-
-                dependencyResolutionManagement {
-                    repositories {
-                        mavenCentral()
-                    }
-                }
-                """.trimIndent(),
-            )
+            fixture.writeSettingsWithRepositories(includeGuest = true)
             fixture.resolve("build.gradle.kts").writeText(
                 """
                 plugins {
@@ -293,18 +282,7 @@ public class KwasmPluginFunctionalTest {
     public fun `host and wasm guest receive KSP bindgen wiring only for production`() {
         withFixture { fixture ->
             fixture.resolve("guest.wasm").writeBytes(minimalWasm())
-            fixture.resolve("settings.gradle.kts").writeText(
-                """
-                rootProject.name = "kwasm-plugin-fixture"
-                include(":guest")
-
-                dependencyResolutionManagement {
-                    repositories {
-                        mavenCentral()
-                    }
-                }
-                """.trimIndent(),
-            )
+            fixture.writeSettingsWithRepositories(includeGuest = true)
             fixture.resolve("build.gradle.kts").writeText(
                 """
                 plugins {
@@ -389,20 +367,7 @@ public class KwasmPluginFunctionalTest {
     public fun `prepare task runs bindgen and collects its generated Kotlin source`() {
         withFixture { fixture ->
             val processorCoordinates = installProcessor(fixture)
-            fixture.resolve("settings.gradle.kts").writeText(
-                """
-                rootProject.name = "kwasm-plugin-fixture"
-
-                dependencyResolutionManagement {
-                    repositories {
-                        maven {
-                            url = uri("local-repo")
-                        }
-                        mavenCentral()
-                    }
-                }
-                """.trimIndent(),
-            )
+            fixture.writeSettingsWithRepositories(localProcessor = true)
             fixture.resolve("build.gradle.kts").writeText(
                 """
                 plugins {
@@ -491,17 +456,7 @@ public class KwasmPluginFunctionalTest {
         withFixture { fixture ->
             val wasmBytes = minimalWasm()
             fixture.resolve("guest.wasm").writeBytes(wasmBytes)
-            fixture.resolve("settings.gradle.kts").writeText(
-                """
-                rootProject.name = "kwasm-plugin-fixture"
-
-                dependencyResolutionManagement {
-                    repositories {
-                        mavenCentral()
-                    }
-                }
-                """.trimIndent(),
-            )
+            fixture.writeSettingsWithRepositories()
             fixture.resolve("build.gradle.kts").writeText(
                 """
                 plugins {
@@ -530,6 +485,29 @@ public class KwasmPluginFunctionalTest {
                 assertContentEquals(wasmBytes, zip.getInputStream(entry).readBytes())
             }
         }
+    }
+
+    // TestKit builds have their own settings and repository cache.
+    private fun File.writeSettingsWithRepositories(
+        includeGuest: Boolean = false,
+        localProcessor: Boolean = false,
+    ) {
+        resolve("settings.gradle.kts").writeText(
+            """
+            rootProject.name = "kwasm-plugin-fixture"
+            ${if (includeGuest) """include(":guest")""" else ""}
+
+            dependencyResolutionManagement {
+                repositories {
+                    ${if (localProcessor) """maven { url = uri("local-repo") }""" else ""}
+                    if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+                        maven("https://maven-central.storage-download.googleapis.com/maven2/")
+                    }
+                    mavenCentral()
+                }
+            }
+            """.trimIndent(),
+        )
     }
 
     private fun runner(projectDirectory: File, vararg arguments: String): GradleRunner =

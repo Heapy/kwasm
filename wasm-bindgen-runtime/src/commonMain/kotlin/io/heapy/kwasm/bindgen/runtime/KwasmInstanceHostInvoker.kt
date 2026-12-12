@@ -4,6 +4,7 @@ import io.heapy.kwasm.ExportedFunction
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
@@ -67,6 +68,37 @@ public class KwasmBindgenLimitExceeded(
     "kwasm bindgen limit '$limit' exceeded: $actual > $maximum",
 )
 
+/** Both directions of a call must use the same wasm32 memory. */
+internal fun Instance.requireBindgenMemory(contractElement: String? = null): MemoryInstance {
+    val legacy = exportedMemory(WasmGuestRuntimeAbi.LEGACY_MEMORY_EXPORT)
+    val memory = legacy ?: exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT)
+        ?: wasmJsMemory()
+        ?: throw KwasmBindgenContractException(
+            contractElement ?: WasmGuestRuntimeAbi.MEMORY_EXPORT,
+            "missing wasm32 memory export '${WasmGuestRuntimeAbi.MEMORY_EXPORT}' " +
+                "(or legacy '${WasmGuestRuntimeAbi.LEGACY_MEMORY_EXPORT}') or wasmJs intrinsics.memory import",
+        )
+    if (memory.indexType != IndexType.I32) {
+        throw KwasmBindgenContractException(
+            contractElement ?: if (legacy != null) {
+                WasmGuestRuntimeAbi.LEGACY_MEMORY_EXPORT
+            } else {
+                WasmGuestRuntimeAbi.MEMORY_EXPORT
+            },
+            "memory64 is not supported by bindgen version ${WasmGuestRuntimeAbi.VERSION}",
+        )
+    }
+    return memory
+}
+
+private fun Instance.wasmJsMemory(): MemoryInstance? {
+    // Kotlin 2.5's wasmJs loader supplies both a global and a memory named
+    // intrinsics.memory. Only accept that memory when it is unambiguous.
+    if (memories.size != 1 || imports.memories.isEmpty()) return null
+    val binding = module.imports.firstOrNull { it.desc is ImportDesc.Memory } ?: return null
+    return memories.single().takeIf { binding.module == "intrinsics" && binding.field == "memory" }
+}
+
 /**
  * Bridge used only for non-suspending generated boundary functions.
  *
@@ -92,7 +124,7 @@ public class KwasmInstanceHostInvoker(
     private val blockingBridge: WasmBlockingBridge,
     private val limits: KwasmBindgenRuntimeLimits = KwasmBindgenRuntimeLimits(),
 ) : WasmHostInvoker {
-    private val memory: MemoryInstance = requireMemory()
+    private val memory: MemoryInstance = instance.requireBindgenMemory()
     private val allocateFunction: ExportedFunction = requireFunction(
         KwasmBindgenRuntimeAbi.ALLOCATE_EXPORT,
         params = listOf(ValType.I32),
@@ -356,37 +388,6 @@ public class KwasmInstanceHostInvoker(
                     "request allocation [${request.pointer}, ${request.endExclusive})",
             )
         }
-    }
-
-    private fun requireMemory(): MemoryInstance {
-        val acceptedNames = listOf(
-            KwasmBindgenRuntimeAbi.LEGACY_MEMORY_EXPORT,
-            KwasmBindgenRuntimeAbi.MEMORY_EXPORT,
-        )
-        var exportName: String? = null
-        var memory: MemoryInstance? = null
-        acceptedNames.forEach { candidate ->
-            if (memory == null) {
-                instance.exportedMemory(candidate)?.let {
-                    exportName = candidate
-                    memory = it
-                }
-            }
-        }
-        val resolvedName = exportName
-            ?: throw KwasmBindgenContractException(
-                KwasmBindgenRuntimeAbi.MEMORY_EXPORT,
-                "required memory export is missing; accepted names are " +
-                    acceptedNames.joinToString(),
-            )
-        val resolvedMemory = checkNotNull(memory)
-        if (resolvedMemory.indexType != IndexType.I32) {
-            throw KwasmBindgenContractException(
-                resolvedName,
-                "memory64 is not supported by version ${KwasmBindgenRuntimeAbi.VERSION}",
-            )
-        }
-        return resolvedMemory
     }
 
     private fun requireFunction(

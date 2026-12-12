@@ -14,7 +14,6 @@ import io.heapy.kwasm.SnapshotStateException
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.FuncType
-import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.bindgen.WasmGuestBindingNotInstalledException
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
@@ -133,7 +132,7 @@ public class KwasmBindgenHostImportRegistry(
         val snapshotParticipant = ensureSnapshotParticipant(context.caller)
         val requestPointer = arguments.requireI32(0, "begin request pointer")
         val requestSize = arguments.requireI32(1, "begin request size")
-        val memory = requireCallerMemory(context.caller)
+        val memory = context.caller.requireBindgenMemory("caller memory")
         val requestBytes = memory.copyRegion(
             pointer = requestPointer,
             length = requestSize,
@@ -220,26 +219,6 @@ public class KwasmBindgenHostImportRegistry(
             )
         }
         return pending
-    }
-
-    private fun requireCallerMemory(caller: Instance): MemoryInstance {
-        val memory =
-            caller.exportedMemory(WasmGuestRuntimeAbi.LEGACY_MEMORY_EXPORT)
-                ?: caller.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT)
-                ?: invalid(
-                    contractElement = "caller memory",
-                    detail = "guest must export wasm32 memory as " +
-                        "'${WasmGuestRuntimeAbi.MEMORY_EXPORT}' (or legacy alias " +
-                        "'${WasmGuestRuntimeAbi.LEGACY_MEMORY_EXPORT}')",
-                )
-        if (memory.indexType != IndexType.I32) {
-            invalid(
-                contractElement = "caller memory",
-                detail = "memory64 is not supported by bindgen version " +
-                    WasmGuestRuntimeAbi.VERSION,
-            )
-        }
-        return memory
     }
 
     private fun MemoryInstance.copyRegion(
@@ -404,7 +383,7 @@ public class KwasmBindgenHostImportRegistry(
                     )
                 }
 
-                val memory = requireCallerMemory(caller)
+                val memory = caller.requireBindgenMemory("caller memory")
                 memory.requireRegion(
                     pointer = resultPointer,
                     length = retained.bytes.size,

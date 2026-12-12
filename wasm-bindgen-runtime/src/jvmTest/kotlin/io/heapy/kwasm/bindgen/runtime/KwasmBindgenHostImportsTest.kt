@@ -3,11 +3,14 @@ package io.heapy.kwasm.bindgen.runtime
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.LinkException
 import io.heapy.kwasm.Linker
+import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.PauseHandle
 import io.heapy.kwasm.SnapshotFormatException
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.binary.Limits
+import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeLimits
@@ -92,6 +95,24 @@ class KwasmBindgenHostImportsTest {
             byteArrayOf(4, 5, 0x2A),
             memory.data().copyOfRange(RESULT_POINTER + 16, RESULT_POINTER + 19),
         )
+    }
+
+    @Test
+    fun beginAndFinishUseTheKotlinJsMemoryImport() = runBlocking {
+        val registry = KwasmBindgenHostImportRegistry(
+            listOf(WasmImportBinding("test:imports", "call", false) { it.reversedArray() }),
+        )
+        val memory = MemoryInstance(MemoryType(Limits(1u, null)))
+        val instance = registry.define(Linker())
+            .defineMemory("intrinsics", "memory", memory)
+            .instantiate(module(importMemory = true))
+        val pending = begin(
+            instance,
+            memory,
+            WasmGuestRuntimeRequestCodec.encode("test:imports", "call", byteArrayOf(1, 2, 3)),
+        )
+        assertEquals(3, finish(instance, pending, RESULT_POINTER))
+        assertContentEquals(byteArrayOf(3, 2, 1), memory.data().copyOfRange(RESULT_POINTER, RESULT_POINTER + 3))
     }
 
     @Test
@@ -542,6 +563,7 @@ class KwasmBindgenHostImportsTest {
     private fun module(
         memoryExport: String = WasmGuestRuntimeAbi.MEMORY_EXPORT,
         beginReturnsI32: Boolean = false,
+        importMemory: Boolean = false,
     ): Module = Module.decode(
         WatComposer.compose(
             """
@@ -552,7 +574,7 @@ class KwasmBindgenHostImportsTest {
               (import "${WasmGuestRuntimeAbi.HOST_IMPORT_MODULE}"
                 "${WasmGuestRuntimeAbi.HOST_FINISH_IMPORT}"
                 (func ${'$'}finish (param i32 i32 i32) (result i32)))
-              (memory ${'$'}memory 1)
+              ${if (importMemory) """(import "intrinsics" "memory" (memory 1))""" else "(memory 1)"}
               (func ${'$'}roundTrip
                 (param i32 i32 i32 i32)
                 (result i32)
@@ -563,7 +585,7 @@ class KwasmBindgenHostImportsTest {
                 local.get 2
                 local.get 3
                 call ${'$'}finish)
-              (export "$memoryExport" (memory ${'$'}memory))
+              ${if (importMemory) "" else """(export "$memoryExport" (memory 0))"""}
               (export "begin" (func 0))
               (export "finish" (func 1))
               (export "roundTrip" (func 2))

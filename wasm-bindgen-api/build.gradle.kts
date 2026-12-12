@@ -54,6 +54,9 @@ kotlin {
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
+        jvmTest.dependencies {
+            implementation(project(":core"))
+        }
         wasmWasiTest.dependencies {
             implementation(libs.kotlinx.serialization.json)
         }

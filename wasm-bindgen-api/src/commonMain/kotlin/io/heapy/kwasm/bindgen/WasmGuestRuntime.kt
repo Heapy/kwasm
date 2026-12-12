@@ -7,9 +7,8 @@ import kotlin.coroutines.startCoroutine
 /**
  * Version 1 raw Kotlin/Wasm transport names and request envelope.
  *
- * Kotlin/Wasm owns and exports its linear memory as `memory`; the compiler
- * currently has no source annotation for assigning a second export name to
- * that memory.
+ * Kotlin/Wasm WASI exports its linear memory as `memory`. Kotlin 2.5's JS
+ * loader supplies the same linear memory through `intrinsics.memory`.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public object WasmGuestRuntimeAbi {

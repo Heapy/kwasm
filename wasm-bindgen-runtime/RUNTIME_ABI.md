@@ -5,9 +5,10 @@ by `:bindgen-ksp` to a kwasm `Instance`. This transport is internal and
 versioned independently from Kotlin source APIs. Version 1 supports host calls
 to guest exports through one wasm32 linear memory.
 
-## Required guest exports
+## Required guest memory and function exports
 
-The instance must export all four entries with these exact names and types:
+The guest needs one accessible wasm32 memory and three function exports.
+A WASI guest exports all four entries:
 
 | Export | WebAssembly type | Ownership |
 |---|---|---|
@@ -16,11 +17,12 @@ The instance must export all four entries with these exact names and types:
 | `__kwasm_bindgen_free_v1` | `(i32 pointer, i32 size) -> ()` | Releases exactly one previous allocation |
 | `__kwasm_bindgen_invoke_v1` | `(i32 requestPointer, i32 requestSize) -> i64` | Consumes the request without taking ownership and returns a distinct result allocation |
 
-Kotlin 2.4 has source annotations for function imports/exports but no annotation
-for assigning an alias to linear memory. Generated guests therefore use the
-compiler's `memory` export. The host adapter continues to accept the old
-`__kwasm_bindgen_memory_v1` alias first for compatibility, then falls back to
-`memory`.
+Both directions look up the legacy `__kwasm_bindgen_memory_v1` export
+first, then `memory`. Kotlin 2.5's `wasmJs` loader instead supplies a
+`WebAssembly.Memory`. Bindgen accepts this form only when the instance has
+a single memory imported from `intrinsics.memory`. A global with the same
+name, a private memory, or a differently named import cannot satisfy that
+contract. The embedder is responsible for the other JS-specific imports.
 
 The allocator must trap on failure or return an in-bounds allocation of the
 requested size. A dispatch result must not overlap the request allocation.
@@ -67,7 +69,7 @@ serialized because a kwasm `Store` is coroutine-confined and non-reentrant.
 
 For `wasmJs` and `wasmWasi` compilations, KSP emits real top-level
 `kotlin.wasm.WasmExport` declarations for `alloc`, `free`, and `invoke`.
-Kotlin's linker adds the fourth required export, `memory`. A generated
+The compiler and loader provide the memory described above. A generated
 `FooGuestExports(implementation).install()` call installs the typed handlers
 used by the single routed `invoke` export. The linked binary contract is tested
 for both Kotlin/Wasm targets.
