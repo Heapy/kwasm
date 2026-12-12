@@ -29,7 +29,7 @@ public sealed class Value {
     public sealed class Ref : Value() {
         public data class Func(
             public val index: Int,
-            /** Defining instance; null is used for the null sentinel and restored local refs. */
+            /** Defining instance. Null denotes the null sentinel or a detached local reference. */
             public val owner: Instance? = null,
         ) : Ref() {
             override fun toString(): String = if (index < 0) "ref.null" else "ref.func#$index"
@@ -95,7 +95,7 @@ public class ArrayObject(
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class GuestException(
     tag: TagInstance,
-    public val arguments: List<Value>,
+    arguments: List<Value>,
     /**
      * Index in the owning instance's tag index space when known. Runtime
      * throws and snapshot decoding populate this so nominal identity can be
@@ -105,6 +105,15 @@ public class GuestException(
 ) {
     public var tag: TagInstance = tag
         internal set
+
+    private var payload: List<Value> = arguments
+    public val arguments: List<Value> get() = payload
+
+    internal fun bindSnapshotFunctions(owner: Instance) {
+        if (payload.any { it is Value.Ref.Func && it.index >= 0 && it.owner == null }) {
+            payload = payload.map { it.bindSnapshotFunction(owner) }
+        }
+    }
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi

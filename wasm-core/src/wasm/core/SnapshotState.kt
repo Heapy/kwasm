@@ -132,6 +132,7 @@ public class RuntimeTableSnapshot(values: List<Value.Ref>) {
 
     public val size: Int get() = elements.size
     public fun values(): List<Value.Ref> = elements.map { copySnapshotValue(it) as Value.Ref }
+    internal fun values(owner: Instance): List<Value.Ref> = elements.map { copySnapshotValue(it, owner) as Value.Ref }
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -164,6 +165,7 @@ public class RuntimeInstanceSnapshot(
     private val segmentBytes: List<ByteArray> = dataSegments.map(ByteArray::copyOf)
 
     public fun globals(): List<Value> = globalValues.map(::copySnapshotValue)
+    internal fun globals(owner: Instance): List<Value> = globalValues.map { copySnapshotValue(it, owner) }
     public fun dataSegments(): List<ByteArray> = segmentBytes.map(ByteArray::copyOf)
 }
 
@@ -254,6 +256,7 @@ public class RuntimeFrameSnapshot(
     public val controls: List<RuntimeControlSnapshot> = controls.frozen()
 
     public fun locals(): List<Value> = localValues.map(::copySnapshotValue)
+    internal fun locals(owner: Instance): List<Value> = localValues.map { copySnapshotValue(it, owner) }
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -264,6 +267,7 @@ public class RuntimePendingImportSnapshot(
 ) {
     private val argumentValues: List<Value> = arguments.map(::copySnapshotValue)
     public fun arguments(): List<Value> = argumentValues.map(::copySnapshotValue)
+    internal fun arguments(owner: Instance): List<Value> = argumentValues.map { copySnapshotValue(it, owner) }
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -280,15 +284,22 @@ public class RuntimeStoreSnapshot(
     public val frames: List<RuntimeFrameSnapshot> = frames.frozen()
 
     public fun valueStack(): List<Value> = values.map(::copySnapshotValue)
+    internal fun valueStack(owner: Instance): List<Value> = values.map { copySnapshotValue(it, owner) }
 }
 
-internal fun copySnapshotValue(value: Value): Value = when (value) {
+/** A decoded function index belongs to the target instance. The null sentinel stays unowned. */
+internal fun Value.bindSnapshotFunction(owner: Instance): Value =
+    if (this is Value.Ref.Func && index >= 0 && this.owner == null) copy(owner = owner) else this
+
+internal fun copySnapshotValue(value: Value): Value = copySnapshotValue(value, null)
+
+private fun copySnapshotValue(value: Value, owner: Instance?): Value = when (value) {
     is Value.I32 -> value.copy()
     is Value.I64 -> value.copy()
     is Value.F32 -> value.copy()
     is Value.F64 -> value.copy()
     is Value.V128 -> Value.V128(value.bytes.copyOf())
-    is Value.Ref.Func -> value.copy()
+    is Value.Ref.Func -> if (owner == null) value.copy() else value.bindSnapshotFunction(owner)
     is Value.Ref.Extern -> value.copy()
     is Value.Ref.Host -> Value.Ref.Host(value.value)
     is Value.Ref.I31 -> value.copy()

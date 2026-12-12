@@ -1745,6 +1745,14 @@ private class SnapshotGraphEncoder(
     private fun scanValue(value: Value, path: String, nesting: Int) {
         checkReferenceNesting(nesting, path)
         when (value) {
+            is Value.Ref.Func -> {
+                if (value.owner != null && value.owner !== instance) {
+                    throw SnapshotStateException("$path refers to a function in a different instance")
+                }
+                if (value.index < -1 || value.index >= instance.functionCount) {
+                    throw SnapshotStateException("$path refers to unknown function ${value.index}")
+                }
+            }
             is Value.Ref.Extern -> externs.scan(value, path)
             is Value.Ref.Host -> {
                 val guest = value.externalizedGuestOrNull()
