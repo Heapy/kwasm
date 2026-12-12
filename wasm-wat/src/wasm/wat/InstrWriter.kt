@@ -14,7 +14,10 @@ internal class InstrWriter(
         for ((name, _) in bindings) locals.define(name)
     }
 
-    fun writeSeq(items: List<Sexpr>) {
+    fun writeSeq(items: List<Sexpr>) = writeSequence(items)
+
+    // Folded expressions and control arms can be nested independently of the host stack.
+    private val writeSequence = DeepRecursiveFunction<List<Sexpr>, Unit> { items ->
         val depth = labels.size
         var pos = 0
         while (pos < items.size) {
@@ -102,7 +105,7 @@ internal class InstrWriter(
         return pos
     }
 
-    private fun writeFolded(node: Node) {
+    private suspend fun DeepRecursiveScope<List<Sexpr>, Unit>.writeFolded(node: Node) {
         val items = node.items
         val mnemonic = items.firstOrNull().expectSymbol()
         if (mnemonic == "block" || mnemonic == "loop" || mnemonic == "if") {
@@ -113,19 +116,22 @@ internal class InstrWriter(
             val type = items.subList(start, pos)
             if (mnemonic == "if") {
                 val condition = pos
-                while (pos < items.size && items[pos].head != "then") pos++
-                writeSeq(items.subList(condition, pos))
+                while (pos < items.size && items[pos].head != "then") {
+                    if (items[pos] !is Node) throw WatException("expected folded if condition")
+                    pos++
+                }
+                callRecursive(items.subList(condition, pos))
                 beginBlock(mnemonic, label, type)
                 val thenArm = items.getOrNull(pos++) as? Node ?: throw WatException("missing then arm")
-                writeSeq(thenArm.items.drop(1))
+                callRecursive(thenArm.items.drop(1))
                 if (items.getOrNull(pos).head == "else") {
                     out.writeByte(0x05)
-                    writeSeq((items[pos++] as Node).items.drop(1))
+                    callRecursive((items[pos++] as Node).items.drop(1))
                 }
                 if (pos != items.size) throw WatException("unexpected field after then/else")
             } else {
                 beginBlock(mnemonic, label, type)
-                writeSeq(items.subList(pos, items.size))
+                callRecursive(items.subList(pos, items.size))
             }
             endBlock()
             return
@@ -135,9 +141,9 @@ internal class InstrWriter(
         val end = immediateEnd(match, items, 1)
         // Operand evaluation is left to right, before the enclosing instruction.
         for (i in end until items.size) {
-            val operand = items[i] as? Node ?: throw WatException("expected folded operand for $mnemonic")
-            writeFolded(operand)
+            if (items[i] !is Node) throw WatException("expected folded operand for $mnemonic")
         }
+        if (end < items.size) callRecursive(items.subList(end, items.size))
         writeMatched(match, items.subList(1, end))
     }
 
@@ -147,7 +153,7 @@ internal class InstrWriter(
         when {
             type.isEmpty() || result?.items?.size == 1 -> out.writeByte(0x40)
             result?.items?.size == 2 -> out.writeValType(composer.valType(result.items[1]))
-            else -> out.writeS64(composer.typeUse(type).toUInt().toLong())
+            else -> out.writeS64(composer.typeUse(type, allowNames = false).toUInt().toLong())
         }
         labels.addLast(label)
     }
@@ -193,7 +199,7 @@ internal class InstrWriter(
             }
             MatchKind.CALL_INDIRECT, MatchKind.RETURN_CALL_INDIRECT -> {
                 val explicitTable = args.firstOrNull() is Sym
-                val type = composer.typeUse(if (explicitTable) args.drop(1) else args)
+                val type = composer.typeUse(if (explicitTable) args.drop(1) else args, allowNames = false)
                 out.writeByte(m.opcode).writeU32Int(type).writeU32Int(if (explicitTable) index(composer.tables) else 0)
             }
             MatchKind.SELECT -> if (args.isEmpty()) {
