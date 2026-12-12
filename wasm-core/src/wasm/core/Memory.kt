@@ -42,6 +42,7 @@ public class MemoryInstance(initial: MemoryType) {
     public fun grow(delta: Int): Int {
         if (delta < 0) return -1
         val old = sizeInPages
+        if (delta == 0) return old.toInt()
         val newPageCount = old + delta.toULong()
         val max = maxPages ?: DEFAULT_MAX_PAGES
         if (
@@ -172,10 +173,10 @@ public class TableInstance(
     public fun grow(delta: Int, value: Value.Ref): Int {
         if (delta < 0 || delta > Int.MAX_VALUE - size) return -1
         requireReferenceType(value)
+        if (delta == 0) return size
         val newSize = size + delta
         val max = max
         if (max != null && newSize > max) return -1
-        if (newSize < 0) return -1
         val newRefs =
             try {
                 arrayOfNulls<Value.Ref>(newSize)
@@ -184,8 +185,8 @@ public class TableInstance(
                 // failure and leaves the existing table unchanged.
                 return -1
             }
-        for (i in 0 until size) newRefs[i] = entries[i]
-        for (i in size until newSize) newRefs[i] = value
+        entries.copyInto(newRefs)
+        newRefs.fill(value, size, newSize)
         @Suppress("UNCHECKED_CAST")
         entries = newRefs as Array<Value.Ref>
         size = newSize

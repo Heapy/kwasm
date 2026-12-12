@@ -35,6 +35,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -44,6 +45,56 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 class ExecutionTest {
+    @Test
+    fun duplicateDefinitionLeavesExistingHostFunctionCallable(): Unit = runBlocking {
+        val type = FuncType(emptyList(), listOf(ValType.I32))
+        val linker = Linker().defineFunction("host", "function", type) { listOf(Value.I32(7)) }
+        val failure = assertFailsWith<LinkException> {
+            linker.defineFunction("host", "function", type) { listOf(Value.I32(42)) }
+        }
+        assertEquals("host", failure.importModule)
+        assertEquals("function", failure.importName)
+        assertEquals(listOf(Value.I32(7)), linker.instantiate(importedFunctionModule(type)).invoke("host"))
+    }
+
+    @Test
+    fun instanceRegistrationIsAtomicWhenALaterExportConflicts(): Unit = runBlocking {
+        val type = FuncType(emptyList(), listOf(ValType.I32))
+        val store = Store()
+        val guest = validatedModule {
+            types += type
+            functions += Function(0, emptyList(), listOf(I32Const(42)))
+            exports += Export("first", ExportDesc.Function(0))
+            exports += Export("function", ExportDesc.Function(0))
+        }
+        val linker = Linker().defineFunction("host", "function", type) { listOf(Value.I32(7)) }
+        val failure = assertFailsWith<LinkException> {
+            linker.defineInstance("host", Instance(store, guest, ResolvedImports()))
+        }
+        assertEquals("host", failure.importModule)
+        assertEquals("function", failure.importName)
+        // The earlier export can still be defined and the existing definition is unchanged.
+        linker.defineFunction("host", "first", type) { listOf(Value.I32(3)) }
+        val consumer = linker.instantiate(importedFunctionModule(type), store)
+        assertEquals(listOf(Value.I32(7)), consumer.invoke("host"))
+    }
+
+    @Test
+    fun zeroAndFailedGrowthKeepTheLiveMemoryView() {
+        val memory = MemoryInstance(MemoryType(Limits(1u, 2u)))
+        val view = memory.data()
+        view[0] = 42
+        assertEquals(1, memory.grow(0))
+        assertSame(view, memory.data())
+        assertEquals(-1, memory.grow(-1))
+        assertEquals(-1, memory.grow(2))
+        assertSame(view, memory.data())
+        assertEquals(1, memory.grow(1))
+        assertEquals(42, memory.loadByte(0))
+        assertEquals(0, memory.loadByte(MemoryInstance.PAGE_SIZE.toLong()))
+        assertEquals(2, memory.grow(0))
+    }
+
     @Test
     fun guestRecursionUsesConfiguredHeapFrames(): Unit = runBlocking {
         val instance = Instance(recursiveCountdownModule(tail = false))
