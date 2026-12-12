@@ -319,6 +319,7 @@ public class Store(
     private val reusableFrames: RuntimeObjectStack<GuestCallFrame> = RuntimeObjectStack()
     private val reusableControls: RuntimeObjectStack<GuestControlFrame> = RuntimeObjectStack()
     private val linearCodePlanner = LinearCodePlanner()
+    internal val i32Plans = I32PlanCache()
     internal var instructionsUntilCheckpoint: Int = config.checkpointInterval
 
     /**

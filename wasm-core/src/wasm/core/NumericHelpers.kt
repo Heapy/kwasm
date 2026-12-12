@@ -131,13 +131,41 @@ internal fun popcnt64(value: Long): Long = value.countOneBits().toLong()
 internal fun ishl(a: Int, b: Int): Int = a shl (b and 31)
 internal fun isr(a: Int, b: Int): Int = a shr (b and 31)
 internal fun ushr(a: Int, b: Int): Int = a ushr (b and 31)
-internal fun rotl(a: Int, b: Int): Int {
-    val s = b and 31
-    return (a shl s) or (a ushr (32 - s and 31))
+internal fun rotl(a: Int, b: Int): Int = a.rotateLeft(b)
+internal fun rotr(a: Int, b: Int): Int = a.rotateRight(b)
+
+/** Shared by both dispatchers. Keep the two opcode ranges small enough for JVM inlining. */
+internal fun executeI32Binary(opcode: Int, left: Int, right: Int): Int = when (opcode) {
+    0x6A -> left + right
+    0x6B -> left - right
+    0x6C -> left * right
+    0x6D -> idiv(left, right)
+    0x6E -> udiv(left, right)
+    0x6F -> irem(left, right)
+    0x70 -> urem(left, right)
+    0x71 -> left and right
+    0x72 -> left or right
+    0x73 -> left xor right
+    0x74 -> ishl(left, right)
+    0x75 -> isr(left, right)
+    0x76 -> ushr(left, right)
+    0x77 -> rotl(left, right)
+    0x78 -> rotr(left, right)
+    else -> compareI32(opcode, left, right)
 }
-internal fun rotr(a: Int, b: Int): Int {
-    val s = b and 31
-    return (a ushr s) or (a shl (32 - s and 31))
+
+private fun compareI32(opcode: Int, left: Int, right: Int): Int = when (opcode) {
+    0x46 -> if (left == right) 1 else 0
+    0x47 -> if (left != right) 1 else 0
+    0x48 -> if (left < right) 1 else 0
+    0x49 -> if (left.toUInt() < right.toUInt()) 1 else 0
+    0x4A -> if (left > right) 1 else 0
+    0x4B -> if (left.toUInt() > right.toUInt()) 1 else 0
+    0x4C -> if (left <= right) 1 else 0
+    0x4D -> if (left.toUInt() <= right.toUInt()) 1 else 0
+    0x4E -> if (left >= right) 1 else 0
+    0x4F -> if (left.toUInt() >= right.toUInt()) 1 else 0
+    else -> error("opcode 0x${opcode.toString(16)} is not an i32 binary operation")
 }
 
 internal fun lshl(a: Long, b: Long): Long = a shl (b.toInt() and 63)

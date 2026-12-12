@@ -1,0 +1,588 @@
+package io.heapy.kwasm
+
+import io.heapy.kwasm.binary.BlockType
+import io.heapy.kwasm.binary.Export
+import io.heapy.kwasm.binary.ExportDesc
+import io.heapy.kwasm.binary.FuncType
+import io.heapy.kwasm.binary.Function
+import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.Instr.Block
+import io.heapy.kwasm.binary.Instr.Br
+import io.heapy.kwasm.binary.Instr.BrIf
+import io.heapy.kwasm.binary.Instr.BrTable
+import io.heapy.kwasm.binary.Instr.Call
+import io.heapy.kwasm.binary.Instr.FcIndex
+import io.heapy.kwasm.binary.Instr.I32Const
+import io.heapy.kwasm.binary.Instr.If
+import io.heapy.kwasm.binary.Instr.Loop
+import io.heapy.kwasm.binary.Instr.Simple
+import io.heapy.kwasm.binary.Limits
+import io.heapy.kwasm.binary.Memory
+import io.heapy.kwasm.binary.MemoryType
+import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ModuleBuilder
+import io.heapy.kwasm.binary.ModuleValidator
+import io.heapy.kwasm.binary.ValType
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+
+class I32ProgramTest {
+    private val observed = StoreConfig(listener = object : ExecutionListener {})
+
+    @Test
+    fun binaryOperatorsMatchTheObservedInterpreterAcrossOperandShapes(): Unit = runBlocking {
+        val operands = listOf(Int.MIN_VALUE, -33, -1, 0, 1, 31, 32, Int.MAX_VALUE)
+        for (opcode in (0x46..0x4f) + (0x6a..0x6c) + (0x71..0x78)) {
+            val module = module(
+                parameters = 2,
+                locals = 1,
+                body = listOf(
+                    Loop(
+                        BlockType.Empty,
+                        listOf(
+                            get(0), get(1), Simple(opcode), set(2),
+                            get(1), I32Const(Int.MIN_VALUE), Simple(opcode), set(1),
+                            I32Const(-2), get(0), Simple(opcode), get(2), Simple(0x73),
+                            get(1), Simple(0x73), FcIndex(0x22, 0), Simple(0x45),
+                            get(0), get(1), Simple(opcode), get(2), Instr.Select, set(0),
+                        ),
+                    ),
+                    get(0),
+                ),
+            )
+            val ordinary = instance(module, observed)
+            for (mode in CheckpointMode.entries) {
+                val fast = instance(module, StoreConfig(checkpointMode = mode))
+                for (i in operands.indices) {
+                    val a = operands[i]
+                    val b = operands[operands.lastIndex - i]
+                    assertEquals(ordinary.run(a, b), fast.run(a, b), "op=$opcode a=$a b=$b mode=$mode")
+                }
+                assertTrue(fast.store.i32Plans.usedWords > 0)
+            }
+            assertEquals(0, ordinary.store.i32Plans.usedWords)
+        }
+    }
+
+    @Test
+    fun callsPreserveLocalsAndParkedOperandsAtEveryCountdownBoundary(): Unit = runBlocking {
+        val module = recursive()
+        // Sum 5 .. 12, retaining the left operand in each suspended caller.
+        val expected = listOf(Value.I32(68))
+        for (interval in 1..24) {
+            val fast = instance(module, StoreConfig(checkpointInterval = interval))
+            assertEquals(expected, fast.run(7, 5), "interval=$interval")
+            assertEquals(listOf(Value.I32(42)), fast.run(0, 42))
+            assertTrue(fast.store.i32Plans.usedWords > 0)
+        }
+        // The plan uses bounded scratch space. Crossing its limit must still
+        // allow a well-formed call deeper than that bounded chain.
+        for (mode in CheckpointMode.entries) {
+            val fast = instance(module, StoreConfig(checkpointMode = mode))
+            assertEquals(listOf(Value.I32(45_150)), fast.run(300, 0))
+            assertEquals(listOf(Value.I32(3)), fast.run(1, 1))
+        }
+    }
+
+    @Test
+    fun lowFrameAndValueLimitsKeepTheOriginalTrapAndGuestStack(): Unit = runBlocking {
+        val module = recursive()
+        for (limits in listOf(
+            ExecutionLimits(maxFrames = 7),
+            ExecutionLimits(maxValueStackSlots = 1),
+            ExecutionLimits(maxValueStackSlots = 11),
+        )) {
+            val config = StoreConfig(limits = limits)
+            val reference = instance(module, observed.copy(limits = limits))
+            val expected = assertFailsWith<ExecutionTrap> { reference.run(21, 0) }
+            for (mode in CheckpointMode.entries) {
+                val fast = instance(module, config.copy(checkpointMode = mode))
+                val actual = assertFailsWith<ExecutionTrap> { fast.run(21, 0) }
+                assertEquals(expected.kind, actual.kind)
+                assertEquals(expected.guestStack, actual.guestStack)
+            }
+        }
+    }
+
+    @Test
+    fun typedIfResumesInsideRecursiveCallersOnFault(): Unit = runBlocking {
+        val module = recursive(trap = true)
+        val ordinary = instance(module, observed)
+        val expected = assertFailsWith<ExecutionTrap> { ordinary.run(4, -5) }
+        assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, expected.kind)
+        assertEquals(5, expected.guestStack.size)
+        val fast = instance(module)
+        val trap = assertFailsWith<ExecutionTrap> { fast.run(4, -5) }
+        assertEquals(expected.guestStack, trap.guestStack)
+        assertEquals(expected.message, trap.message)
+        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertEquals(listOf(Value.I32(0)), fast.run(0, 0))
+    }
+
+    @Test
+    fun tableTargetsAndNestedBranchesHandleUnsignedDefaultAndBothLoopEdges(): Unit = runBlocking {
+        val module = module(
+            parameters = 1,
+            locals = 1,
+            body = listOf(
+                Block(
+                    BlockType.Empty,
+                    listOf(
+                        Block(
+                            BlockType.Empty,
+                            listOf(
+                                Block(BlockType.Empty, listOf(get(0), BrTable(intArrayOf(0, 1), 2))),
+                                I32Const(8), set(1), Br(1),
+                            ),
+                        ),
+                        I32Const(23), set(1),
+                    ),
+                ),
+                Loop(
+                    BlockType.Empty,
+                    listOf(
+                        get(1), I32Const(1), Simple(0x6a), set(1),
+                        get(1), I32Const(3), Simple(0x48), BrIf(0),
+                    ),
+                ),
+                get(1),
+            ),
+        )
+        for (interval in listOf(1, 3, 5, 6, 8, 24, 16_384)) {
+            val fast = instance(module, StoreConfig(checkpointInterval = interval))
+            for ((input, expected) in listOf(0 to 9, 1 to 24, 2 to 3, -1 to 3, Int.MIN_VALUE to 3)) {
+                assertEquals(listOf(Value.I32(expected)), fast.run(input))
+            }
+            assertTrue(fast.store.i32Plans.usedWords > 0)
+        }
+    }
+
+    @Test
+    fun unalignedMemoryAccessUsesTheCurrentMemoryAndChecksTheFullRange(): Unit = runBlocking {
+        for ((load, store, width) in listOf(
+            Triple(0x28, 0x36, 4), Triple(0x2c, 0x3a, 1), Triple(0x2d, 0x3a, 1),
+            Triple(0x2e, 0x3b, 2), Triple(0x2f, 0x3b, 2),
+        )) {
+            val module = module(
+                parameters = 2,
+                pages = 1u,
+                body = listOf(
+                    Loop(
+                        BlockType.Single(ValType.I32),
+                        listOf(
+                            get(0), get(1), Instr.Store(store, 0, 3u),
+                            get(0), Instr.Load(load, 0, 3u),
+                        ),
+                    ),
+                ),
+            )
+            val ordinary = instance(module, observed)
+            val fast = instance(module)
+            val value = 0x89ab_cdefu.toInt()
+            for (address in listOf(0, 2, 65_536 - width - 3)) {
+                assertEquals(ordinary.run(address, value), fast.run(address, value))
+            }
+            assertTrue(fast.store.i32Plans.usedWords > 0)
+            for (address in listOf(65_536 - width - 2, -1, Int.MAX_VALUE)) {
+                val expected = assertFailsWith<ExecutionTrap> { ordinary.run(address, 42) }
+                val actual = assertFailsWith<ExecutionTrap> { fast.run(address, 42) }
+                assertEquals(expected.kind, actual.kind)
+                assertEquals(expected.guestStack, actual.guestStack)
+                assertEquals(expected.message, actual.message)
+            }
+            assertContentEquals(ordinary.memories.single().data(), fast.memories.single().data())
+            for (guest in listOf(ordinary, fast)) assertEquals(1, guest.memories.single().grow(1))
+            assertEquals(ordinary.run(65_536, value), fast.run(65_536, value))
+            assertContentEquals(ordinary.memories.single().data(), fast.memories.single().data())
+        }
+    }
+
+    @Test
+    fun emptyMemoryAndLargeOffsetNeverWrapIntoAnArrayAccess(): Unit = runBlocking {
+        val module = module(
+            pages = 0u,
+            body = listOf(
+                Loop(BlockType.Single(ValType.I32), listOf(I32Const(0), Instr.Load(0x28, 0, Int.MAX_VALUE.toUInt()))),
+            ),
+        )
+        val fast = instance(module)
+        assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, assertFailsWith<ExecutionTrap> { fast.run() }.kind)
+        assertTrue(fast.store.i32Plans.usedWords > 0)
+    }
+
+    @Test
+    fun storesBeforeASlowExitAreNotReplayed(): Unit = runBlocking {
+        val module = module(
+            pages = 1u,
+            body = listOf(
+                Loop(
+                    BlockType.Single(ValType.I32),
+                    listOf(
+                        I32Const(0), I32Const(0), Instr.Load(0x28, 0, 0u),
+                        I32Const(1), Simple(0x6a), Instr.Store(0x36, 0, 0u),
+                        I32Const(-1), Instr.Load(0x28, 0, 0u),
+                    ),
+                ),
+            ),
+        )
+        for (interval in 1..12) {
+            val fast = instance(module, StoreConfig(checkpointInterval = interval))
+            repeat(2) { i ->
+                assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, assertFailsWith<ExecutionTrap> { fast.run() }.kind)
+                assertEquals(i + 1, fast.memories.single().loadByte(0))
+            }
+        }
+    }
+
+    @Test
+    fun fuelAndUnsupportedInstructionsKeepOrdinarySemantics(): Unit = runBlocking {
+        val metered = instance(recursive(), StoreConfig(fuelEnabled = true, initialFuel = 3))
+        assertEquals(TrapKind.OUT_OF_FUEL, assertFailsWith<OutOfFuel> { metered.run(3, 0) }.kind)
+        assertEquals(0, metered.store.i32Plans.usedWords)
+        val division = instance(
+            module(
+                parameters = 1,
+                body = listOf(Loop(BlockType.Single(ValType.I32), listOf(I32Const(10), get(0), Simple(0x6d)))),
+            ),
+        )
+        assertEquals(listOf(Value.I32(5)), division.run(2))
+        assertEquals(TrapKind.INTEGER_DIVIDE_BY_ZERO, assertFailsWith<ExecutionTrap> { division.run(0) }.kind)
+        assertEquals(0, division.store.i32Plans.usedWords)
+    }
+
+    @Test
+    fun aRunningLoopPublishesItsCallersForPauseSnapshotAndRestore(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val module = module(
+                parameters = 1,
+                locals = 1,
+                pages = 1u,
+                body = listOf(
+                    get(0),
+                    If(
+                        BlockType.Single(ValType.I32),
+                        listOf(get(0), get(0), I32Const(1), Simple(0x6b), Call(0), Simple(0x6a)),
+                        listOf(
+                            Loop(
+                                BlockType.Empty,
+                                listOf(
+                                    get(1), I32Const(1), Simple(0x6a), set(1),
+                                    I32Const(0), Instr.Load(0x2d, 0, 0u), Simple(0x45), BrIf(0),
+                                ),
+                            ),
+                            get(1),
+                        ),
+                    ),
+                ),
+            )
+            val fast = instance(module)
+            val store = fast.store
+            val invocation = async(Dispatchers.Default) { fast.run(4) }
+            var snapshot: RuntimeStoreSnapshot
+            while (true) {
+                store.status.first { it == StoreStatus.Running }
+                val pause = store.controller.requestPause()
+                pause.awaitPaused()
+                store.awaitSnapshotCapturable()
+                snapshot = store.captureSnapshotState(fast)
+                // Racing startup may stop at entry or an earlier call. Resume
+                // until we reach the backedge in the innermost active frame.
+                if (snapshot.frames.last().controls.last().kind == RuntimeControlKind.Loop) {
+                    fast.memories.single().storeByte(0, 1)
+                    pause.resume()
+                    break
+                }
+                pause.resume()
+            }
+            assertEquals(5, snapshot.frames.size)
+            assertEquals((4 downTo 1).map { Value.I32(it) }, snapshot.valueStack())
+            assertEquals(listOf(0, 1, 2, 3, 4), snapshot.frames.map { it.stackBase })
+            val frame = snapshot.frames.last()
+            assertEquals(listOf(2, 1, 0), frame.controls.map { it.pc })
+            val iterations = (frame.locals().last() as Value.I32).v
+            assertTrue(iterations > 0)
+            val expected = listOf(Value.I32(10 + iterations + 1))
+            assertEquals(expected, invocation.await())
+            assertTrue(store.i32Plans.usedWords > 0)
+            val restored = instance(module)
+            restored.store.restoreSnapshotState(restored, snapshot)
+            restored.memories.single().storeByte(0, 1)
+            assertEquals(expected, restored.resume())
+        }
+    }
+
+    @Test
+    fun cancellationAtABackedgePoisonsTheStore(): Unit = runBlocking {
+        val fast = instance(counter())
+        assertFailsWith<TimeoutCancellationException> {
+            withTimeout(100) { fast.run() }
+        }
+        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertTrue(fast.store.poisoned)
+        assertFailsWith<PoisonedStoreException> { fast.run() }
+    }
+
+    @Test
+    fun aNestedFunctionKeepsItsCallersStackAndCountsTheExistingFrames(): Unit = runBlocking {
+        val module = ModuleBuilder().apply {
+            types += FuncType(listOf(ValType.I32), listOf(ValType.I32))
+            functions += Function(0, emptyList(), listOf(I32Const(100), get(0), Call(1), Simple(0x6a)))
+            functions += Function(
+                0, emptyList(),
+                listOf(
+                    Block(
+                        BlockType.Empty,
+                        listOf(
+                            get(0), I32Const(1), Simple(0x48), BrIf(0),
+                            I32Const(1), get(0), I32Const(1), Simple(0x6b), Call(1), Simple(0x6a), Instr.Return,
+                        ),
+                    ),
+                    get(0),
+                ),
+            )
+            exports += Export("run", ExportDesc.Function(0))
+        }.build(HEADER).also(ModuleValidator::validate)
+        val fast = instance(module)
+        assertEquals(listOf(Value.I32(117)), fast.run(17))
+        assertTrue(fast.store.i32Plans.usedWords > 0)
+        for (limit in listOf(ExecutionLimits(maxFrames = 5), ExecutionLimits(maxValueStackSlots = 7))) {
+            val ordinary = instance(module, observed.copy(limits = limit))
+            val restricted = instance(module, StoreConfig(limits = limit))
+            val expected = assertFailsWith<ExecutionTrap> { ordinary.run(17) }
+            val actual = assertFailsWith<ExecutionTrap> { restricted.run(17) }
+            assertEquals(expected.kind, actual.kind)
+            assertEquals(expected.guestStack, actual.guestStack)
+        }
+    }
+
+    @Test
+    fun plansAreBoundedAndNeverAliasDifferentInstancesInOneStore(): Unit = runBlocking {
+        val store = Store()
+        val guests = List(132) { n ->
+            val module = module(
+                parameters = 1,
+                body = listOf(Loop(BlockType.Single(ValType.I32), listOf(get(0), I32Const(n), Simple(0x6a)))),
+            )
+            Instance(store, module, ResolvedImports())
+        }
+        repeat(2) { pass ->
+            for ((n, guest) in guests.withIndex()) assertEquals(listOf(Value.I32(n + pass)), guest.run(pass))
+        }
+        val used = store.i32Plans.usedWords
+        assertTrue(used in 1..MAX_I32_PLAN_WORDS_PER_STORE)
+        for (n in guests.indices.reversed()) assertEquals(listOf(Value.I32(n)), guests[n].run(0))
+        assertEquals(used, store.i32Plans.usedWords)
+    }
+
+    @Test
+    fun isolatedLoopsKeepTheOuterStackAndWriteLocalsBackOnFallthrough(): Unit = runBlocking {
+        val module = module(
+            parameters = 1,
+            locals = 1,
+            body = listOf(
+                // This i64 value belongs to the enclosing function. The loop
+                // can only use its own operands and the shared i32 locals.
+                Instr.I64Const(123),
+                Loop(
+                    BlockType.Empty,
+                    listOf(
+                        get(1), I32Const(1), Simple(0x6a), set(1),
+                        get(1), get(0), Simple(0x48), BrIf(0),
+                    ),
+                ),
+                Instr.Drop(),
+                // A second body at the same function index must have its own plan.
+                Loop(
+                    BlockType.Empty,
+                    listOf(
+                        get(1), I32Const(5), Simple(0x6a), set(1),
+                        get(1), I32Const(19), Simple(0x48), BrIf(0),
+                    ),
+                ),
+                get(1),
+            ),
+        )
+        for (interval in listOf(1, 5, 7, 9, 10, 11, 12, 13, 14, 16_384)) {
+            val fast = instance(module, StoreConfig(checkpointInterval = interval))
+            for (bound in listOf(3, 5, 42)) {
+                assertEquals(instance(module, observed).run(bound), fast.run(bound))
+            }
+            assertTrue(fast.store.i32Plans.usedWords > 0)
+        }
+    }
+
+    @Test
+    fun nestedLoopFaultRestoresItsControlAboveAnUnrelatedOperand(): Unit = runBlocking {
+        val module = module(
+            parameters = 1,
+            pages = 1u,
+            body = listOf(
+                Instr.I64Const(123),
+                Loop(
+                    BlockType.Empty,
+                    listOf(
+                        I32Const(0), I32Const(42), Instr.Store(0x36, 0, 0u),
+                        get(0), If(
+                            BlockType.Empty,
+                            listOf(I32Const(-1), Instr.Load(0x28, 0, 0u), set(0)),
+                            emptyList(),
+                        ),
+                    ),
+                ),
+                Instr.Drop(), get(0),
+            ),
+        )
+        val fast = instance(module)
+        val ordinary = instance(module, observed)
+        val expected = assertFailsWith<ExecutionTrap> { ordinary.run(1) }
+        val actual = assertFailsWith<ExecutionTrap> { fast.run(1) }
+        assertEquals(expected.kind, actual.kind)
+        assertEquals(expected.guestStack, actual.guestStack)
+        assertEquals(42, fast.memories.single().loadByte(0))
+        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertEquals(listOf(Value.I32(0)), fast.run(0))
+    }
+
+    @Test
+    fun loopsBranchingToOuterLabelsStayWithTheOrdinaryDispatcher(): Unit = runBlocking {
+        val module = module(
+            parameters = 1,
+            body = listOf(
+                Instr.Nop,
+                Block(
+                    BlockType.Empty,
+                    listOf(
+                        Loop(
+                            BlockType.Empty,
+                            listOf(get(0), I32Const(2), Simple(0x48), BrIf(1), I32Const(0), set(0)),
+                        ),
+                    ),
+                ),
+                get(0),
+            ),
+        )
+        val guest = instance(module)
+        assertEquals(listOf(Value.I32(1)), guest.run(1))
+        assertEquals(listOf(Value.I32(0)), guest.run(2))
+        assertEquals(0, guest.store.i32Plans.usedWords)
+    }
+
+    @Test
+    fun generatedIntegerLoopsMatchSingleInstructionExecution(): Unit = runBlocking {
+        // A custom cost table forces the scalar dispatcher, even when the
+        // linear interpreter could also group some of these instructions.
+        val scalar = StoreConfig(
+            fuelEnabled = true, initialFuel = 100_000,
+            instructionCosts = InstructionCostTable { 1L },
+        )
+        val random = Random(31_209)
+        val operations = (0x46..0x4f) + (0x6a..0x6c) + (0x71..0x78)
+        repeat(64) { case ->
+            fun operand(): Instr = if (random.nextBoolean()) get(random.nextInt(1, 5)) else I32Const(random.nextInt())
+            fun operation(): Simple = Simple(operations.random(random))
+            val body = mutableListOf<Instr>()
+            repeat(10) {
+                val dest = random.nextInt(1, 5)
+                body += listOf(operand(), operand(), operation())
+                when (random.nextInt(4)) {
+                    0 -> body += listOf(operand(), operand(), Instr.Select)
+                    1 -> body += listOf(operand(), operand(), operation(), operation())
+                    2 -> body += If(
+                        BlockType.Single(ValType.I32),
+                        listOf(operand(), operand(), operation()),
+                        listOf(operand()),
+                    )
+                    else -> body += listOf(FcIndex(0x22, dest), get(dest), operation())
+                }
+                body += set(dest)
+                val address = I32Const(random.nextInt(60))
+                body += listOf(address, get(dest), Instr.Store(0x36, 0, 0u))
+                body += listOf(address, Instr.Load(0x2e, 0, 1u), set(random.nextInt(1, 5)))
+            }
+            body += listOf(get(0), I32Const(1), Simple(0x6b), FcIndex(0x22, 0), BrIf(0))
+            val module = module(
+                parameters = 3, locals = 2, pages = 1u,
+                body = listOf(Loop(BlockType.Empty, body), get(1), get(2), Simple(0x73)),
+            )
+            val args = intArrayOf(random.nextInt(1, 9), random.nextInt(), random.nextInt())
+            val reference = instance(module, scalar)
+            val expected = reference.run(*args)
+            val bytes = reference.memories.single().load(0, 64)
+            for (config in listOf(
+                StoreConfig(), StoreConfig(checkpointInterval = random.nextInt(1, 170)),
+                StoreConfig(checkpointMode = CheckpointMode.CompiledOutEquivalent),
+            )) {
+                val guest = instance(module, config)
+                assertEquals(expected, guest.run(*args), "case $case, $config")
+                assertContentEquals(bytes, guest.memories.single().load(0, 64), "case $case, $config")
+                assertTrue(guest.store.i32Plans.usedWords > 0)
+            }
+        }
+    }
+
+    private fun recursive(trap: Boolean = false): Module = module(
+        parameters = 2,
+        pages = if (trap) 1u else null,
+        body = listOf(
+            get(0), I32Const(0), Simple(0x4a),
+            If(
+                BlockType.Single(ValType.I32),
+                listOf(
+                    get(1), get(0), I32Const(1), Simple(0x6b),
+                    get(1), I32Const(1), Simple(0x6a), Call(0), Simple(0x6a),
+                ),
+                if (trap) listOf(get(1), Instr.Load(0x28, 0, 0u)) else listOf(get(1)),
+            ),
+        ),
+    )
+
+    private fun counter(): Module = module(
+        locals = 1,
+        pages = 1u,
+        body = listOf(
+            Block(
+                BlockType.Empty,
+                listOf(
+                    Loop(
+                        BlockType.Empty,
+                        listOf(
+                            get(0), I32Const(1), Simple(0x6a), set(0),
+                            I32Const(0), Instr.Load(0x2d, 0, 0u), BrIf(1), Br(0),
+                        ),
+                    ),
+                ),
+            ),
+            get(0),
+        ),
+    )
+
+    private fun module(parameters: Int = 0, locals: Int = 0, pages: ULong? = null, body: List<Instr>): Module =
+        ModuleBuilder().apply {
+            types += FuncType(List(parameters) { ValType.I32 }, listOf(ValType.I32))
+            if (pages != null) memories += Memory(MemoryType(Limits(pages, 2u)))
+            functions += Function(0, List(locals) { ValType.I32 }, body)
+            exports += Export("run", ExportDesc.Function(0))
+        }.build(HEADER).also(ModuleValidator::validate)
+
+    private fun instance(module: Module, config: StoreConfig = StoreConfig()): Instance =
+        Instance(Store(config), module, ResolvedImports())
+
+    private companion object {
+        val HEADER = byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
+    }
+
+    private fun get(index: Int) = FcIndex(0x20, index)
+    private fun set(index: Int) = FcIndex(0x21, index)
+    private suspend fun Instance.run(vararg arguments: Int): List<Value> =
+        invoke("run", arguments.map { Value.I32(it) })
+}

@@ -1,0 +1,412 @@
+package io.heapy.kwasm
+
+import io.heapy.kwasm.binary.BlockType
+import io.heapy.kwasm.binary.IndexType
+import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.ValType
+
+/**
+ * A bounded plan for closed i32 functions and self-contained loops. Operands have fixed
+ * slots relative to the frame, so a group of producers, an arithmetic operation
+ * and a local assignment can run without intermediate stack traffic.
+ *
+ * Every row starts at a real Wasm instruction boundary. [I32Site] is the map
+ * back to the ordinary interpreter when a group cannot run in full.
+ */
+internal class I32Scope(
+    val body: List<Instr>,
+    val parent: I32Scope?,
+    val enteredAt: Int,
+    val kind: ControlKind,
+    val base: Int,
+    val results: Int,
+)
+
+internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int)
+
+/**
+ * Each row stores the operation with its source instruction count, then the
+ * destination and two operands. A conditional binary row repurposes the
+ * destination for its jump target. Other branches carry it in the last word.
+ * Loads pack the address slot above their one-byte Wasm opcode.
+ */
+internal object I32Op {
+    const val MOVE = 0
+    const val CONST = 1
+    const val CALL = 2
+    const val RETURN = 3
+    const val JUMP = 4
+    const val IF_TRUE = 5
+    const val IF_FALSE = 6
+    const val LOAD = 7
+    const val ENTER = 8
+    const val STORE = 9
+    const val SELECT = 10
+    const val EQZ = 11
+    const val TABLE = 12
+    const val END_LOOP = 13
+
+    // Arithmetic rows retain their one-byte Wasm opcode.
+    const val IMMEDIATE = 0x100
+    const val BRANCH = 0x200
+    const val COST_SHIFT = 10
+    const val WIDTH = 4
+}
+
+private const val MAX_INSTRUCTIONS = 1024
+private const val MAX_NESTING = 32
+private const val MAX_SLOTS = 128
+private const val MAX_DEPTH = 128
+private const val MIN_STRAIGHT_LINE_LENGTH = 16
+private const val MAX_CACHE_ENTRIES = 128
+internal const val MAX_I32_PLAN_WORDS_PER_STORE = 32 * 1024
+
+/**
+ * Per-store cache, including ineligible functions. Keep the instruction and
+ * scratch budgets independent of the number of instantiations and functions.
+ * A saturated cache always falls back to the normal dispatcher.
+ */
+internal class I32PlanCache {
+    private class Entry(
+        val instance: Instance,
+        val index: Int,
+        val body: List<Instr>,
+        val kind: ControlKind,
+        val program: I32Program?,
+    )
+
+    private val entries = mutableListOf<Entry>()
+    var usedWords: Int = 0
+        private set
+
+    fun plan(frame: GuestCallFrame, control: GuestControlFrame): I32Program? {
+        for (i in entries.indices) {
+            val entry = entries[i]
+            if (entry.instance === frame.instance && entry.index == frame.functionIndex &&
+                entry.body === control.body && entry.kind == control.kind
+            ) return entry.program
+        }
+        val remainingWords = MAX_I32_PLAN_WORDS_PER_STORE - usedWords
+        if (entries.size >= MAX_CACHE_ENTRIES || remainingWords <= 0) return null
+        val program = planI32Body(frame, control)?.takeIf { it.storageWords <= remainingWords }
+        if (program != null) usedWords += program.storageWords
+        entries += Entry(frame.instance, frame.functionIndex, control.body, control.kind, program)
+        return program
+    }
+}
+
+private fun planI32Body(frame: GuestCallFrame, control: GuestControlFrame): I32Program? {
+    val type = frame.type
+    if (frame.localCount > MAX_SLOTS || control.body.size > MAX_INSTRUCTIONS) return null
+    val loop = control.kind == ControlKind.Loop
+    if (!loop && type.results.singleOrNull() != ValType.I32) return null
+    if (!loop && control.body.size < MIN_STRAIGHT_LINE_LENGTH && control.body.none { it.mayContainLoopOrCall() }) {
+        return null
+    }
+    if (type.params.any { it != ValType.I32 }) return null
+    val instance = frame.instance
+    val localIndex = frame.functionIndex - instance.module.importedFunctionCount
+    val function = instance.module.functions.getOrNull(localIndex) ?: return null
+    if (function.locals.any { it != ValType.I32 }) return null
+    val root = I32Scope(control.body, null, 0, control.kind, 0, control.resultCount)
+    return I32Planner(frame.functionIndex, type.params.size, frame.localCount, loop).build(root, instance)
+}
+
+private fun Instr.mayContainLoopOrCall(): Boolean =
+    this is Instr.Block || this is Instr.Loop || this is Instr.If || this is Instr.Call
+
+private class I32Planner(
+    val function: Int,
+    val parameters: Int,
+    val locals: Int,
+    val loopRoot: Boolean,
+) {
+    private class Label(val arity: Int, var address: Int = -1)
+    private class Row(
+        val site: I32Site,
+        val operation: Int,
+        val destination: Int,
+        val left: Int,
+        val right: Int,
+        val target: Label?,
+    )
+
+    private val rows = mutableListOf<Row>()
+    private val labels = ArrayDeque<Label>()
+    private var instructions = 0
+    private var height = 0
+    private var peak = 0
+    private var recursive = false
+    private var loop = loopRoot
+    private var usesMemory = false
+    private val tables = mutableListOf<List<Label>>()
+    private var targets = 0
+
+    fun build(root: I32Scope, instance: Instance): I32Program? {
+        if (!body(root) || (!recursive && !loop && instructions < MIN_STRAIGHT_LINE_LENGTH)) return null
+        if (usesMemory && instance.memories.firstOrNull()?.indexType != IndexType.I32) return null
+        if (height != root.results || peak < 1 || locals + peak > MAX_SLOTS) return null
+        val limits = instance.store.config.limits
+        // Reserve the unfused operand peak for every active frame. The
+        // executor tightens this bound for values already on the stack.
+        val depth = minOf(if (recursive) MAX_DEPTH else 1, limits.maxFrames, limits.maxValueStackSlots / peak)
+        if (depth == 0) return null
+        emit(root, root.body.size, if (loopRoot) I32Op.END_LOOP else I32Op.RETURN, left = locals, cost = 0)
+        val code = IntArray(rows.size * I32Op.WIDTH)
+        for ((i, row) in rows.withIndex()) {
+            val pos = i * I32Op.WIDTH
+            code[pos] = row.operation
+            val branch = row.operation and I32Op.BRANCH != 0
+            code[pos + 1] = if (branch) checkNotNull(row.target).address else row.destination
+            code[pos + 2] = row.left
+            code[pos + 3] = if (branch) row.right else row.target?.address ?: row.right
+        }
+        return I32Program(
+            code, Array(rows.size) { rows[it].site }, parameters, locals, locals + peak, depth, usesMemory,
+            Array(tables.size) { i -> IntArray(tables[i].size) { j -> tables[i][j].address } },
+        )
+    }
+
+    private fun emit(
+        scope: I32Scope,
+        pc: Int,
+        op: Int,
+        dest: Int = 0,
+        left: Int = 0,
+        right: Int = 0,
+        target: Label? = null,
+        cost: Int = 1,
+    ) {
+        // A block has no entry edge other than fallthrough. Charge its entry
+        // with its first row. Keep loop headers and parked calls distinct.
+        val mergeEntry = pc == 0 && scope.kind == ControlKind.Block &&
+            op != I32Op.CALL && rows.lastOrNull()?.operation?.and(255) == I32Op.ENTER
+        val entry = if (mergeEntry) rows.removeLast() else null
+        val site = entry?.site ?: I32Site(scope, pc, height)
+        val total = cost + ((entry?.operation ?: 0) ushr I32Op.COST_SHIFT)
+        rows += Row(site, op or (total shl I32Op.COST_SHIFT), dest, left, right, target)
+    }
+
+    private fun body(scope: I32Scope): Boolean {
+        val body = scope.body
+        if (labels.size >= MAX_NESTING || body.size > MAX_INSTRUCTIONS - instructions) return false
+        instructions += body.size
+        val isLoop = scope.kind == ControlKind.Loop
+        val label = if (isLoop) Label(0, rows.size) else Label(scope.results)
+        labels.addLast(label)
+        var pc = 0
+        while (pc < body.size) {
+            val first = body[pc]
+            val top = locals + height
+            val available = height - scope.base
+            val load = when {
+                first is Instr.Load -> first
+                first is Instr.FcIndex && first.isProducer() -> body.getOrNull(pc + 1) as? Instr.Load
+                else -> null
+            }
+            if (load != null) {
+                val n = planLoad(scope, pc, load, (first as? Instr.FcIndex)?.index)
+                if (n == 0) return false
+                pc += n
+                continue
+            }
+            if (first.isProducer() || first.isBinary()) {
+                val n = expression(scope, pc)
+                if (n == 0) return false
+                pc += n
+                continue
+            }
+            when (first) {
+                is Instr.FcIndex -> {
+                    if (first.opcode !in 0x21..0x22 || first.index !in 0 until locals || available < 1) return false
+                    emit(scope, pc, I32Op.MOVE, first.index, top - 1)
+                    if (first.opcode == 0x21) height--
+                }
+                is Instr.Store -> {
+                    if (available < 2 || first.memoryIndex != 0 || first.offset > Int.MAX_VALUE.toULong()) return false
+                    if (first.opcode != 0x36 && first.opcode !in 0x3a..0x3b) return false
+                    usesMemory = true
+                    emit(scope, pc, I32Op.STORE, top - 2, first.opcode, first.offset.toInt())
+                    height -= 2
+                }
+                is Instr.Simple -> {
+                    if (first.opcode != 0x45 || available == 0) return false
+                    emit(scope, pc, I32Op.EQZ, top - 1)
+                }
+                Instr.Select -> {
+                    if (available < 3) return false
+                    emit(scope, pc, I32Op.SELECT, top - 3)
+                    height -= 2
+                }
+                is Instr.BrTable -> {
+                    if (available == 0 || pc != body.lastIndex) return false
+                    if (first.rawTargets.size >= MAX_INSTRUCTIONS - targets) return false
+                    val choices = mutableListOf<Label>()
+                    for (depth in first.rawTargets + first.defaultTarget) {
+                        if (depth !in labels.indices) return false
+                        val label = labels[labels.lastIndex - depth]
+                        if (label.arity != 0) return false
+                        choices += label
+                    }
+                    targets += choices.size
+                    emit(scope, pc, I32Op.TABLE, left = top - 1, right = tables.size)
+                    tables += choices
+                    height = scope.base + scope.results
+                }
+                is Instr.Call -> {
+                    if (loopRoot || first.funcIndex != function || available < parameters) return false
+                    recursive = true
+                    emit(scope, pc, I32Op.CALL, top - parameters)
+                    height += 1 - parameters
+                }
+                is Instr.Br, is Instr.BrIf -> {
+                    val depth = if (first is Instr.Br) first.depth else (first as Instr.BrIf).depth
+                    if (depth !in labels.indices) return false
+                    val target = labels[labels.lastIndex - depth]
+                    if (target.arity != 0) return false
+                    if (first is Instr.BrIf) {
+                        if (available == 0) return false
+                        emit(scope, pc, I32Op.IF_TRUE, left = top - 1, target = target)
+                        height--
+                    } else {
+                        if (pc != body.lastIndex) return false
+                        emit(scope, pc, I32Op.JUMP, target = target)
+                        height = scope.base + scope.results
+                    }
+                }
+                Instr.Return -> {
+                    if (loopRoot || available < 1 || pc != body.lastIndex) return false
+                    emit(scope, pc, I32Op.RETURN, left = top - 1)
+                    height = scope.base + scope.results
+                }
+                is Instr.Block, is Instr.Loop, is Instr.If -> {
+                    if (!control(scope, pc, first)) return false
+                }
+                else -> return false
+            }
+            peak = maxOf(peak, height)
+            pc++
+        }
+        labels.removeLast()
+        if (!isLoop) label.address = rows.size
+        return height == scope.base + scope.results
+    }
+
+    private fun control(parent: I32Scope, pc: Int, instruction: Instr): Boolean {
+        val type = when (instruction) {
+            is Instr.Block -> instruction.blockType
+            is Instr.Loop -> instruction.blockType
+            is Instr.If -> instruction.blockType
+            else -> return false
+        }
+        val results = when {
+            type == BlockType.Empty -> 0
+            type is BlockType.Single && type.type == ValType.I32 -> 1
+            else -> return false
+        }
+        if (instruction is Instr.If) {
+            if (height <= parent.base) return false
+            val otherwise = Label(0)
+            val exit = Label(0)
+            emit(parent, pc, I32Op.IF_FALSE, left = locals + height - 1, target = otherwise)
+            val base = --height
+            if (!body(I32Scope(instruction.thenBody, parent, pc, ControlKind.If, base, results))) return false
+            emit(parent, pc + 1, I32Op.JUMP, target = exit, cost = 0)
+            otherwise.address = rows.size
+            height = base
+            if (!body(I32Scope(instruction.elseBody, parent, pc, ControlKind.If, base, results))) return false
+            exit.address = rows.size
+            return true
+        }
+        emit(parent, pc, I32Op.ENTER)
+        return if (instruction is Instr.Block) {
+            body(I32Scope(instruction.body, parent, pc, ControlKind.Block, height, results))
+        } else {
+            loop = true
+            body(I32Scope((instruction as Instr.Loop).body, parent, pc, ControlKind.Loop, height, results))
+        }
+    }
+
+    /** A local address and a local result can both stay in their slots. */
+    private fun planLoad(scope: I32Scope, pc: Int, load: Instr.Load, addressLocal: Int?): Int {
+        if (load.memoryIndex != 0 || load.offset > Int.MAX_VALUE.toULong()) return 0
+        if (load.opcode != 0x28 && load.opcode !in 0x2c..0x2f) return 0
+        if (addressLocal == null && height == scope.base) return 0
+        val length = if (addressLocal == null) 1 else 2
+        val set = (scope.body.getOrNull(pc + length) as? Instr.FcIndex)?.takeIf { it.opcode == 0x21 }
+        if (set != null && set.index !in 0 until locals) return 0
+        val cost = if (set == null) length else length + 1
+        val at = if (addressLocal == null) height - 1 else height
+        usesMemory = true
+        peak = maxOf(peak, at + 1)
+        val address = addressLocal ?: (locals + at)
+        emit(
+            scope, pc, I32Op.LOAD, set?.index ?: (locals + at),
+            (address shl 8) or load.opcode, load.offset.toInt(), cost = cost,
+        )
+        height = if (set == null) at + 1 else at
+        return cost
+    }
+
+    private fun Instr?.isProducer(): Boolean =
+        this is Instr.I32Const || (this is Instr.FcIndex && opcode == 0x20 && index in 0 until locals)
+
+    private fun Instr?.isBinary(): Boolean = this is Instr.Simple &&
+        (opcode in 0x46..0x4f || opcode in 0x6a..0x6c || opcode in 0x71..0x78)
+
+    /** Fuse only adjacent producers. No local can change between the read and its consumer. */
+    private fun expression(scope: I32Scope, pc: Int): Int {
+        val body = scope.body
+        val first = body[pc]
+        val next = body.getOrNull(pc + 1)
+        if (first is Instr.FcIndex && scope.kind == ControlKind.Function && pc == body.lastIndex) {
+            // A final local.get can return its value directly.
+            emit(scope, pc, I32Op.RETURN, left = first.index)
+            peak = maxOf(peak, ++height)
+            return 1
+        }
+        // Zero, one or two producers may be adjacent to a binary operator.
+        // Consume any missing inputs from the existing operand slots.
+        val producers = when {
+            first.isBinary() -> 0
+            first is Instr.FcIndex && next.isProducer() && body.getOrNull(pc + 2).isBinary() -> 2
+            next.isBinary() -> 1
+            else -> -1
+        }
+        val binary = producers >= 0
+        val consumed = if (binary) 2 - producers else 0
+        if (height - scope.base < consumed) return 0
+        val pushed = if (binary) producers else 1
+        peak = maxOf(peak, height + pushed)
+        val out = locals + height - consumed
+        val length = if (binary) producers + 1 else 1
+        val consumer = body.getOrNull(pc + length)
+        val set = (consumer as? Instr.FcIndex)?.takeIf { it.opcode == 0x21 }
+        if (set != null && set.index !in 0 until locals) return 0
+        val branch = if (binary && consumer is Instr.BrIf) {
+            if (consumer.depth !in labels.indices) return 0
+            labels[labels.lastIndex - consumer.depth].takeIf { it.arity == 0 } ?: return 0
+        } else null
+        val pushes = set == null && branch == null
+        val cost = if (pushes) length else length + 1
+        val destination = set?.index ?: out
+        if (binary) {
+            val left = if (producers == 2) (first as Instr.FcIndex).index else out
+            val rhs = if (producers > 0) body[pc + producers - 1] else null
+            val right = when (rhs) {
+                is Instr.I32Const -> rhs.value
+                is Instr.FcIndex -> rhs.index
+                else -> out + 1
+            }
+            val flags = (if (rhs is Instr.I32Const) I32Op.IMMEDIATE else 0) or
+                (if (branch != null) I32Op.BRANCH else 0)
+            emit(scope, pc, body[pc + producers].opcode or flags, destination, left, right, branch, cost)
+        } else if (first is Instr.I32Const) {
+            emit(scope, pc, I32Op.CONST, destination, first.value, cost = cost)
+        } else {
+            emit(scope, pc, I32Op.MOVE, destination, (first as Instr.FcIndex).index, cost = cost)
+        }
+        height += (if (pushes) 1 else 0) - consumed
+        return cost
+    }
+}

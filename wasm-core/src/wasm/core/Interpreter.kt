@@ -168,6 +168,23 @@ public class Interpreter : ResumableMachine {
     }
 
     /**
+     * Only enter a fresh function or loop with no pending operands in its scope. A failed
+     * fast path leaves the next instruction to the normal dispatcher. Resolve
+     * the frame and control again if the exit reconstructed a nested scope.
+     */
+    private fun runI32Entry(store: Store, frame: GuestCallFrame, control: GuestControlFrame): Boolean {
+        if (store.config.fuelEnabled || store.config.listener != null || store.valueStack.size != control.stackBase) {
+            return false
+        }
+        val program = store.i32Plans.plan(frame, control) ?: return false
+        if (program.execute(store, frame)) {
+            finishControl(store, frame, control)
+            return true
+        }
+        return store.frames.last() !== frame || frame.controls.last() !== control
+    }
+
+    /**
      * Benchmark-only control loop representing a build with checkpoint calls
      * compiled out. Keep this structurally parallel to [runUnmetered]: the
      * absence of [Store.beforeUnmeteredInstructionRequiresSlowCheckpoint] is the behavior under
@@ -178,6 +195,9 @@ public class Interpreter : ResumableMachine {
             val frame = store.frames.last()
             val control = frame.controls.lastOrNull()
                 ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
+            if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
+                continue
+            }
 
             if (control.pc >= control.body.size) {
                 finishControl(store, frame, control)
@@ -211,6 +231,9 @@ public class Interpreter : ResumableMachine {
             val frame = store.frames.last()
             val control = frame.controls.lastOrNull()
                 ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
+            if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
+                continue
+            }
 
             if (control.pc >= control.body.size) {
                 finishControl(store, frame, control)
@@ -1530,35 +1553,6 @@ public class Interpreter : ResumableMachine {
         }
     }
 
-    private fun executeI32Binary(opcode: Int, left: Int, right: Int): Int = when (opcode) {
-        0x46 -> if (left == right) 1 else 0
-        0x47 -> if (left != right) 1 else 0
-        0x48 -> if (left < right) 1 else 0
-        0x49 -> if (left.toUInt() < right.toUInt()) 1 else 0
-        0x4A -> if (left > right) 1 else 0
-        0x4B -> if (left.toUInt() > right.toUInt()) 1 else 0
-        0x4C -> if (left <= right) 1 else 0
-        0x4D -> if (left.toUInt() <= right.toUInt()) 1 else 0
-        0x4E -> if (left >= right) 1 else 0
-        0x4F -> if (left.toUInt() >= right.toUInt()) 1 else 0
-        0x6A -> left + right
-        0x6B -> left - right
-        0x6C -> left * right
-        0x6D -> idiv(left, right)
-        0x6E -> udiv(left, right)
-        0x6F -> irem(left, right)
-        0x70 -> urem(left, right)
-        0x71 -> left and right
-        0x72 -> left or right
-        0x73 -> left xor right
-        0x74 -> ishl(left, right)
-        0x75 -> isr(left, right)
-        0x76 -> ushr(left, right)
-        0x77 -> rotl(left, right)
-        0x78 -> rotr(left, right)
-        else -> error("opcode 0x${opcode.toString(16)} is not an i32 binary operation")
-    }
-
     /**
      * Kept inline so the dominant scalar opcodes stay inside the straight-line
      * loop instead of crossing the large general-dispatch method twice.
@@ -2436,6 +2430,11 @@ public class Interpreter : ResumableMachine {
                 exceptionHandler = exceptionHandler,
             ),
         )
+        // Try a self-contained loop once when entering it. A backedge
+        // inside a larger unsupported loop should not retry the planner.
+        if (kind == ControlKind.Loop && parameterCount == 0 && resultCount == 0 && body.size >= 5) {
+            runI32Entry(frame.instance.store, frame, frame.controls.last())
+        }
     }
 
     private fun branch(store: Store, frame: GuestCallFrame, depth: Int): Boolean {
