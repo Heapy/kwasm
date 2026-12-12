@@ -2,21 +2,8 @@
 
 import argparse
 from pathlib import Path
-import xml.etree.ElementTree as ET
 
-from pinned_wasm import inventory
-
-
-def test_output(target, test_class):
-    if target == "linuxArm64":
-        # This cross-compiled binary runs directly, without a Gradle test task.
-        return Path("artifacts/linux-arm64.log").read_text()
-
-    directory = Path("wasm-tck/build/test-results") / target
-    reports = list(directory.glob(f"TEST-*{test_class}*Test.xml"))
-    if len(reports) != 1:
-        raise SystemExit(f"{target}: expected one {test_class} report, found {len(reports)}")
-    return ET.parse(reports[0]).findtext("system-out") or ""
+from pinned_wasm import inventory, test_output
 
 
 def verify_conversion():
