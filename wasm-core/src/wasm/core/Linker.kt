@@ -227,19 +227,7 @@ public class Linker {
         expected: TableType,
         actual: TableInstance,
     ) {
-        val limits = expected.limits
-        val maximumMatches =
-            limits.max == null || actual.max?.toULong()?.let { it <= limits.max } == true
-        if (
-            !valueTypesEquivalent(
-                module,
-                expected.element,
-                actual.typeContext,
-                actual.elementType,
-            ) ||
-            actual.size.toULong() < limits.min ||
-            !maximumMatches
-        ) {
+        if (!actual.matchesImport(expected, module)) {
             incompatible(import, "table type $expected", "runtime table")
         }
     }

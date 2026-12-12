@@ -10,10 +10,12 @@ import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.WasmInstantiationException
 import io.heapy.kwasm.WasmTrap
+import io.heapy.kwasm.binary.ByteReader
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ModuleDecoder
 import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
@@ -211,22 +213,23 @@ public class WastRunner(
         }
     }
 
-    private fun decode(filename: String): Module = Module.decode(assets.load(filename), specLimits)
+    private fun decode(filename: String): Module =
+        ModuleDecoder(ByteReader(assets.load(filename)), specLimits).decodeWithTableLimit(ULong.MAX_VALUE)
 
     private fun instantiateForScript(module: Module, store: Store): Instance {
-        // Accept large declarations for validation, but keep the normal host
-        // allocation bound when an instance would actually create the table.
-        if (module.tables.any { it.type.limits.min > tableAllocationLimit }) {
+        // Validate the full address space but never allocate these theoretical maxima.
+        if (module.memories.any { it.type.limits.min > allocationLimits.maxMemoryPages.toULong() }) {
+            throw TckAssertionFailure("memory minimum exceeds the harness allocation limit")
+        }
+        if (module.tables.any { it.type.limits.min > allocationLimits.maxTableElements.toULong() }) {
             throw TckAssertionFailure("table minimum exceeds the harness allocation limit")
         }
         return linker.instantiate(module, registry, store)
     }
 
     private companion object {
-        // The script corpus validates declarations up to the Wasm32 table
-        // bound without instantiating the maximum-sized definition.
-        val specLimits = ModuleValidationLimits(maxTableElements = UInt.MAX_VALUE.toLong())
-        val tableAllocationLimit = ModuleValidationLimits().maxTableElements.toULong()
+        val allocationLimits = ModuleValidationLimits()
+        val specLimits = ModuleValidationLimits(maxMemoryPages = Long.MAX_VALUE)
     }
 
     private fun assertMalformedText(bytes: ByteArray) {

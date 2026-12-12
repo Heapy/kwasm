@@ -9,6 +9,7 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.TableType
+import io.heapy.kwasm.binary.valueTypesEquivalent
 
 /**
  * A linear memory instance. Backed by a growable [ByteArray].
@@ -154,7 +155,10 @@ public class TableInstance(
         get() = entries.copyOf()
     public var size: Int = minimum
         private set
-    public val max: Int? = initial.limits.max?.let { maximum ->
+    private val declaredMaximum: ULong? = initial.limits.max
+
+    /** Maximum representable by the backing array. Linking uses the full declared bound. */
+    public val max: Int? = declaredMaximum?.let { maximum ->
         minOf(maximum, Int.MAX_VALUE.toULong()).toInt()
     }
 
@@ -162,6 +166,14 @@ public class TableInstance(
         require(elementType.heap !is HeapType.Index || typeContext != null) {
             "a table with concrete element type $elementType requires its defining module"
         }
+    }
+
+    internal fun matchesImport(expected: TableType, module: Module): Boolean {
+        val limits = expected.limits
+        return indexType == limits.indexType &&
+            size.toULong() >= limits.min &&
+            (limits.max == null || declaredMaximum != null && declaredMaximum <= limits.max) &&
+            valueTypesEquivalent(module, expected.element, typeContext, elementType)
     }
 
     public fun get(i: Int): Value.Ref {

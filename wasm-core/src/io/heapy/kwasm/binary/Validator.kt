@@ -49,7 +49,11 @@ public object ModuleValidator {
         module: Module,
         limits: ModuleValidationLimits = ModuleValidationLimits(),
     ) {
-        Validator(module, limits).validate()
+        validate(module, limits, limits.maxTableElements.toULong())
+    }
+
+    internal fun validate(module: Module, limits: ModuleValidationLimits, maxTableElements: ULong) {
+        Validator(module, limits, maxTableElements).validate()
     }
 }
 
@@ -88,6 +92,7 @@ private data class ValidatorBlockSignature(
 private class Validator(
     private val module: Module,
     private val limits: ModuleValidationLimits,
+    private val maxTableElements: ULong,
 ) {
     private val functionCount = module.importedFunctionCount + module.functions.size
 
@@ -346,17 +351,15 @@ private class Validator(
         if (max != null && min > max) invalid("$location minimum $min exceeds maximum $max")
 
         if (isMemory) {
-            checkUnsignedLimit("memory pages", min, limits.maxMemoryPages, location)
-            if (max != null) checkUnsignedLimit("memory pages", max, limits.maxMemoryPages, location)
-            if (
-                value.indexType == IndexType.I32 &&
-                (min > WASM32_MAX_MEMORY_PAGES || (max ?: 0uL) > WASM32_MAX_MEMORY_PAGES)
-            ) {
-                invalid("$location exceeds the WebAssembly i32 memory maximum of $WASM32_MAX_MEMORY_PAGES pages")
+            val bound = if (value.indexType == IndexType.I32) WASM32_MAX_MEMORY_PAGES else WASM64_MAX_MEMORY_PAGES
+            checkUnsignedLimit("memory pages", min, limits.maxMemoryPages.toULong(), location)
+            if (max != null) checkUnsignedLimit("memory pages", max, limits.maxMemoryPages.toULong(), location)
+            if (min > bound || (max ?: 0uL) > bound) {
+                invalid("$location exceeds the WebAssembly ${value.indexType.name.lowercase()} memory maximum of $bound pages")
             }
         } else {
-            checkUnsignedLimit("table elements", min, limits.maxTableElements, location)
-            if (max != null) checkUnsignedLimit("table elements", max, limits.maxTableElements, location)
+            checkUnsignedLimit("table elements", min, maxTableElements, location)
+            if (max != null) checkUnsignedLimit("table elements", max, maxTableElements, location)
             if (
                 value.indexType == IndexType.I32 &&
                 (min > WASM32_MAX_TABLE_ELEMENTS || (max ?: 0uL) > WASM32_MAX_TABLE_ELEMENTS)
@@ -723,15 +726,14 @@ private class Validator(
     private fun checkUnsignedLimit(
         name: String,
         actual: ULong,
-        maximum: Long,
+        maximum: ULong,
         location: String? = null,
     ) {
-        val maximumUnsigned = maximum.toULong()
-        if (actual > maximumUnsigned) {
+        if (actual > maximum) {
             throw LimitExceeded(
                 name,
-                if (actual > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else actual.toLong(),
-                maximum,
+                minOf(actual, Long.MAX_VALUE.toULong()).toLong(),
+                minOf(maximum, Long.MAX_VALUE.toULong()).toLong(),
                 location,
             )
         }
@@ -1982,6 +1984,7 @@ private class Validator(
 
     private companion object {
         val WASM32_MAX_MEMORY_PAGES: ULong = 65_536uL
+        val WASM64_MAX_MEMORY_PAGES: ULong = 1uL shl 48
         val WASM32_MAX_TABLE_ELEMENTS: ULong = UInt.MAX_VALUE.toULong()
 
         fun saturatingAdd(left: Long, right: Long): Long =

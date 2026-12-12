@@ -115,6 +115,22 @@ class HarnessTest {
     }
 
     @Test
+    fun fullAddressWidthDeclarationsStillRespectTheHarnessAllocationBounds() = runBlocking {
+        val header = byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
+        val table64 = header + byteArrayOf(4, 13, 1, 0x70, 4) + ByteArray(9) { -1 } + byteArrayOf(1)
+        val memory64 = header + byteArrayOf(5, 9, 1, 4) + ByteArray(6) { -128 } + byteArrayOf(0x40)
+        for (binary in listOf(table64, memory64)) {
+            val commands = listOf(
+                WastCommand.ModuleDefinition(1, "large.wasm", null),
+                WastCommand.ModuleInstance(2, null, null),
+            )
+            val report = WastRunner(TckAssetLoader { binary }).run(WastScript("width.wast", commands))
+            assertEquals(listOf(TckOutcome.Passed, TckOutcome.Failed), report.results.map { it.outcome })
+            assertTrue(report.results.last().detail.orEmpty().contains("allocation limit"))
+        }
+    }
+
+    @Test
     fun runnerRethrowsCoroutineCancellation() = runBlocking {
         val cancellation = CancellationException("cancelled by test")
         val script = WastScript(

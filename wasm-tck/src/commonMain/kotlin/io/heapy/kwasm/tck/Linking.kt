@@ -182,6 +182,7 @@ private fun spectestModule(): TckRegisteredModule {
     val f64 = GlobalInstance(GlobalType(ValType.F64, Mutability.CONST)).apply { init(Value.F64(666.6)) }
     val memory = MemoryInstance(MemoryType(Limits(1u, 2u, indexType = IndexType.I32)))
     val table = TableInstance(TableType(FuncRefType, Limits(10u, 20u)))
+    val table64 = TableInstance(TableType(FuncRefType, Limits(10u, 20u, indexType = IndexType.I64)))
 
     fun print(params: List<io.heapy.kwasm.binary.ValType>): TckExtern.Function =
         TckExtern.Function(FuncType(params, emptyList())) { emptyList() }
@@ -201,6 +202,7 @@ private fun spectestModule(): TckRegisteredModule {
             "global_f64" to TckExtern.Global(f64),
             "memory" to TckExtern.Memory(memory),
             "table" to TckExtern.Table(table),
+            "table64" to TckExtern.Table(table64),
         ),
     )
 }
