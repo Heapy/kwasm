@@ -42,6 +42,7 @@ public open class Snapshot64MiBBenchmark {
             sourceInstance.invoke("spin")
         }
         pause.awaitPaused()
+        sourceStore.awaitSnapshotCapturable()
         encodedSnapshot = KwasmSnapshot.capture(sourceInstance)
         check(sourceInstance.memories.single().byteSize == CAPTURED_MEMORY_BYTES)
     }

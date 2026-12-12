@@ -13,6 +13,7 @@ import io.heapy.kwasm.InstanceScopedHostSnapshotParticipant
 import io.heapy.kwasm.PauseHandle
 import io.heapy.kwasm.ResolvedImports
 import io.heapy.kwasm.RuntimeInstanceSnapshot
+import io.heapy.kwasm.RuntimeMemorySnapshot
 import io.heapy.kwasm.RuntimeStoreSnapshot
 import io.heapy.kwasm.SnapshotFormatException
 import io.heapy.kwasm.SnapshotModuleMismatch
@@ -62,6 +63,7 @@ class SnapshotTest {
 
         val invocation = async { instance.invoke("run") }
         store.status.first { it == StoreStatus.InHostImport }
+        store.awaitSnapshotCapturable()
         val hooks = integerHooks()
         val encoded = KwasmSnapshot.capture(instance, hooks)
         val header = KwasmSnapshot.inspect(encoded)
@@ -117,7 +119,12 @@ class SnapshotTest {
         val pause = sourceStore.requestPause()
         val invocation = async { source.invoke("run") }
         pause.awaitPaused()
+        sourceStore.awaitSnapshotCapturable()
         val encoded = KwasmSnapshot.capture(source)
+        val count = KwasmSnapshot.inspect(encoded).sectionCount
+        assertFailsWith<SnapshotStateException> {
+            KwasmSnapshot.capture(source, limits = SnapshotLimits(maxSections = count - 1))
+        }
         invocation.cancelAndJoin()
 
         val targetStore = snapshotStore()
@@ -205,6 +212,7 @@ class SnapshotTest {
         coroutineScope {
             val invocation = async { source.invoke("run") }
             sourceStore.status.first { it == StoreStatus.WaitingForFuel }
+            sourceStore.awaitSnapshotCapturable()
             val encoded = KwasmSnapshot.capture(source)
             invocation.cancelAndJoin()
 
@@ -284,12 +292,135 @@ class SnapshotTest {
         instance.globals[0].set(Value.Ref.Extern(9))
         val invocation = async { instance.invoke("run") }
         store.status.first { it == StoreStatus.InHostImport }
+        store.awaitSnapshotCapturable()
 
         val failure = assertFailsWith<SnapshotStateException> {
             KwasmSnapshot.capture(instance)
         }
         assertTrue(failure.message.orEmpty().contains("SnapshotHooks"))
         invocation.cancelAndJoin()
+    }
+
+    @Test
+    fun capturedMemoryCanBeCopiedWithoutSharingMutableStorage() {
+        val bytes = byteArrayOf(88, 1, 2, 3, 99)
+        val memory = RuntimeMemorySnapshot(bytes, 1, 4)
+        val memories = mutableListOf(memory)
+        val state = RuntimeInstanceSnapshot(memories, emptyList(), emptyList(), emptyList(), emptyList())
+        bytes.fill(0)
+        memories.clear()
+        memory.bytes().fill(42)
+        val destination = ByteArray(5) { -1 }
+        state.memories.single().copyInto(destination, 1)
+        assertContentEquals(byteArrayOf(-1, 1, 2, 3, -1), destination)
+        destination.fill(0)
+        assertContentEquals(byteArrayOf(1, 2, 3), memory.bytes())
+    }
+
+    @Test
+    fun multipleMemoriesKeepTheirWireLayoutAndExactEncodingLimits(): Unit = runBlocking {
+        val module = Module.decode(
+            WatComposer.compose(
+                """(module (memory 1 2) (memory 0 1) (memory 1 1)
+                    (func (export "run") (result i32) i32.const 77))""",
+            ),
+        )
+        val store = snapshotStore()
+        val instance = Instance(store, module, ResolvedImports())
+        val first = instance.memories[0].data()
+        val third = instance.memories[2].data()
+        first[0] = 17
+        first[first.lastIndex] = 18
+        third[0] = 19
+        third[third.lastIndex] = 20
+        val pause = store.requestPause()
+        val invocation = async { instance.invoke("run") }
+        pause.awaitPaused()
+        store.awaitSnapshotCapturable()
+        val encoded = KwasmSnapshot.capture(instance)
+        val payload = sectionPayloadOffset(encoded, 2)
+        val size = 4 + 8 * 3 + first.size + third.size
+        assertEquals(size.toLong(), littleU64(encoded, payload - 8))
+        assertEquals(first.size.toLong(), littleU64(encoded, payload + 4))
+        val firstStart = payload + 12
+        val firstEnd = firstStart + first.size
+        assertContentEquals(first, encoded.copyOfRange(firstStart, firstEnd))
+        assertEquals(0L, littleU64(encoded, firstEnd))
+        assertEquals(third.size.toLong(), littleU64(encoded, firstEnd + 8))
+        assertContentEquals(third, encoded.copyOfRange(firstEnd + 16, payload + size))
+        assertEquals(payload + size + 12, sectionPayloadOffset(encoded, 3))
+
+        val exact = SnapshotLimits(
+            maxSnapshotBytes = encoded.size,
+            maxSections = KwasmSnapshot.inspect(encoded).sectionCount,
+            maxSectionBytes = size,
+            maxTotalMemoryBytes = first.size.toLong() + third.size,
+        )
+        assertContentEquals(encoded, KwasmSnapshot.capture(instance, limits = exact))
+        for (limit in listOf(
+            exact.copy(maxSnapshotBytes = encoded.size - 1),
+            exact.copy(maxSectionBytes = size - 1),
+            exact.copy(maxTotalMemoryBytes = exact.maxTotalMemoryBytes - 1),
+            exact.copy(maxMemories = 2),
+            exact.copy(maxSnapshotBytes = size),
+            exact.copy(maxSections = exact.maxSections - 1),
+        )) {
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.capture(instance, limits = limit) }
+            assertFailsWith<SnapshotFormatException> {
+                KwasmSnapshot.restore(encoded, module, snapshotStore(), limits = limit)
+            }
+        }
+        first.fill(0)
+        third.fill(0)
+        pause.resume()
+        assertEquals(listOf(Value.I32(77)), invocation.await())
+        val restored = KwasmSnapshot.restore(encoded, module, snapshotStore(), limits = exact)
+        encoded.fill(0)
+        assertEquals(17, restored.memories[0].loadByte(0))
+        assertEquals(18, restored.memories[0].loadByte(first.lastIndex.toLong()))
+        assertEquals(0, restored.memories[1].byteSize)
+        assertEquals(19, restored.memories[2].loadByte(0))
+        assertEquals(20, restored.memories[2].loadByte(third.lastIndex.toLong()))
+        assertEquals(listOf(Value.I32(77)), restored.resume())
+    }
+
+    @Test
+    fun restoringGrownMemoryReplacesExistingViewsAndKeepsRestoresIndependent(): Unit = runBlocking {
+        val module = Module.decode(
+            WatComposer.compose(
+                """(module (memory 1 3) (func (export "run") (result i32) memory.size))""",
+            ),
+        )
+        val store = snapshotStore()
+        val instance = Instance(store, module, ResolvedImports())
+        val source = instance.memories.single()
+        assertEquals(1, source.grow(1))
+        val last = source.byteSize - 1
+        source.storeByte(last.toLong(), 91)
+        val pause = store.requestPause()
+        val invocation = async { instance.invoke("run") }
+        pause.awaitPaused()
+        store.awaitSnapshotCapturable()
+        val bytes = KwasmSnapshot.capture(instance)
+        pause.resume()
+        assertEquals(listOf(Value.I32(2)), invocation.await())
+        source.storeByte(last.toLong(), 0)
+
+        val target = Instance(snapshotStore(), module, ResolvedImports())
+        val memory = target.memories.single()
+        assertEquals(1, memory.grow(1))
+        val oldView = memory.data()
+        oldView[last] = 23
+        KwasmSnapshot.restore(bytes, target)
+        val fresh = KwasmSnapshot.restore(bytes, module, snapshotStore())
+        bytes.fill(0)
+        assertEquals(23, oldView[last].toInt())
+        oldView.fill(0)
+        assertEquals(91, memory.loadByte(last.toLong()))
+        memory.storeByte(last.toLong(), 0)
+        assertEquals(91, fresh.memories.single().loadByte(last.toLong()))
+        assertEquals(listOf(Value.I32(2)), target.resume())
+        assertEquals(listOf(Value.I32(2)), fresh.resume())
     }
 
     @Test
@@ -512,6 +643,7 @@ class SnapshotTest {
         )
         val invocation = async { source.invoke("run") }
         sourceStore.status.first { it == StoreStatus.InHostImport }
+        sourceStore.awaitSnapshotCapturable()
         val encoded = KwasmSnapshot.capture(source)
         invocation.cancelAndJoin()
 
@@ -580,6 +712,7 @@ class SnapshotTest {
         val invocation = async { source.invoke("run") }
         val pause = pauseListener.pause.await()
         pause.awaitPaused()
+        sourceStore.awaitSnapshotCapturable()
         assertEquals(StoreStatus.Paused, sourceStore.status.value)
         val encoded = KwasmSnapshot.capture(source)
         invocation.cancelAndJoin()
@@ -627,6 +760,7 @@ class SnapshotTest {
             kotlinx.coroutines.currentCoroutineContext(),
         ).async { instance.invoke("run") }
         store.status.first { it == StoreStatus.InHostImport }
+        store.awaitSnapshotCapturable()
         val encoded = KwasmSnapshot.capture(instance, integerHooks())
         invocation.cancelAndJoin()
         return encoded

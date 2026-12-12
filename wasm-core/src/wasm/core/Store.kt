@@ -1077,6 +1077,17 @@ public class Store(
     public fun <T> captureSnapshotState(
         instance: Instance,
         capture: (RuntimeStoreSnapshot) -> T,
+    ): T = captureSnapshotState(instance, beforeCopy = {}, capture = capture)
+
+    /**
+     * Run codec limit checks under the same execution gate as the copy.
+     * [beforeCopy] may reject an oversized instance without allocating its snapshot.
+     */
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun <T> captureSnapshotState(
+        instance: Instance,
+        beforeCopy: () -> Unit,
+        capture: (RuntimeStoreSnapshot) -> T,
     ): T {
         requireOwned(instance)
         if (!executionGate.tryAcquireCapture()) {
@@ -1092,6 +1103,7 @@ public class Store(
                         "snapshot requires Paused, WaitingForFuel, or a parked host import",
                 )
             }
+            beforeCopy()
             snapshotCaptureActive = true
             return capture(copySnapshotState(instance))
         } finally {
@@ -1192,6 +1204,16 @@ public class Store(
         hostSnapshots: List<RuntimeHostSnapshot>,
         hooks: HostSnapshotHooks?,
     ) {
+        restoreWithHostState(instance, snapshot, hostSnapshots, hooks, freshInstance = false)
+    }
+
+    private fun restoreWithHostState(
+        instance: Instance,
+        snapshot: RuntimeStoreSnapshot,
+        hostSnapshots: List<RuntimeHostSnapshot>,
+        hooks: HostSnapshotHooks?,
+        freshInstance: Boolean,
+    ) {
         validateSnapshotForRestore(instance, snapshot)
         val hostRestore = prepareHostSnapshotRestore(
             snapshots = hostSnapshots,
@@ -1200,7 +1222,7 @@ public class Store(
         )
         try {
             hostRestore.commit()
-            installRuntimeSnapshot(instance, snapshot)
+            installRuntimeSnapshot(instance, snapshot, freshInstance)
         } catch (failure: Throwable) {
             poison()
             throw failure
@@ -1228,11 +1250,12 @@ public class Store(
         }
         val instance = Instance(this, module, imports)
         try {
-            restoreSnapshotState(
+            restoreWithHostState(
                 instance = instance,
                 snapshot = snapshot,
                 hostSnapshots = emptyList(),
                 hooks = null,
+                freshInstance = true,
             )
             return instance
         } catch (failure: Throwable) {
@@ -1260,8 +1283,9 @@ public class Store(
     private fun installRuntimeSnapshot(
         instance: Instance,
         snapshot: RuntimeStoreSnapshot,
+        freshInstance: Boolean = false,
     ) {
-        instance.restoreRuntimeSnapshot(snapshot.instance)
+        instance.restoreRuntimeSnapshot(snapshot.instance, freshInstance)
         controller.restoreFuel(snapshot.fuel)
         clearGuestFrames()
         valueStack.clear()

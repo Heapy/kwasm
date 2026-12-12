@@ -104,16 +104,23 @@ public class RuntimeHostSnapshot(
  * Immutable bridge between the runtime and the optional `:snapshot` codec.
  *
  * These objects describe runtime state only; they deliberately do not define a
- * wire format. Byte arrays and mutable value payloads are copied at every
- * boundary so callers cannot mutate a suspended store through a snapshot view.
+ * wire format. Mutable input is copied on entry and no getter exposes the
+ * backing storage. Immutable snapshots can safely be shared across layers.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
-public class RuntimeMemorySnapshot(bytes: ByteArray) {
-    private val contents: ByteArray = bytes.copyOf()
+public class RuntimeMemorySnapshot(bytes: ByteArray, startIndex: Int, endIndex: Int) {
+    public constructor(bytes: ByteArray) : this(bytes, 0, bytes.size)
+
+    private val contents: ByteArray = bytes.copyOfRange(startIndex, endIndex)
 
     public val size: Int get() = contents.size
     public fun bytes(): ByteArray = contents.copyOf()
+
+    /** Copy into a caller-owned buffer without exposing the captured bytes. */
+    public fun copyInto(destination: ByteArray, destinationOffset: Int) {
+        contents.copyInto(destination, destinationOffset)
+    }
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -135,7 +142,7 @@ public class RuntimeInstanceSnapshot(
     dataSegments: List<ByteArray>,
 ) {
     public val memories: List<RuntimeMemorySnapshot> =
-        memories.map { RuntimeMemorySnapshot(it.bytes()) }
+        memories.toList()
     public val tables: List<RuntimeTableSnapshot> =
         tables.map { RuntimeTableSnapshot(it.values()) }
     private val globalValues: List<Value> = globals.map(::copySnapshotValue)
