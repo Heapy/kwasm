@@ -2,24 +2,24 @@ package io.heapy.kwasm.tck
 
 import io.heapy.kwasm.ArrayObject
 import io.heapy.kwasm.Instance
+import io.heapy.kwasm.InstantiationFailure
 import io.heapy.kwasm.LinkException
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.TrapKind
 import io.heapy.kwasm.UncaughtWasmException
 import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.Value
-import io.heapy.kwasm.WasmInstantiationException
 import io.heapy.kwasm.WasmTrap
 import io.heapy.kwasm.binary.ByteReader
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.HeapType
+import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleDecoder
 import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.binary.ValidationException
 import io.heapy.kwasm.binary.WasmDecodeException
 import io.heapy.kwasm.isNullRef
 import io.heapy.kwasm.wat.WatComposer
@@ -159,12 +159,11 @@ public class WastRunner(
                 val failure = captureFailure { executeAction(command.action) }
                 val trap = failure as? WasmTrap
                     ?: throw TckAssertionFailure("expected exhaustion, got ${failure.describe()}")
-                val exhaustionKind = trap.kind in setOf(
-                    TrapKind.CALL_STACK_EXHAUSTED,
-                    TrapKind.STACK_EXHAUSTED,
-                    TrapKind.OUT_OF_FUEL,
-                )
-                if (!exhaustionKind && !messageMatches(trap, command.text)) {
+                val exhaustionKind = when (trap.kind) {
+                    TrapKind.CALL_STACK_EXHAUSTED, TrapKind.STACK_EXHAUSTED, TrapKind.OUT_OF_FUEL -> true
+                    else -> false
+                }
+                if (!exhaustionKind || !messageMatches(trap, command.text)) {
                     throw TckAssertionFailure("expected exhaustion '${command.text}', got ${trap.message}")
                 }
             }
@@ -189,7 +188,7 @@ public class WastRunner(
             }
             is WastCommand.AssertInvalid -> {
                 val failure = captureFailure { decode(command.filename) }
-                if (failure !is ValidationException) {
+                if (failure !is InvalidModule) {
                     throw TckAssertionFailure("expected invalid module, got ${failure.describe()}")
                 }
             }
@@ -199,6 +198,17 @@ public class WastRunner(
                 if (failure !is LinkException) {
                     throw TckAssertionFailure("expected unlinkable module, got ${failure.describe()}")
                 }
+                // Compare the failed binding, independent of the wording of a linker diagnostic.
+                val namespace = failure.importModule?.let(registry::resolveImportModule)
+                val missing = namespace == null || failure.importName !in namespace.exports
+                val matched = when (command.text.normalizeDiagnostic()) {
+                    "unknown import" -> missing
+                    "incompatible import", "incompatible import type" -> !missing
+                    else -> false
+                }
+                if (!matched || failure.importModule == null || failure.importName == null) {
+                    throw TckAssertionFailure("expected '${command.text}', got ${failure.describe()}")
+                }
             }
             is WastCommand.AssertUninstantiable -> {
                 val module = decode(command.filename)
@@ -206,8 +216,13 @@ public class WastRunner(
                     val instance = instantiateForScript(module, store)
                     instance.runStart()
                 }
-                if (failure !is WasmTrap && failure !is WasmInstantiationException) {
-                    throw TckAssertionFailure("expected uninstantiable module, got ${failure.describe()}")
+                val trap = when (failure) {
+                    is WasmTrap -> failure
+                    is InstantiationFailure -> failure.cause as? WasmTrap
+                    else -> null
+                }
+                if (trap == null || !messageMatches(trap, command.text)) {
+                    throw TckAssertionFailure("expected initialization trap '${command.text}', got ${failure.describe()}")
                 }
             }
         }
@@ -545,26 +560,31 @@ private fun WastValue.v128Bytes(): ByteArray {
 }
 
 private fun messageMatches(failure: Throwable, expected: String): Boolean {
-    val normalizedExpected = expected.normalizeDiagnostic()
-    if (failure is WasmTrap) {
-        when (normalizedExpected) {
-            "out of bounds array access" -> return failure.kind == TrapKind.ARRAY_OUT_OF_BOUNDS
-            "null array reference", "null structure reference", "null i31 reference" ->
-                return failure.kind == TrapKind.NULL_REFERENCE
-        }
-    }
-    val candidates = buildList {
-        failure.message?.let(::add)
-        if (failure is WasmTrap) add(failure.kind.specMessage)
-    }
-    return candidates.any { candidate ->
-        val normalizedCandidate = candidate.normalizeDiagnostic()
-        normalizedCandidate.contains(normalizedExpected) || normalizedExpected.contains(normalizedCandidate)
+    if (failure is WasmTrap && expected == failure.kind.specMessage) return true
+    val text = expected.normalizeDiagnostic()
+    if (text.isEmpty()) return false
+    if (failure !is WasmTrap) return failure.message?.normalizeDiagnostic() == text
+    val kind = failure.kind
+    if (text == kind.specMessage) return true
+    // Upstream also uses a few shortened diagnostics. Restrict each to the
+    // corresponding traps, so guest names and error details cannot satisfy a test.
+    return when (text) {
+        "out of bounds array access" -> kind == TrapKind.ARRAY_OUT_OF_BOUNDS
+        "out of bounds" -> kind == TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS ||
+            kind == TrapKind.OUT_OF_BOUNDS_TABLE_ACCESS || kind == TrapKind.ARRAY_OUT_OF_BOUNDS
+        "null array reference", "null structure reference", "null i31 reference" ->
+            kind == TrapKind.NULL_REFERENCE
+        "cast" -> kind == TrapKind.CAST_FAILURE
+        "indirect call" -> kind == TrapKind.INDIRECT_CALL_TYPE_MISMATCH
+        else -> kind.specMessage == "uninitialized element" &&
+            text.substringBeforeLast(' ') == kind.specMessage && text.substringAfterLast(' ').toUIntOrNull() != null
     }
 }
 
+private val diagnosticSeparators = Regex("[^a-z0-9]+")
+
 private fun String.normalizeDiagnostic(): String = lowercase()
-    .replace(Regex("[^a-z0-9]+"), " ")
+    .replace(diagnosticSeparators, " ")
     .trim()
 
 private fun Throwable.describe(): String =

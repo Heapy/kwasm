@@ -7,8 +7,10 @@ import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.HeapType
+import io.heapy.kwasm.binary.LimitExceeded
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.RefType
+import io.heapy.kwasm.binary.UnsupportedFeature
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
@@ -22,6 +24,112 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class HarnessTest {
+    @Test
+    fun validButUnsupportedOrOverBudgetModulesCannotPassAnInvalidAssertion(): Unit = runBlocking {
+        val simd = WatComposer.compose("""(module (func (param v128)))""")
+        val manyLocals = byteArrayOf(
+            0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+            1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0,
+            // One function with 50,001 i32 locals.
+            10, 8, 1, 6, 1, 0xd1.toByte(), 0x86.toByte(), 3, 0x7f, 0x0b,
+        )
+        assertFailsWith<UnsupportedFeature> { Module.decode(simd) }
+        assertFailsWith<LimitExceeded> { Module.decode(manyLocals) }
+        val assets = mapOf("simd" to simd, "locals" to manyLocals)
+        val script = WastScript("invalid.wast", listOf(
+            WastCommand.AssertInvalid(1, "simd", "type mismatch"),
+            WastCommand.AssertInvalid(2, "locals", "type mismatch"),
+        ))
+        val report = WastRunner(TckAssetLoader { assets.getValue(it) }).run(script)
+        assertEquals(2, report.failed, report.toString())
+    }
+
+    @Test
+    fun instantiationAssertionsRequireTheExpectedTrapAfterSuccessfulLinking(): Unit = runBlocking {
+        val assets = mapOf(
+            "link" to WatComposer.compose("""(module (import "absent" "f" (func)))"""),
+            "start" to WatComposer.compose("""(module (func unreachable) (start 0))"""),
+            "data" to WatComposer.compose("""(module (memory 0) (data (i32.const 0) "x"))"""),
+        )
+        val commands = listOf(
+            WastCommand.AssertUninstantiable(1, "link", "unreachable"),
+            WastCommand.AssertUninstantiable(2, "start", "out of bounds memory access"),
+            WastCommand.AssertUninstantiable(3, "data", "unreachable"),
+            WastCommand.AssertUninstantiable(4, "start", "unreachable"),
+            WastCommand.AssertUninstantiable(5, "data", "out of bounds memory access"),
+            WastCommand.AssertUnlinkable(6, "link", "unknown import"),
+        )
+        val report = WastRunner(TckAssetLoader { assets.getValue(it) }).run(WastScript("start.wast", commands))
+        assertEquals(
+            listOf(1, 2, 3),
+            report.results.filter { it.outcome == TckOutcome.Failed }.map { it.line },
+            report.toString(),
+        )
+    }
+
+    @Test
+    fun unknownAndIncompatibleImportsAreDistinctFailures(): Unit = runBlocking {
+        val assets = mapOf(
+            "missing" to WatComposer.compose("""(module (import "spectest" "missing" (func)))"""),
+            "wrong-kind" to WatComposer.compose("""(module (import "spectest" "global_i32" (func)))"""),
+            "wrong-type" to WatComposer.compose("""(module (import "spectest" "print_i32" (func)))"""),
+        )
+        val commands = listOf(
+            WastCommand.AssertUnlinkable(1, "wrong-kind", "unknown import"),
+            WastCommand.AssertUnlinkable(2, "wrong-type", "unknown import"),
+            WastCommand.AssertUnlinkable(3, "missing", "incompatible import type"),
+            WastCommand.AssertUnlinkable(4, "wrong-kind", "incompatible import"),
+            WastCommand.AssertUnlinkable(5, "wrong-type", "incompatible import type"),
+            WastCommand.AssertUnlinkable(6, "missing", "unknown import"),
+        )
+        val report = WastRunner(TckAssetLoader { assets.getValue(it) }).run(WastScript("link.wast", commands))
+        assertEquals(
+            listOf(1, 2, 3),
+            report.results.filter { it.outcome == TckOutcome.Failed }.map { it.line },
+            report.toString(),
+        )
+    }
+
+    @Test
+    fun exhaustionMustMatchTheRequestedResource(): Unit = runBlocking {
+        val module = WatComposer.compose("""(module (func (export "f") unreachable))""")
+        val action = WastAction.Invoke(null, "f", emptyList())
+        val script = WastScript("exhaustion.wast", listOf(
+            WastCommand.Module(1, "module"),
+            WastCommand.AssertExhaustion(2, action, "call stack exhausted"),
+            WastCommand.AssertExhaustion(3, action, "out of fuel"),
+        ))
+        val report = WastRunner(
+            TckAssetLoader { module },
+            storeFactory = { Store(StoreConfig(fuelEnabled = true, initialFuel = 0)) },
+        ).run(script)
+        assertEquals(
+            listOf(2),
+            report.results.filter { it.outcome == TckOutcome.Failed }.map { it.line },
+            report.toString(),
+        )
+    }
+
+    @Test
+    fun trapMessagesCannotBeSatisfiedByAnEmptyStringOrArbitrarySubstring(): Unit = runBlocking {
+        val module = WatComposer.compose("""(module (func (export "boom") unreachable))""")
+        val action = WastAction.Invoke(null, "boom", emptyList())
+        val script = WastScript("traps.wast", listOf(
+            WastCommand.Module(1, "module"),
+            WastCommand.AssertTrap(2, action, ""),
+            WastCommand.AssertTrap(3, action, "reach"),
+            WastCommand.AssertTrap(4, action, "unreachable parent"),
+            WastCommand.AssertExhaustion(5, action, "unreachable"),
+            WastCommand.AssertTrap(6, action, "unreachable"),
+        ))
+        val report = WastRunner(TckAssetLoader { module }).run(script)
+        assertEquals(
+            listOf(2, 3, 4, 5),
+            report.results.filter { it.outcome == TckOutcome.Failed }.map { it.line },
+            report.toString(),
+        )
+    }
+
     @Test
     fun omittedReferenceResultsCheckNonNullShapeAndExplicitIdentitiesAreExact() {
         val array = Value.Ref.Gc(ArrayObject(null, 0, mutableListOf()))
