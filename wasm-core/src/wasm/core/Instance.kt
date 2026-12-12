@@ -434,7 +434,7 @@ public class Instance(
         }
 
         snapshot.memories.forEachIndexed { index, memory ->
-            memories[index].validateSnapshotBytes(memory.bytes())
+            memories[index].validateSnapshotMemory(memory)
         }
         snapshot.tables.forEachIndexed { index, table ->
             val values = table.values()
@@ -461,9 +461,9 @@ public class Instance(
         }
     }
 
-    internal fun restoreRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot) {
+    internal fun restoreRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot, freshInstance: Boolean) {
         snapshot.memories.forEachIndexed { index, memory ->
-            memories[index].restoreSnapshotBytes(memory.bytes())
+            memories[index].restoreSnapshotMemory(memory, freshInstance)
         }
         snapshot.tables.forEachIndexed { index, table ->
             tables[index].restoreSnapshotRefs(table.values())

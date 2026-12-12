@@ -104,12 +104,12 @@ internal object SnapshotBinary {
         writer.u64(flags)
         writer.utf8U16(WASM_RUNTIME_VERSION, limits.maxRuntimeVersionBytes, "runtime version")
         writer.bytes(sha256(instance.module.encodedBytes()))
-        writer.u16(
-            REQUIRED_SECTION_COUNT +
-                (if (graph.nodeCount > 0) 1 else 0) +
-                (if (hasCaughtExceptions) 1 else 0) +
-                (if (hostStates.isNotEmpty()) 1 else 0),
-        )
+        val sectionCount = REQUIRED_SECTION_COUNT +
+            (if (graph.nodeCount > 0) 1 else 0) +
+            (if (hasCaughtExceptions) 1 else 0) +
+            (if (hostStates.isNotEmpty()) 1 else 0)
+        checkSectionCount(sectionCount, limits)
+        writer.u16(sectionCount)
 
         writer.section(SECTION_CONFIGURATION) {
             u32(store.config.limits.maxFrames)
@@ -129,9 +129,8 @@ internal object SnapshotBinary {
         writer.section(SECTION_MEMORIES) {
             u32(state.instance.memories.size)
             state.instance.memories.forEach { memory ->
-                val bytes = memory.bytes()
-                u64(bytes.size.toULong())
-                bytes(bytes)
+                u64(memory.size.toULong())
+                memoryPayload(memory)
             }
         }
         writer.section(SECTION_TABLES) {
@@ -476,7 +475,7 @@ internal object SnapshotBinary {
                     "total memory bytes $total exceed limit ${limits.maxTotalMemoryBytes}",
                 )
             }
-            memories += RuntimeMemorySnapshot(reader.bytes(size, "memory $index bytes"))
+            memories += reader.memory(size, "memory $index bytes")
         }
         reader.requireEof("memories section")
         return memories
@@ -871,35 +870,66 @@ internal object SnapshotBinary {
         return a + b
     }
 
-    private fun validateEncodeLimits(
-        state: RuntimeStoreSnapshot,
+    fun checkInstanceLimits(instance: Instance, limits: SnapshotLimits) {
+        checkSectionCount(REQUIRED_SECTION_COUNT, limits)
+        checkStorageLimits(
+            instance.memories.size, instance.memories.sumOf { it.byteSize.toLong() },
+            instance.tables.size, instance.tables.sumOf { it.size.toLong() },
+            limits,
+        )
+    }
+
+    private fun checkSectionCount(count: Int, limits: SnapshotLimits) {
+        if (count > limits.maxSections) {
+            throw SnapshotStateException("section count $count exceeds limit ${limits.maxSections}")
+        }
+    }
+
+    private fun checkStorageLimits(
+        memoryCount: Int,
+        memoryBytes: Long,
+        tableCount: Int,
+        tableElements: Long,
         limits: SnapshotLimits,
     ) {
-        if (state.instance.memories.size > limits.maxMemories) {
-            throw SnapshotStateException(
-                "memory count ${state.instance.memories.size} exceeds limit ${limits.maxMemories}",
-            )
-        }
-        var memoryBytes = 0L
-        state.instance.memories.forEach { memory ->
-            memoryBytes = checkedAdd(memoryBytes, memory.size.toLong(), "total memory byte count")
+        if (memoryCount > limits.maxMemories) {
+            throw SnapshotStateException("memory count $memoryCount exceeds limit ${limits.maxMemories}")
         }
         if (memoryBytes > limits.maxTotalMemoryBytes) {
             throw SnapshotStateException(
                 "total memory bytes $memoryBytes exceed limit ${limits.maxTotalMemoryBytes}",
             )
         }
-        if (state.instance.tables.size > limits.maxTables) {
+        // The memory section has a u32 count followed by u64 lengths and data.
+        val sectionBytes = 4L + memoryCount * 8L + memoryBytes
+        if (sectionBytes > limits.maxSectionBytes) {
             throw SnapshotStateException(
-                "table count ${state.instance.tables.size} exceeds limit ${limits.maxTables}",
+                "memory section has $sectionBytes bytes; limit is ${limits.maxSectionBytes}",
             )
         }
-        val tableElements = state.instance.tables.sumOf { it.size.toLong() }
+        // Even before adding the other sections, this one needs its 12-byte header.
+        if (sectionBytes + 12 > limits.maxSnapshotBytes) {
+            throw SnapshotStateException("encoded snapshot exceeds maximum size ${limits.maxSnapshotBytes}")
+        }
+        if (tableCount > limits.maxTables) {
+            throw SnapshotStateException("table count $tableCount exceeds limit ${limits.maxTables}")
+        }
         if (tableElements > limits.maxTableElements) {
             throw SnapshotStateException(
                 "table element count $tableElements exceeds limit ${limits.maxTableElements}",
             )
         }
+    }
+
+    private fun validateEncodeLimits(
+        state: RuntimeStoreSnapshot,
+        limits: SnapshotLimits,
+    ) {
+        checkStorageLimits(
+            state.instance.memories.size, state.instance.memories.sumOf { it.size.toLong() },
+            state.instance.tables.size, state.instance.tables.sumOf { it.size.toLong() },
+            limits,
+        )
         if (state.instance.globals().size > limits.maxGlobals) {
             throw SnapshotStateException(
                 "global count exceeds limit ${limits.maxGlobals}",
@@ -1003,8 +1033,15 @@ private class SnapshotWriter(
     private val maximumSize: Int,
     private val maximumSectionSize: Int,
 ) {
+    // Keep length fields and small sections together. Linear memories are
+    // immutable and can go directly into the final array once its size is known.
+    private class Payload(val position: Int, val memory: RuntimeMemorySnapshot)
+
+    private val payloads = mutableListOf<Payload>()
+    private var payloadBytes = 0
     private var buffer = ByteArray(minOf(256, maximumSize))
     private var size = 0
+    private val encodedSize: Int get() = size + payloadBytes
 
     fun u8(value: Int) {
         require(value in 0..0xFF)
@@ -1042,6 +1079,13 @@ private class SnapshotWriter(
         size += value.size
     }
 
+    fun memoryPayload(memory: RuntimeMemorySnapshot) {
+        if (memory.size == 0) return
+        checkSize(memory.size)
+        payloads += Payload(size, memory)
+        payloadBytes += memory.size
+    }
+
     fun utf8U16(value: String, maximumBytes: Int, label: String) {
         val encoded = value.encodeToByteArray()
         if (encoded.size > maximumBytes || encoded.size > 0xFFFF) {
@@ -1058,9 +1102,9 @@ private class SnapshotWriter(
         u16(0)
         val lengthPosition = size
         u64(0uL)
-        val payloadStart = size
+        val payloadStart = encodedSize
         body()
-        val payloadSize = size - payloadStart
+        val payloadSize = encodedSize - payloadStart
         if (payloadSize > maximumSectionSize) {
             throw SnapshotStateException(
                 "section $id has $payloadSize bytes; limit is $maximumSectionSize",
@@ -1169,7 +1213,21 @@ private class SnapshotWriter(
         }
     }
 
-    fun toByteArray(): ByteArray = buffer.copyOf(size)
+    fun toByteArray(): ByteArray {
+        if (payloads.isEmpty()) return buffer.copyOf(size)
+        val output = ByteArray(encodedSize)
+        var from = 0
+        var to = 0
+        for (payload in payloads) {
+            buffer.copyInto(output, to, from, payload.position)
+            to += payload.position - from
+            from = payload.position
+            payload.memory.copyInto(output, to)
+            to += payload.memory.size
+        }
+        buffer.copyInto(output, to, from, size)
+        return output
+    }
 
     private fun patchU64(position: Int, value: ULong) {
         repeat(8) { shift ->
@@ -1177,12 +1235,16 @@ private class SnapshotWriter(
         }
     }
 
-    private fun ensure(additional: Int) {
-        if (additional < 0 || size > maximumSize - additional) {
+    private fun checkSize(additional: Int) {
+        if (additional < 0 || encodedSize > maximumSize - additional) {
             throw SnapshotStateException(
                 "encoded snapshot exceeds maximum size $maximumSize",
             )
         }
+    }
+
+    private fun ensure(additional: Int) {
+        checkSize(additional)
         val required = size + additional
         if (required <= buffer.size) return
         var capacity = maxOf(buffer.size, 1)
@@ -1281,6 +1343,13 @@ private class SnapshotReader(
             )
         }
         return count
+    }
+
+    fun memory(length: Int, label: String): RuntimeMemorySnapshot {
+        requireBytes(length, label)
+        val result = RuntimeMemorySnapshot(bytes, position, position + length)
+        position += length
+        return result
     }
 
     fun bytes(length: Int, label: String): ByteArray {

@@ -93,13 +93,13 @@ public class MemoryInstance(initial: MemoryType) {
         checkRange(addr, 1); bytes[addr.toInt()] = v.toByte()
     }
 
-    internal fun validateSnapshotBytes(snapshotBytes: ByteArray) {
-        if (snapshotBytes.size % PAGE_SIZE != 0) {
+    internal fun validateSnapshotMemory(snapshot: RuntimeMemorySnapshot) {
+        if (snapshot.size % PAGE_SIZE != 0) {
             throw SnapshotStateException(
-                "memory byte length ${snapshotBytes.size} is not a multiple of the $PAGE_SIZE-byte page size",
+                "memory byte length ${snapshot.size} is not a multiple of the $PAGE_SIZE-byte page size",
             )
         }
-        val pages = (snapshotBytes.size / PAGE_SIZE).toULong()
+        val pages = (snapshot.size / PAGE_SIZE).toULong()
         val maximum = maxPages ?: DEFAULT_MAX_PAGES
         if (pages < minimumPages || pages > maximum || pages > HARD_MAX_PAGES) {
             throw SnapshotStateException(
@@ -109,9 +109,15 @@ public class MemoryInstance(initial: MemoryType) {
         }
     }
 
-    internal fun restoreSnapshotBytes(snapshotBytes: ByteArray) {
-        validateSnapshotBytes(snapshotBytes)
-        bytes = snapshotBytes.copyOf()
+    internal fun restoreSnapshotMemory(snapshot: RuntimeMemorySnapshot, freshInstance: Boolean) {
+        validateSnapshotMemory(snapshot)
+        // Only a freshly instantiated module without imported memories has
+        // backing storage that no embedder can have obtained through data().
+        if (freshInstance && bytes.size == snapshot.size) {
+            snapshot.copyInto(bytes, 0)
+        } else {
+            bytes = snapshot.bytes()
+        }
         sizeInPages = (bytes.size / PAGE_SIZE).toULong()
     }
 
