@@ -512,6 +512,57 @@ class I32ProgramTest {
     }
 
     @Test
+    fun aNegativeEntryCannotHideAnotherInstanceAtTheSameIndex(): Unit = runBlocking {
+        val store = Store()
+        fun guest(increment: Int, eligible: Boolean): Instance {
+            val body = mutableListOf<Instr>(get(0))
+            repeat(if (eligible) 8 else 1) {
+                body += I32Const(increment)
+                body += Simple(0x6a)
+            }
+            return Instance(store, module(parameters = 1, body = body), ResolvedImports())
+        }
+        val first = guest(1, eligible = true)
+        val short = guest(2, eligible = false)
+        val last = guest(3, eligible = true)
+        assertEquals(listOf(Value.I32(10)), first.run(2))
+        val words = store.i32Plans.usedWords
+        assertTrue(words > 0)
+        assertEquals(listOf(Value.I32(4)), short.run(2))
+        assertEquals(words, store.i32Plans.usedWords)
+        repeat(3) {
+            assertEquals(listOf(Value.I32(26)), last.run(2))
+            assertEquals(listOf(Value.I32(4)), short.run(2))
+            assertEquals(listOf(Value.I32(10)), first.run(2))
+            assertEquals(2 * words, store.i32Plans.usedWords)
+        }
+    }
+
+    @Test
+    fun equalLengthLoopsInTheSameFunctionKeepSeparatePlansAfterSaturation(): Unit = runBlocking {
+        val body = buildList {
+            // Keep the entire function on the ordinary path, with individual eligible loops.
+            add(Instr.I64Const(0))
+            add(Instr.Drop())
+            for (step in 1..160) {
+                val loop = listOf(
+                    this@I32ProgramTest.get(0), I32Const(step), Simple(0x6a), set(0),
+                    I32Const(0), BrIf(0),
+                )
+                add(Loop(BlockType.Empty, loop))
+            }
+            add(this@I32ProgramTest.get(0))
+        }
+        val module = module(parameters = 1, body = body)
+        val ordinary = instance(module, observed)
+        val fast = instance(module)
+        for (value in listOf(0, -1, Int.MAX_VALUE)) {
+            assertEquals(ordinary.run(value), fast.run(value))
+        }
+        assertTrue(fast.store.i32Plans.usedWords in 1..MAX_I32_PLAN_WORDS_PER_STORE)
+    }
+
+    @Test
     fun isolatedLoopsKeepTheOuterStackAndWriteLocalsBackOnFallthrough(): Unit = runBlocking {
         val module = module(
             parameters = 1,

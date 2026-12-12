@@ -78,24 +78,38 @@ internal class I32PlanCache {
         val body: List<Instr>,
         val kind: ControlKind,
         val program: I32Program?,
+        val next: Entry?,
     )
 
-    private val entries = mutableListOf<Entry>()
+    private var buckets: Array<Entry?>? = null
+    private var size = 0
     var usedWords: Int = 0
         private set
 
     fun plan(frame: GuestCallFrame, control: GuestControlFrame): I32Program? {
-        for (i in entries.indices) {
-            val entry = entries[i]
+        // A module may have thousands of functions, including many that are
+        // ineligible. Keep a miss cheap even when the cache is full. Never
+        // hash the instruction tree itself, which can be arbitrarily deep.
+        val slot = frame.functionIndex and (MAX_CACHE_ENTRIES - 1)
+        var entry = buckets?.get(slot)
+        while (entry != null) {
             if (entry.instance === frame.instance && entry.index == frame.functionIndex &&
                 entry.body === control.body && entry.kind == control.kind
             ) return entry.program
+            entry = entry.next
         }
+        if (size >= MAX_CACHE_ENTRIES) return null
+        return insert(frame, control, slot)
+    }
+
+    private fun insert(frame: GuestCallFrame, control: GuestControlFrame, slot: Int): I32Program? {
         val remainingWords = MAX_I32_PLAN_WORDS_PER_STORE - usedWords
-        if (entries.size >= MAX_CACHE_ENTRIES || remainingWords <= 0) return null
+        if (remainingWords <= 0) return null
+        val entries = buckets ?: arrayOfNulls<Entry>(MAX_CACHE_ENTRIES).also { buckets = it }
         val program = planI32Body(frame, control)?.takeIf { it.storageWords <= remainingWords }
         if (program != null) usedWords += program.storageWords
-        entries += Entry(frame.instance, frame.functionIndex, control.body, control.kind, program)
+        entries[slot] = Entry(frame.instance, frame.functionIndex, control.body, control.kind, program, entries[slot])
+        size++
         return program
     }
 }
