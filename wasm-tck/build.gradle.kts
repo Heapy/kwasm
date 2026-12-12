@@ -18,6 +18,7 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
 import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
 import java.io.ByteArrayOutputStream
 import javax.inject.Inject
@@ -413,7 +414,6 @@ kotlin {
 
     sourceSets {
         commonMain {
-            resources.srcDir(layout.buildDirectory.dir("generated/tck"))
             dependencies {
                 implementation(project(":core"))
                 implementation(project(":test-support-wat"))
@@ -484,10 +484,6 @@ val generateWastJson = tasks.register<Wast2JsonTask>("generateWastJson") {
     wast2jsonArguments.convention(configuredWast2JsonArguments)
 }
 
-tasks.matching { it.name.endsWith("ProcessResources") }.configureEach {
-    dependsOn(generateWastJson)
-}
-
 val checkedInExclusionFiles = fileTree("src/commonMain/resources/exclusions") {
     include("*.txt")
 }
@@ -500,13 +496,10 @@ val configuredWasiTestsuite = providers.gradleProperty("kwasm.wasi.testsuiteDir"
 val configuredNativeCorpusTestTasks = setOf(
     "iosSimulatorArm64Test",
     "macosArm64Test",
-    "linuxArm64Test",
     "linuxX64Test",
 )
 
 tasks.named<Test>("jvmTest") {
-    dependsOn(generateWastJson)
-
     inputs.property(
         "kwasm.tck.corpusConfigured",
         configuredTckCorpus.map { true }.orElse(false),
@@ -520,11 +513,12 @@ tasks.named<Test>("jvmTest") {
     )
 
     if (configuredTckCorpus.isPresent) {
+        // The adapters read files directly. A normal build must not package
+        // the corpus or clear a configured test's inputs in another build.
         val generatedDirectory = generateWastJson.flatMap { it.outputDirectory }
         inputs.dir(generatedDirectory)
             .withPropertyName("kwasm.tck.generatedCorpus")
             .withPathSensitivity(PathSensitivity.RELATIVE)
-            .optional()
         systemProperty(
             "kwasm.tck.generatedDir",
             generatedDirectory.get().asFile.absolutePath,
@@ -551,57 +545,47 @@ tasks.named<Test>("jvmTest") {
     }
 }
 
+private fun KotlinNativeTest.corpusEnvironment(key: String, path: File) {
+    // simctl spawn only forwards variables with this prefix to its child.
+    val prefix = if (this is KotlinNativeSimulatorTest) "SIMCTL_CHILD_" else ""
+    environment(prefix + key, path.absolutePath)
+}
+
 tasks.withType<KotlinNativeTest>().configureEach {
-    if (name in configuredNativeCorpusTestTasks) {
-        dependsOn(generateWastJson)
-        inputs.property(
-            "kwasm.tck.corpusConfigured",
-            configuredTckCorpus.map { true }.orElse(false),
+    if (name !in configuredNativeCorpusTestTasks) return@configureEach
+    inputs.property(
+        "kwasm.tck.corpusConfigured",
+        configuredTckCorpus.map { true }.orElse(false),
+    )
+    if (configuredTckCorpus.isPresent) {
+        val generatedDirectory = generateWastJson.flatMap { it.outputDirectory }
+        inputs.dir(generatedDirectory)
+            .withPropertyName("kwasm.tck.generatedCorpus")
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.files(checkedInExclusionFiles)
+            .withPropertyName("kwasm.tck.exclusions")
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+        corpusEnvironment("KWASM_TCK_GENERATED_DIR", generatedDirectory.get().asFile)
+        corpusEnvironment(
+            "KWASM_TCK_EXCLUSIONS_DIR",
+            layout.projectDirectory.dir("src/commonMain/resources/exclusions").asFile,
         )
-        if (configuredTckCorpus.isPresent) {
-            val generatedDirectory = generateWastJson.flatMap { it.outputDirectory }
-            inputs.dir(generatedDirectory)
-                .withPropertyName("kwasm.tck.generatedCorpus")
-                .withPathSensitivity(PathSensitivity.RELATIVE)
-                .optional()
-            inputs.files(checkedInExclusionFiles)
-                .withPropertyName("kwasm.tck.exclusions")
-                .withPathSensitivity(PathSensitivity.RELATIVE)
-            environment(
-                "KWASM_TCK_GENERATED_DIR",
-                generatedDirectory.get().asFile.absolutePath,
-            )
-            environment(
-                "KWASM_TCK_EXCLUSIONS_DIR",
-                layout.projectDirectory
-                    .dir("src/commonMain/resources/exclusions")
-                    .asFile
-                    .absolutePath,
-            )
-        }
     }
 
+    inputs.property(
+        "kwasm.wasi.testsuiteConfigured",
+        configuredWasiTestsuite.map { true }.orElse(false),
+    )
     inputs.files(checkedInWasiExclusionFiles)
         .withPropertyName("kwasm.wasi.testsuiteExclusions")
         .withPathSensitivity(PathSensitivity.RELATIVE)
-    environment(
-        "KWASM_WASI_TESTSUITE_EXCLUSIONS",
-        preview1WasiExclusions.asFile.absolutePath,
-    )
-    // Host-native executables and the iOS simulator can consume the configured
-    // host corpus. Physical-device tests deliberately remain unconfigured.
-    if (name == "macosArm64Test") {
-        inputs.property(
-            "kwasm.wasi.testsuiteConfigured",
-            configuredWasiTestsuite.map { true }.orElse(false),
-        )
-        configuredWasiTestsuite.orNull?.let { configuredPath ->
-            val suiteRoot = rootProject.file(configuredPath)
-            inputs.dir(suiteRoot)
-                .withPropertyName("kwasm.wasi.testsuite")
-                .withPathSensitivity(PathSensitivity.RELATIVE)
-            environment("KWASM_WASI_TESTSUITE_DIR", suiteRoot.absolutePath)
-        }
+    configuredWasiTestsuite.orNull?.let { configuredPath ->
+        val suiteRoot = rootProject.file(configuredPath)
+        inputs.dir(suiteRoot)
+            .withPropertyName("kwasm.wasi.testsuite")
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+        corpusEnvironment("KWASM_WASI_TESTSUITE_EXCLUSIONS", preview1WasiExclusions.asFile)
+        corpusEnvironment("KWASM_WASI_TESTSUITE_DIR", suiteRoot)
     }
 }
 
