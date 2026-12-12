@@ -440,7 +440,7 @@ public class Instance(
                 "snapshot has ${snapshot.tables.size} tables; instance has ${tables.size}",
             )
         }
-        val snapshotGlobals = snapshot.globals()
+        val snapshotGlobals = snapshot.globals(this)
         if (snapshotGlobals.size != globals.size) {
             throw SnapshotStateException(
                 "snapshot has ${snapshotGlobals.size} globals; instance has ${globals.size}",
@@ -469,7 +469,7 @@ public class Instance(
                 if (saved.size != original.exprs.size) {
                     throw SnapshotStateException("element segment $index has the wrong number of values")
                 }
-                saved.values().forEachIndexed { slot, value ->
+                saved.values(this).forEachIndexed { slot, value ->
                     if (!value.matches(type, module)) {
                         throw SnapshotStateException("element segment $index value $slot does not match $type")
                     }
@@ -487,7 +487,7 @@ public class Instance(
             memories[index].validateSnapshotMemory(memory)
         }
         snapshot.tables.forEachIndexed { index, table ->
-            val values = table.values()
+            val values = table.values(this)
             tables[index].validateSnapshotRefs(values)
             values.forEachIndexed { elementIndex, value ->
                 validateSnapshotValue(value, "table $index element $elementIndex")
@@ -516,9 +516,9 @@ public class Instance(
             memories[index].restoreSnapshotMemory(memory, freshInstance)
         }
         snapshot.tables.forEachIndexed { index, table ->
-            tables[index].restoreSnapshotRefs(table.values())
+            tables[index].restoreSnapshotRefs(table.values(this))
         }
-        snapshot.globals().forEachIndexed { index, value ->
+        snapshot.globals(this).forEachIndexed { index, value ->
             globals[index].init(copySnapshotValue(value))
         }
         snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
@@ -526,7 +526,7 @@ public class Instance(
             val saved = snapshot.elementValues[index]
             elementSegments[index] = when {
                 dropped -> emptyArray()
-                saved != null -> saved.values().toTypedArray()
+                saved != null -> saved.values(this).toTypedArray()
                 // Validation restricts this path to local functions and nulls.
                 else -> evaluateElements(original, original.mode as ElementMode.Passive, ConstExprEvaluator(this))
             }
@@ -608,7 +608,9 @@ public class Instance(
                                         "type ${objectValue.typeIndex} has ${type.fields.size}",
                                 )
                             }
-                            objectValue.fields.forEachIndexed { index, fieldValue ->
+                            objectValue.fields.forEachIndexed { index, raw ->
+                                val fieldValue = raw.bindSnapshotFunction(this)
+                                if (fieldValue !== raw) objectValue.fields[index] = fieldValue
                                 val expected = type.fields[index].storage.snapshotValueType()
                                 if (!snapshotGraphValueMatches(fieldValue, expected)) {
                                     throw SnapshotStateException(
@@ -626,7 +628,9 @@ public class Instance(
                                     "$location refers to non-array type ${objectValue.typeIndex}",
                                 )
                             val expected = type.field.storage.snapshotValueType()
-                            objectValue.elements.forEachIndexed { index, element ->
+                            objectValue.elements.forEachIndexed { index, raw ->
+                                val element = raw.bindSnapshotFunction(this)
+                                if (element !== raw) objectValue.elements[index] = element
                                 if (!snapshotGraphValueMatches(element, expected)) {
                                     throw SnapshotStateException(
                                         "$location element $index has ${element.valueType()}, " +
@@ -649,6 +653,7 @@ public class Instance(
                         )
                     }
                     exception.tag = tags[tagIndex]
+                    exception.bindSnapshotFunctions(this)
                     val expected = exception.tag.type.params
                     if (exception.arguments.size != expected.size) {
                         throw SnapshotStateException(
@@ -686,6 +691,9 @@ public class Instance(
                 }
             }
             is Value.Ref.Func -> {
+                if (value.owner != null && value.owner !== this) {
+                    throw SnapshotStateException("$location refers to a function in a different instance")
+                }
                 if (value.index < -1 || value.index >= functionCount) {
                     throw SnapshotStateException(
                         "$location refers to function ${value.index}; function count is $functionCount",

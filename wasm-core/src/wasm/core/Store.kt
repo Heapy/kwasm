@@ -1355,11 +1355,11 @@ public class Store(
         controller.restoreFuel(snapshot.fuel)
         clearGuestFrames()
         valueStack.clear()
-        snapshot.valueStack().forEach(valueStack::addLast)
+        snapshot.valueStack(instance).forEach(valueStack::addLast)
         localStack.clear()
         snapshot.frames.forEachIndexed { index, frameSnapshot ->
             val type = instance.functionType(frameSnapshot.functionIndex)
-            val locals = frameSnapshot.locals()
+            val locals = frameSnapshot.locals(instance)
             val localsBase = localStack.size
             locals.forEach(localStack::addLast)
             frames.addLast(
@@ -1378,7 +1378,7 @@ public class Store(
             )
         }
         currentPendingImport = snapshot.pendingImport?.let {
-            PendingImport(it.functionIndex, it.arguments())
+            PendingImport(it.functionIndex, it.arguments(instance))
         }
         unsettledFuelBurn = 0
         fuelPendingCharge = false
@@ -1411,7 +1411,7 @@ public class Store(
                     "0..${config.checkpointInterval}",
             )
         }
-        val values = snapshot.valueStack()
+        val values = snapshot.valueStack(instance)
         if (values.size > config.limits.maxValueStackSlots) {
             throw SnapshotStateException(
                 "value stack has ${values.size} slots; limit is ${config.limits.maxValueStackSlots}",
@@ -1433,7 +1433,7 @@ public class Store(
                     "frame $frameIndex refers to non-local function ${frame.functionIndex}",
                 )
             val type = instance.functionType(frame.functionIndex)
-            val locals = frame.locals()
+            val locals = frame.locals(instance)
             val expectedLocalTypes = type.params + function.locals
             if (locals.size != expectedLocalTypes.size) {
                 throw SnapshotStateException(
@@ -1462,7 +1462,7 @@ public class Store(
                     "pending import function ${pending.functionIndex} is not an imported function",
                 )
             }
-            val arguments = pending.arguments()
+            val arguments = pending.arguments(instance)
             val type = instance.functionType(pending.functionIndex)
             if (arguments.size != type.params.size) {
                 throw SnapshotStateException(
