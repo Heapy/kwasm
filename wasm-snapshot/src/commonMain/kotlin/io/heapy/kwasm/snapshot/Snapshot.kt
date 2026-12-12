@@ -230,7 +230,7 @@ public object KwasmSnapshot {
                     "runtime $WASM_RUNTIME_VERSION",
             )
         }
-        val actualHash = sha256(module.encodedBytes())
+        val actualHash = module.encodedSha256()
         val expectedHash = decoded.header.moduleHash()
         if (!expectedHash.contentEquals(actualHash)) {
             throw SnapshotModuleMismatch(expectedHash, actualHash)
