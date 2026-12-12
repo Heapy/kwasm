@@ -7,7 +7,9 @@ internal class InstrWriter(
     private val out: BinaryWriter,
     private val composer: ModuleWriter,
 ) {
-    private val labels = ArrayDeque<String?>()
+    private class Label(val name: String?, var acceptsElse: Boolean)
+
+    private val labels = ArrayDeque<Label>()
     private val locals = IndexSpace("local")
 
     fun setLocals(bindings: List<Pair<String?, WatType>>) {
@@ -25,21 +27,28 @@ internal class InstrWriter(
                 is Node -> writeFolded(item)
                 is Str -> throw WatException("unexpected string at ${item.pos}")
                 is Sym -> when (val mnemonic = item.text) {
-                    "block", "loop", "if" -> {
+                    "block", "loop", "if", "try_table" -> {
                         val label = items.getOrNull(pos).identifier
                         if (label != null) pos++
                         val begin = pos
                         while (items.getOrNull(pos).isTypeUse()) pos++
-                        beginBlock(mnemonic, label, items.subList(begin, pos))
+                        val type = items.subList(begin, pos)
+                        val catchStart = pos
+                        if (mnemonic == "try_table") while (items.getOrNull(pos).isCatch()) pos++
+                        beginBlock(mnemonic, label, type, items.subList(catchStart, pos))
                     }
                     "else", "end" -> {
                         if (labels.size <= depth) throw WatException("unexpected $mnemonic")
                         val label = items.getOrNull(pos).identifier
                         if (label != null) {
-                            if (labels.last() != label) throw WatException("mismatched $mnemonic label $label")
+                            if (labels.last().name != label) throw WatException("mismatched $mnemonic label $label")
                             pos++
                         }
-                        if (mnemonic == "else") out.writeByte(0x05) else endBlock()
+                        if (mnemonic == "else") {
+                            if (!labels.last().acceptsElse) throw WatException("unexpected else")
+                            labels.last().acceptsElse = false
+                            out.writeByte(0x05)
+                        } else endBlock()
                     }
                     else -> {
                         val match = instruction(mnemonic)
@@ -108,7 +117,7 @@ internal class InstrWriter(
     private suspend fun DeepRecursiveScope<List<Sexpr>, Unit>.writeFolded(node: Node) {
         val items = node.items
         val mnemonic = items.firstOrNull().expectSymbol()
-        if (mnemonic == "block" || mnemonic == "loop" || mnemonic == "if") {
+        if (mnemonic == "block" || mnemonic == "loop" || mnemonic == "if" || mnemonic == "try_table") {
             val label = items.getOrNull(1).identifier
             val start = if (label != null) 2 else 1
             var pos = start
@@ -130,7 +139,9 @@ internal class InstrWriter(
                 }
                 if (pos != items.size) throw WatException("unexpected field after then/else")
             } else {
-                beginBlock(mnemonic, label, type)
+                val catchStart = pos
+                if (mnemonic == "try_table") while (items.getOrNull(pos).isCatch()) pos++
+                beginBlock(mnemonic, label, type, items.subList(catchStart, pos))
                 callRecursive(items.subList(pos, items.size))
             }
             endBlock()
@@ -147,15 +158,48 @@ internal class InstrWriter(
         writeMatched(match, items.subList(1, end))
     }
 
-    private fun beginBlock(kind: String, label: String?, type: List<Sexpr>) {
-        out.writeByte(when (kind) { "block" -> 0x02; "loop" -> 0x03; else -> 0x04 })
+    private fun Sexpr?.isCatch(): Boolean = when (head) {
+        "catch", "catch_ref", "catch_all", "catch_all_ref" -> true
+        else -> false
+    }
+
+    private fun beginBlock(
+        kind: String,
+        label: String?,
+        type: List<Sexpr>,
+        catches: List<Sexpr> = emptyList(),
+    ) {
+        out.writeByte(when (kind) {
+            "block" -> 0x02
+            "loop" -> 0x03
+            "try_table" -> 0x1f
+            else -> 0x04
+        })
         val result = (type.singleOrNull() as? Node)?.takeIf { it.head == "result" }
         when {
             type.isEmpty() || result?.items?.size == 1 -> out.writeByte(0x40)
             result?.items?.size == 2 -> out.writeValType(composer.valType(result.items[1]))
             else -> out.writeS64(composer.typeUse(type, allowNames = false).toUInt().toLong())
         }
-        labels.addLast(label)
+        if (kind == "try_table") {
+            out.writeU32Int(catches.size)
+            // Catch destinations are labels outside the new try body.
+            for (clause in catches) {
+                val parts = (clause as Node).items
+                val code = when (clause.head) {
+                    "catch" -> 0
+                    "catch_ref" -> 1
+                    "catch_all" -> 2
+                    else -> 3
+                }
+                val expected = if (code < 2) 3 else 2
+                if (parts.size != expected) throw WatException("invalid catch at ${clause.pos}")
+                out.writeByte(code)
+                if (code < 2) out.writeU32Int(composer.tags.resolve(parts[1]))
+                out.writeU32Int(resolveLabel(parts.last()))
+            }
+        }
+        labels.addLast(Label(label, kind == "if"))
     }
 
     private fun endBlock() {
@@ -166,7 +210,7 @@ internal class InstrWriter(
     private fun resolveLabel(item: Sexpr): Int {
         val name = item.identifier ?: return parseIndex(item.expectSymbol())
         for (i in labels.indices.reversed()) {
-            if (labels[i] == name) return labels.lastIndex - i
+            if (labels[i].name == name) return labels.lastIndex - i
         }
         throw WatException("unknown label $name")
     }
@@ -190,6 +234,7 @@ internal class InstrWriter(
                 out.writeByte(m.opcode).writeU32Int(index(composer.globals))
             MatchKind.CALL, MatchKind.RETURN_CALL, MatchKind.REF_FUNC ->
                 out.writeByte(m.opcode).writeU32Int(index(composer.functions))
+            MatchKind.THROW -> out.writeByte(m.opcode).writeU32Int(index(composer.tags))
             MatchKind.CALL_REF -> out.writeByte(m.opcode).writeU32Int(index(composer.typeIndices))
             MatchKind.BR, MatchKind.BR_IF ->
                 out.writeByte(m.opcode).writeU32Int(resolveLabel(args.first()))
@@ -278,7 +323,7 @@ internal enum class MatchKind {
     PLAIN, SATURATING, SELECT, I32_CONST, I64_CONST, F32_CONST, F64_CONST,
     LOCAL_GET, LOCAL_SET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET,
     BR, BR_IF, BR_TABLE, CALL, CALL_INDIRECT, RETURN_CALL, RETURN_CALL_INDIRECT,
-    REF_NULL, REF_FUNC, REF_IS_NULL, CALL_REF,
+    REF_NULL, REF_FUNC, REF_IS_NULL, CALL_REF, THROW,
     MEMORY_SIZE, MEMORY_GROW, MEMORY_COPY, MEMORY_FILL, MEMORY_INIT, DATA_DROP,
     TABLE_GET, TABLE_SET, TABLE_SIZE, TABLE_GROW, TABLE_FILL, TABLE_COPY, TABLE_INIT, ELEM_DROP,
     LOAD_STORE,
@@ -291,6 +336,8 @@ private fun buildMnemonicTable(): Map<String, Match> {
     // control
     plain("unreachable", 0x00); plain("nop", 0x01)
     plain("return", 0x0F)
+    t["throw"] = Match("throw", MatchKind.THROW, 0x08)
+    plain("throw_ref", 0x0a)
     plain("i32.clz", 0x67); plain("i32.ctz", 0x68); plain("i32.popcnt", 0x69)
     plain("i64.clz", 0x79); plain("i64.ctz", 0x7A); plain("i64.popcnt", 0x7B)
     // comparisons / arithmetic - i32

@@ -261,19 +261,29 @@ private fun composeTextModules(source: String, script: WastScript): Map<String, 
     val declarations = forms
         .filterIsInstance<Sexpr.Node>()
         .filter { (it.items.firstOrNull() as? Sexpr.Sym)?.text == "module" }
-    val commands = script.commands.filterIsInstance<WastCommand.Module>()
+        .filterNot { (it.items.getOrNull(1) as? Sexpr.Sym)?.text == "instance" }
+    val commands = script.commands.mapNotNull {
+        when (it) {
+            is WastCommand.Module -> it.filename
+            is WastCommand.ModuleDefinition -> it.filename
+            else -> null
+        }
+    }
     // A script containing only module fields has an implicit module.
     if (declarations.isEmpty() && commands.size == 1) {
-        return mapOf(commands.single().filename to WatComposer(Sexpr.Node(0, forms)).compose())
+        return mapOf(commands.single() to WatComposer(Sexpr.Node(0, forms)).compose())
     }
-    require(declarations.size == commands.size) { "Module count differs from the WABT manifest" }
+    require(declarations.size == commands.size) { "Module count differs from the converter manifest" }
     return buildMap {
-        for ((module, command) in declarations.zip(commands)) {
+        for ((declaration, filename) in declarations.zip(commands)) {
+            val module = if ((declaration.items.getOrNull(1) as? Sexpr.Sym)?.text == "definition") {
+                Sexpr.Node(declaration.pos, declaration.items.take(1) + declaration.items.drop(2))
+            } else declaration
             val first = (module.items.getOrNull(1) as? Sexpr.Sym)?.text
             val field = if (first?.startsWith("$") == true) 2 else 1
             val encoding = (module.items.getOrNull(field) as? Sexpr.Sym)?.text
             if (encoding == "binary" || encoding == "quote") continue
-            put(command.filename, WatComposer(module).compose())
+            put(filename, WatComposer(module).compose())
         }
     }
 }

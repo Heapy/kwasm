@@ -1,6 +1,7 @@
 # kwasm TCK harness
 
-The harness consumes the JSON and binary files produced by WABT `wast2json`.
+The harness consumes JSON and assets from WABT `wast2json` and wasm-tools
+`json-from-wast`.
 The upstream WebAssembly spec corpus is intentionally not vendored.
 
 Run the JVM adapter against an existing checkout:
@@ -11,14 +12,16 @@ Run the JVM adapter against an existing checkout:
   -Pkwasm.wabt.wast2json=/path/to/wast2json
 ```
 
-For the pinned `wg-3.0` top-level corpus, also select its checked-in
-whole-script converter manifest:
+For all 97 top-level `wg-3.0` scripts, add both of the following arguments.
+The helper downloads the pinned archive on macOS or Linux, checks its SHA-256
+and prints the path to the executable.
 
 ```shell
--Pkwasm.tck.converterExclusions=wg-3.0
+-Pkwasm.tck.converterExclusions=wg-3.0 \
+-Pkwasm.tck.wasmTools="$(bash scripts/prepare-wasm-tools.sh)"
 ```
 
-That manifest is not enabled for arbitrary corpus revisions. Without an
+The WABT issue list is specific to the pinned corpus. Without an
 explicit baseline, every discovered script must be accepted by the configured
 converter.
 
@@ -83,21 +86,20 @@ Every non-comment exclusion has the strict format
 `relative/test.wast[:command-line] https://issue-tracker/.../issues/123`; the
 build rejects untracked skips.
 
-Converter failures are a distinct boundary because no JSON manifest exists for
-the runner to load. The only whole-script converter skip list is
-`src/commonMain/resources/converter-exclusions/wabt.txt`. It contains exactly
-the eight `wg-3.0` scripts which the pinned WABT parser cannot consume:
+The converter issue list in `src/commonMain/resources/converter-exclusions/wabt.txt`
+names the eight `wg-3.0` scripts the pinned WABT parser cannot consume.
 `annotations.wast`, `instance.wast`, `memory.wast`, `ref_null.wast`,
 `table.wast`, `type-canon.wast`, `type-equivalence.wast`, and `type-rec.wast`.
-They are not converted and are not claimed as executed. Each entry points to
-the relevant WABT issue.
+The pinned workflow uses wasm-tools only for this list. Local runs that
+supply `kwasm.tck.converterExclusions` alone skip these scripts and report
+the reduced coverage in the conversion summary.
 
 `:tck:verifyWast2JsonExclusions` rejects malformed, duplicate, unsorted, or
 missing entries. With a corpus and converter configured, it also invokes the
 converter for every listed script and fails if any entry has become
 convertible. `:tck:generateWastJson` emits
-`build/generated/tck/_conversion-summary.txt`, explicitly listing every script
-that did not run.
+`build/generated/tck/_conversion-summary.txt` with counts by converter, the
+number of skipped scripts and links to the WABT issues.
 
 `WastRunner` itself is common Kotlin and accepts a `TckAssetLoader`, so platform
 test adapters decide how generated resources are loaded. The nightly
@@ -130,24 +132,25 @@ checkout:
 - WebAssembly spec tag `wg-3.0` at
   `9d36019973201a19f9c9ebb0f10828b2fe2374aa`
 - WABT at `11602da5423eb9c7517311ed01917ea231594170`
+- wasm-tools release `1.264.0` with per-platform archive checksums
 - wasi-testsuite at `caf3b66fa3457cc17156864d971387a7e9f5933b`
 
 Each build stages the 97 top-level `test/core` scripts. WABT converts 89.
-The other eight scripts have issue-backed parser exclusions and are probed
-on every conversion. Nested proposal directories fall outside this gate.
+wasm-tools converts the eight remaining scripts. The workflow rechecks
+that WABT still fails on each of them. Nested proposal directories fall outside this gate.
 
 The workflow runs both suites on JVM, Linux x64, Linux arm64, macOS arm64
 and the arm64 iOS simulator. It checks the following counts separately for
 each target with `scripts/verify-pinned-results.py`. A missing summary,
 partial run or unexpected exclusion fails the job.
 
-- 20,900 Wasm commands across all 89 generated manifests.
+- 21,228 Wasm commands across all 97 generated manifests.
 - All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures.
 
-For the pinned corpus, the JVM also runs the 20,900 commands a second time.
-The test composes 961 ordinary text modules with kwasm's WAT helper, including
+For the pinned corpus, the JVM also runs the 21,228 commands a second time.
+The test composes 1,036 text modules with kwasm's WAT helper, including
 the implicit module in `inline-module.wast`. Binary modules and assets for
-negative assertions still come from WABT. The second pass uses the same
+negative assertions still come from the reference converters. The second pass uses the same
 assertions and exclusions, with a separate count check.
 
 Gradle invokes the simulator through `simctl` and uses `SIMCTL_CHILD_` to

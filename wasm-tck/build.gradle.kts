@@ -123,6 +123,11 @@ abstract class Wast2JsonTask @Inject constructor(
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val converterExclusions: RegularFileProperty
 
+    @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val wasmToolsBinary: RegularFileProperty
+
     private val quotedInvalidModule = Regex(
         """\{"type":\s*"assert_invalid"[^\r\n]*"filename":\s*"([^"]+\.wat)"[^\r\n]*}""",
     )
@@ -154,11 +159,12 @@ abstract class Wast2JsonTask @Inject constructor(
         val scripts = ConverterExclusionManifest.requirePresent(exclusions, inputRoot)
         val excludedByScript = exclusions.associateBy(ConverterExclusion::script)
         var converted = 0
+        var fallback = 0
         scripts.entries
             .sortedBy { it.key }
             .forEach { (relativeScript, script) ->
                 val exclusion = excludedByScript[relativeScript]
-                if (exclusion != null) {
+                if (exclusion != null && !wasmToolsBinary.isPresent) {
                     logger.lifecycle(
                         "WABT converter exclusion: $relativeScript was not converted or executed " +
                             "(${exclusion.issueUrl})",
@@ -167,6 +173,16 @@ abstract class Wast2JsonTask @Inject constructor(
                 }
                 val json = outputRoot.resolve(relativeScript.removeSuffix(".wast") + ".json")
                 json.parentFile.mkdirs()
+                if (exclusion != null) {
+                    logger.lifecycle("Converting WABT exclusion $relativeScript with wasm-tools")
+                    execOperations.exec {
+                        executable = wasmToolsBinary.get().asFile.absolutePath
+                        args("json-from-wast", script.absolutePath, "-o", json.absolutePath)
+                        workingDir = json.parentFile
+                    }.assertNormalExitValue()
+                    fallback += 1
+                    return@forEach
+                }
                 execOperations.exec {
                     executable = wast2jsonExecutable.get()
                     args(script.absolutePath)
@@ -182,8 +198,11 @@ abstract class Wast2JsonTask @Inject constructor(
             buildString {
                 appendLine("WebAssembly spec converter summary")
                 appendLine("source scripts: ${scripts.size}")
-                appendLine("converted scripts: $converted")
-                appendLine("converter-excluded scripts (not executed): ${exclusions.size}")
+                appendLine("converted scripts: ${converted + fallback}")
+                appendLine("converted by WABT: $converted")
+                appendLine("converted by wasm-tools: $fallback")
+                appendLine("converter-excluded scripts (not executed): ${exclusions.size - fallback}")
+                if (exclusions.isNotEmpty()) appendLine("WABT parser issues:")
                 exclusions.forEach { exclusion ->
                     appendLine("  ${exclusion.script} ${exclusion.issueUrl}")
                 }
@@ -305,8 +324,8 @@ abstract class VerifyWast2JsonExclusionsTask @Inject constructor(
             }
         }
         logger.lifecycle(
-            "Verified ${entries.size} converter exclusion(s): every pinned script still " +
-                "fails conversion and will be reported as not executed.",
+            "Verified ${entries.size} converter exclusion(s): every listed script still " +
+                "fails conversion with the pinned WABT parser.",
         )
     }
 }
@@ -467,6 +486,9 @@ val generateWastJson = tasks.register<Wast2JsonTask>("generateWastJson") {
     }
     outputDirectory.set(layout.buildDirectory.dir("generated/tck"))
     wast2jsonExecutable.convention(configuredWast2Json)
+    providers.gradleProperty("kwasm.tck.wasmTools").orNull?.let { executable ->
+        wasmToolsBinary.set(rootProject.file(executable))
+    }
     providers.gradleProperty("kwasm.wabt.wast2json").orNull?.let { executablePath ->
         rootProject.file(executablePath).takeIf(File::isFile)?.let { converterFile ->
             wast2jsonBinary.set(converterFile)
