@@ -523,6 +523,13 @@ tasks.named<Test>("jvmTest") {
             "kwasm.tck.generatedDir",
             generatedDirectory.get().asFile.absolutePath,
         )
+        if (configuredConverterExclusions.orNull == "wg-3.0") {
+            val sources = rootProject.file(configuredTckCorpus.get())
+            inputs.dir(sources)
+                .withPropertyName("kwasm.tck.composerSources")
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+            systemProperty("kwasm.tck.composerSources", sources.absolutePath)
+        }
     }
 
     inputs.property(

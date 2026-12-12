@@ -653,7 +653,7 @@ class SnapshotTest {
     private fun straightLineModuleWat(): String =
         """
         (module
-          (global ${'$'}state (mut i32) (export "state") (i32.const 0))
+          (global ${'$'}state (export "state") (mut i32) (i32.const 0))
           (func (export "run") (result i32)
             i32.const 40
             i32.const 2
@@ -665,7 +665,7 @@ class SnapshotTest {
     private fun callModuleWat(): String =
         """
         (module
-          (global ${'$'}state (mut i32) (export "state") (i32.const 0))
+          (global ${'$'}state (export "state") (mut i32) (i32.const 0))
           (func ${'$'}increment (param i32) (result i32)
             local.get 0
             i32.const 1
@@ -680,7 +680,7 @@ class SnapshotTest {
     private fun loopModuleWat(): String =
         """
         (module
-          (global ${'$'}state (mut i32) (export "state") (i32.const 0))
+          (global ${'$'}state (export "state") (mut i32) (i32.const 0))
           (func (export "run") (result i32)
             (loop
               global.get ${'$'}state

@@ -144,6 +144,12 @@ partial run or unexpected exclusion fails the job.
 - 20,900 Wasm commands across all 89 generated manifests.
 - All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures.
 
+For the pinned corpus, the JVM also runs the 20,900 commands a second time.
+The test composes 961 ordinary text modules with kwasm's WAT helper, including
+the implicit module in `inline-module.wast`. Binary modules and assets for
+negative assertions still come from WABT. The second pass uses the same
+assertions and exclusions, with a separate count check.
+
 Gradle invokes the simulator through `simctl` and uses `SIMCTL_CHILD_` to
 pass the corpus and exclusion paths to the test process. For Linux arm64,
 the Linux x64 build runs `:tck:linkDebugTestLinuxArm64` and packages the

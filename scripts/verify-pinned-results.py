@@ -28,7 +28,10 @@ def verify(target):
             "kwasm official WASI Preview 1: 72 fixture(s), 72 passed, 0 failed, 0 excluded"
         ),
     }
-    for test_class, summary in expected.items():
+    checks = list(expected.items())
+    if target == "jvmTest":
+        checks.append(("GeneratedSpecCorpus", "kwasm WAT composer: 961 module(s), 20900 commands passed"))
+    for test_class, summary in checks:
         lines = test_output(target, test_class).splitlines()
         if lines.count(summary) != 1:
             raise SystemExit(f"{target}: missing or incomplete execution of {test_class}. Expected {summary}")
