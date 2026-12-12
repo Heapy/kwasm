@@ -59,42 +59,17 @@ copy_source_checkout() {
     )
 }
 
-pin_previous_kotlin() {
-    local checkout="$1"
-    local version_catalog="$checkout/gradle/libs.versions.toml"
-    local current_version_line="kotlin = \"$CURRENT_KOTLIN_VERSION\""
-    local previous_version_line="kotlin = \"$PREVIOUS_KOTLIN_VERSION\""
-
-    if [[ "$(grep -Fxc "$current_version_line" "$version_catalog")" != "1" ]]; then
-        echo "Expected exactly one '$current_version_line' catalog entry" >&2
-        exit 1
-    fi
-
-    sed \
-        "s/^${current_version_line}\$/${previous_version_line}/" \
-        "$version_catalog" \
-        > "$version_catalog.tmp"
-    mv "$version_catalog.tmp" "$version_catalog"
-
-    if [[ "$(grep -Fxc "$previous_version_line" "$version_catalog")" != "1" ]]; then
-        echo "Failed to pin isolated Kotlin compiler $PREVIOUS_KOTLIN_VERSION" >&2
-        exit 1
-    fi
-    if grep -Fqx "$current_version_line" "$version_catalog"; then
-        echo "Current Kotlin compiler leaked into the isolated version catalog" >&2
-        exit 1
-    fi
-}
-
 build_fixture() {
     local checkout="$1"
     local project_cache="$2"
     local output="$3"
     local exception_mode="$4"
-    local label="$5"
+    local version="$5"
+    local label="$version-$exception_mode-eh"
     local -a gradle_arguments=(
         --project-dir "$checkout"
         --project-cache-dir "$project_cache"
+        "-Pkwasm.kotlinVersion=$version"
         --no-daemon
         --no-build-cache
         --no-configuration-cache
@@ -121,26 +96,25 @@ build_fixture() {
 
 copy_source_checkout "$CURRENT_LEGACY_CHECKOUT"
 copy_source_checkout "$PREVIOUS_CHECKOUT"
-pin_previous_kotlin "$PREVIOUS_CHECKOUT"
 
 build_fixture \
     "$CURRENT_LEGACY_CHECKOUT" \
     "$CURRENT_LEGACY_PROJECT_CACHE" \
     "$CURRENT_LEGACY_BINARY" \
     legacy \
-    "$CURRENT_LEGACY_ROW"
+    "$CURRENT_KOTLIN_VERSION"
 build_fixture \
     "$PREVIOUS_CHECKOUT" \
     "$PREVIOUS_PROJECT_CACHE" \
     "$PREVIOUS_LEGACY_BINARY" \
     legacy \
-    "$PREVIOUS_LEGACY_ROW"
+    "$PREVIOUS_KOTLIN_VERSION"
 build_fixture \
     "$PREVIOUS_CHECKOUT" \
     "$PREVIOUS_PROJECT_CACHE" \
     "$PREVIOUS_NEW_BINARY" \
     new \
-    "$PREVIOUS_NEW_ROW"
+    "$PREVIOUS_KOTLIN_VERSION"
 
 echo "Executing all four Kotlin/Wasm compiler and exception-encoding rows in kwasm"
 (

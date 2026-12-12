@@ -29,8 +29,9 @@ a new Kotlin release line, update `PREVIOUS_KOTLIN_VERSION` in the script
 to the last stable patch of the preceding line.
 
 The script copies source inputs into new `mktemp` directories, excludes
-checkout metadata and all build products, and changes the Kotlin version
-catalog only in the disposable previous-compiler copy. Each EH row is built
+checkout metadata and build products, and selects the compiler in each copy
+with `-Pkwasm.kotlinVersion`. This overrides the Kotlin version for that Gradle
+invocation without modifying the catalog on disk. Each EH row is built
 from a clean `:bindgen-api` output with Gradle's build cache disabled so a
 linked artifact cannot leak between compiler modes. It then feeds all three
 isolated binaries into the current runtime test alongside the working

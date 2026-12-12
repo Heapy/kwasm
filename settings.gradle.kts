@@ -8,6 +8,13 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    // Keep compiler, serialization plugin and Gradle plugin dependencies in
+    // sync when testing a second compiler or running the CodeQL extractor.
+    providers.gradleProperty("kwasm.kotlinVersion").orNull?.let { kotlinVersion ->
+        versionCatalogs.create("libs") {
+            version("kotlin", kotlinVersion)
+        }
+    }
     repositories {
         google()
         mavenCentral()
