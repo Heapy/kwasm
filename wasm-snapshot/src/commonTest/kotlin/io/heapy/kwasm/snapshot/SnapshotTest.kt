@@ -10,6 +10,7 @@ import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.InstanceScopedHostSnapshotParticipant
+import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.PauseHandle
 import io.heapy.kwasm.ResolvedImports
 import io.heapy.kwasm.RuntimeControlKind
@@ -26,6 +27,8 @@ import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.UncaughtWasmException
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.FuncType
+import io.heapy.kwasm.binary.Limits
+import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
@@ -339,6 +342,9 @@ class SnapshotTest {
         pause.awaitPaused()
         store.awaitSnapshotCapturable()
         val encoded = KwasmSnapshot.capture(instance)
+        // Supplying hooks selects the detached path even with no externrefs.
+        assertContentEquals(encoded, KwasmSnapshot.capture(instance, integerHooks()))
+        val detached = store.captureSnapshotState(instance)
         val payload = sectionPayloadOffset(encoded, 2)
         val size = 4 + 8 * 3 + first.size + third.size
         assertEquals(size.toLong(), littleU64(encoded, payload - 8))
@@ -373,6 +379,8 @@ class SnapshotTest {
         }
         first.fill(0)
         third.fill(0)
+        assertEquals(17, detached.instance.memories.first().bytes().first().toInt())
+        assertEquals(20, detached.instance.memories.last().bytes().last().toInt())
         pause.resume()
         assertEquals(listOf(Value.I32(77)), invocation.await())
         val restored = KwasmSnapshot.restore(encoded, module, snapshotStore(), limits = exact)
@@ -383,6 +391,79 @@ class SnapshotTest {
         assertEquals(19, restored.memories[2].loadByte(0))
         assertEquals(20, restored.memories[2].loadByte(third.lastIndex.toLong()))
         assertEquals(listOf(Value.I32(77)), restored.resume())
+    }
+
+    @Test
+    fun importedMemoryIsDetachedBeforeTheEncoderCanReadIt(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose("""
+            (module (import "host" "memory" (memory 1 2))
+              (func (export "run") (result i32) memory.size))
+        """.trimIndent()))
+        val store = snapshotStore()
+        val type = MemoryType(Limits(1uL, 2uL))
+        val memory = MemoryInstance(type)
+        val instance = Instance(store, module, ResolvedImports(memories = listOf(memory)))
+        memory.data()[0] = 77
+        val pause = store.requestPause()
+        val invocation = async { instance.invoke("run") }
+        pause.awaitPaused()
+        store.awaitSnapshotCapturable()
+        val expected = KwasmSnapshot.capture(instance)
+        val encoded = store.encodeSnapshotState(instance, hooks = null, beforeCopy = {}) { state, direct ->
+            assertEquals(null, direct)
+            memory.data()[0] = 42
+            assertEquals(1, memory.grow(1))
+            SnapshotBinary.encode(instance, store, state, hooks = null, limits = SnapshotLimits())
+        }
+        assertContentEquals(expected, encoded)
+        pause.resume()
+        assertEquals(listOf(Value.I32(2)), invocation.await())
+
+        val target = MemoryInstance(type)
+        val restored = Instance(snapshotStore(), module, ResolvedImports(memories = listOf(target)))
+        KwasmSnapshot.restore(encoded, restored)
+        assertEquals(77, target.loadByte(0))
+        assertEquals(listOf(Value.I32(1)), restored.resume())
+    }
+
+    @Test
+    fun aHostCallbackCannotChangeTheMemoryAlreadyCaptured(): Unit = runBlocking {
+        val module = Module.decode(
+            WatComposer.compose("""(module (memory 1 2) (func (export "run") (result i32) memory.size))"""),
+        )
+        val store = snapshotStore()
+        val instance = Instance(store, module, ResolvedImports())
+        val memory = instance.memories.single()
+        memory.data()[0] = 77
+        val participant = object : InstanceScopedHostSnapshotParticipant {
+            override val id = "test.mutate"
+            override fun capture(instance: Instance, hooks: HostSnapshotHooks?): ByteArray {
+                memory.data()[0] = 42
+                assertEquals(1, memory.grow(1))
+                return byteArrayOf(1)
+            }
+
+            override fun prepareRestore(
+                payload: ByteArray,
+                instance: Instance,
+                hooks: HostSnapshotHooks?,
+            ) = HostSnapshotRestore {}
+        }
+        store.registerHostSnapshotParticipant(instance, participant)
+        val pause = store.requestPause()
+        val invocation = async { instance.invoke("run") }
+        pause.awaitPaused()
+        store.awaitSnapshotCapturable()
+        val encoded = KwasmSnapshot.capture(instance)
+        pause.resume()
+        assertEquals(listOf(Value.I32(2)), invocation.await())
+        assertEquals(42, memory.loadByte(0))
+
+        val restored = Instance(snapshotStore(), module, ResolvedImports())
+        restored.store.registerHostSnapshotParticipant(restored, participant)
+        KwasmSnapshot.restore(encoded, restored)
+        assertEquals(77, restored.memories.single().loadByte(0))
+        assertEquals(listOf(Value.I32(1)), restored.resume())
     }
 
     @Test

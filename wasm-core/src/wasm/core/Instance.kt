@@ -413,9 +413,9 @@ public class Instance(
     /** Continue the heap frames installed by snapshot restoration. */
     public suspend fun resume(): List<Value> = store.machine.resume(this)
 
-    internal fun captureRuntimeSnapshot(): RuntimeInstanceSnapshot =
+    internal fun captureRuntimeSnapshot(copyMemories: Boolean): RuntimeInstanceSnapshot =
         RuntimeInstanceSnapshot(
-            memories = memories.map { RuntimeMemorySnapshot(it.data()) },
+            memories = if (copyMemories) memories.map { RuntimeMemorySnapshot(it.data()) } else emptyList(),
             tables = tables.map { table ->
                 RuntimeTableSnapshot(List(table.size, table::get))
             },

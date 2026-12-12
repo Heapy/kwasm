@@ -5,6 +5,7 @@ import io.heapy.kwasm.FuelExhaustionPolicy
 import io.heapy.kwasm.GcObject
 import io.heapy.kwasm.GuestException
 import io.heapy.kwasm.Instance
+import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.RuntimeBodyBranch
 import io.heapy.kwasm.RuntimeBodyPathBuilder
 import io.heapy.kwasm.RuntimeBodyStep
@@ -74,14 +75,18 @@ internal object SnapshotBinary {
         hooks: SnapshotHooks?,
         limits: SnapshotLimits,
         preCapturedHostStates: List<RuntimeHostSnapshot>? = null,
+        directMemories: List<MemoryInstance>? = null,
     ): ByteArray {
-        validateEncodeLimits(state, limits)
+        validateEncodeLimits(state, directMemories, limits)
         val externs = ExternEncoder(hooks, limits)
         val graph = SnapshotGraphEncoder(instance, externs, limits)
         graph.scan(state)
         externs.throwIfMissing()
-        val hostStates =
-            preCapturedHostStates ?: store.captureHostSnapshotState(instance, hooks)
+        val hostStates = when {
+            preCapturedHostStates != null -> preCapturedHostStates
+            directMemories != null -> emptyList()
+            else -> store.captureHostSnapshotState(instance, hooks)
+        }
         validateHostStates(hostStates, limits)
 
         var flags = FLAG_CANONICAL_NANS
@@ -128,10 +133,15 @@ internal object SnapshotBinary {
             u32(state.instructionsUntilCheckpoint)
         }
         writer.section(SECTION_MEMORIES) {
-            u32(state.instance.memories.size)
-            state.instance.memories.forEach { memory ->
-                u64(memory.size.toULong())
-                memoryPayload(memory)
+            if (directMemories == null) {
+                u32(state.instance.memories.size)
+                for (memory in state.instance.memories) memoryPayload(memory.size, memory::copyInto)
+            } else {
+                u32(directMemories.size)
+                for (memory in directMemories) {
+                    val bytes = memory.data()
+                    memoryPayload(bytes.size) { output, offset -> bytes.copyInto(output, offset) }
+                }
             }
         }
         writer.section(SECTION_TABLES) {
@@ -939,10 +949,12 @@ internal object SnapshotBinary {
 
     private fun validateEncodeLimits(
         state: RuntimeStoreSnapshot,
+        directMemories: List<MemoryInstance>?,
         limits: SnapshotLimits,
     ) {
         checkStorageLimits(
-            state.instance.memories.size, state.instance.memories.sumOf { it.size.toLong() },
+            directMemories?.size ?: state.instance.memories.size,
+            directMemories?.sumOf { it.byteSize.toLong() } ?: state.instance.memories.sumOf { it.size.toLong() },
             state.instance.tables.size, state.instance.tables.sumOf { it.size.toLong() },
             limits,
         )
@@ -1049,9 +1061,12 @@ private class SnapshotWriter(
     private val maximumSize: Int,
     private val maximumSectionSize: Int,
 ) {
-    // Keep length fields and small sections together. Linear memories are
-    // immutable and can go directly into the final array once its size is known.
-    private class Payload(val position: Int, val memory: RuntimeMemorySnapshot)
+    // Defer both detached and parked linear memories until the final size is known.
+    private class Payload(
+        val position: Int,
+        val size: Int,
+        val copyInto: (ByteArray, Int) -> Unit,
+    )
 
     private val payloads = mutableListOf<Payload>()
     private var payloadBytes = 0
@@ -1095,11 +1110,12 @@ private class SnapshotWriter(
         size += value.size
     }
 
-    fun memoryPayload(memory: RuntimeMemorySnapshot) {
-        if (memory.size == 0) return
-        checkSize(memory.size)
-        payloads += Payload(size, memory)
-        payloadBytes += memory.size
+    fun memoryPayload(length: Int, copyInto: (ByteArray, Int) -> Unit) {
+        u64(length.toULong())
+        if (length == 0) return
+        checkSize(length)
+        payloads += Payload(size, length, copyInto)
+        payloadBytes += length
     }
 
     fun utf8U16(value: String, maximumBytes: Int, label: String) {
@@ -1238,8 +1254,8 @@ private class SnapshotWriter(
             buffer.copyInto(output, to, from, payload.position)
             to += payload.position - from
             from = payload.position
-            payload.memory.copyInto(output, to)
-            to += payload.memory.size
+            payload.copyInto(output, to)
+            to += payload.size
         }
         buffer.copyInto(output, to, from, size)
         return output
