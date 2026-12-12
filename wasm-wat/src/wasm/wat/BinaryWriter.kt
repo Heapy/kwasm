@@ -4,19 +4,32 @@ package io.heapy.kwasm.wat
  * Builds the WebAssembly binary format: little-endian primitives, LEB128
  * variable-length integers, length-prefixed vectors, and section framing.
  *
- * Used by [WatModuleComposer] to translate parsed WAT into bytes that the
- * core [wasm.core.ModuleDecoder] then decodes — the same path a real
- * wat2wasm + load pipeline takes.
+ * Used by [WatComposer] to translate parsed WAT into bytes.
  */
 public class BinaryWriter {
-    private val out = mutableListOf<Byte>()
+    private var buffer = ByteArray(64)
+    private var length = 0
 
-    public fun toByteArray(): ByteArray = out.toByteArray()
+    public fun toByteArray(): ByteArray = buffer.copyOf(length)
 
-    private fun addByte(b: Int) { out.add((b and 0xFF).toByte()) }
+    private fun reserve(count: Int) {
+        if (count > Int.MAX_VALUE - length) throw WatException("binary exceeds supported size")
+        val required = length + count
+        if (required > buffer.size) buffer = buffer.copyOf(maxOf(required, buffer.size * 2))
+    }
 
-    public fun writeByte(b: Int): BinaryWriter { addByte(b); return this }
-    public fun writeBytes(b: ByteArray): BinaryWriter { for (x in b) out.add(x); return this }
+    private fun addByte(b: Int) {
+        reserve(1)
+        buffer[length++] = b.toByte()
+    }
+
+    public fun writeByte(b: Int): BinaryWriter = apply { addByte(b) }
+
+    public fun writeBytes(b: ByteArray): BinaryWriter = apply {
+        reserve(b.size)
+        b.copyInto(buffer, length)
+        length += b.size
+    }
 
     public fun writeU32Le(v: Int): BinaryWriter {
         addByte(v); addByte(v shr 8); addByte(v shr 16); addByte(v shr 24)
@@ -69,7 +82,7 @@ public class BinaryWriter {
     public fun writeName(s: String): BinaryWriter {
         val bytes = encodeUtf8(s)
         writeU32(bytes.size.toLong())
-        for (x in bytes) out.add(x)
+        writeBytes(bytes)
         return this
     }
 
@@ -79,18 +92,20 @@ public class BinaryWriter {
         tmp.body()
         addByte(id)
         writeU32(tmp.size().toLong())
-        for (x in tmp.toByteArray()) out.add(x)
+        reserve(tmp.length)
+        tmp.buffer.copyInto(buffer, length, endIndex = tmp.length)
+        length += tmp.length
         return this
     }
 
     public fun writeRawSection(id: Int, bytes: ByteArray): BinaryWriter {
         addByte(id)
         writeU32(bytes.size.toLong())
-        for (x in bytes) out.add(x)
+        writeBytes(bytes)
         return this
     }
 
-    public fun size(): Int = out.size
+    public fun size(): Int = length
 
     public fun writeVector(elements: List<BinaryWriter.() -> Unit>): BinaryWriter {
         writeU32(elements.size.toLong())
@@ -99,40 +114,6 @@ public class BinaryWriter {
     }
 
     public companion object {
-        public fun encodeUtf8(s: String): ByteArray {
-            val out = mutableListOf<Int>()
-            var i = 0
-            while (i < s.length) {
-                val ch = s[i]
-                // Decode UTF-16 surrogate pair into a code point.
-                val cp: Int = if (ch.isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) {
-                    val hi = ch.code - 0xD800
-                    val lo = s[i + 1].code - 0xDC00
-                    i += 2
-                    0x10000 + (hi shl 10) + lo
-                } else {
-                    i += 1
-                    ch.code
-                }
-                when {
-                    cp <= 0x7F -> out.add(cp)
-                    cp <= 0x7FF -> {
-                        out.add(0xC0 or (cp shr 6)); out.add(0x80 or (cp and 0x3F))
-                    }
-                    cp <= 0xFFFF -> {
-                        out.add(0xE0 or (cp shr 12))
-                        out.add(0x80 or ((cp shr 6) and 0x3F))
-                        out.add(0x80 or (cp and 0x3F))
-                    }
-                    else -> {
-                        out.add(0xF0 or (cp shr 18))
-                        out.add(0x80 or ((cp shr 12) and 0x3F))
-                        out.add(0x80 or ((cp shr 6) and 0x3F))
-                        out.add(0x80 or (cp and 0x3F))
-                    }
-                }
-            }
-            return ByteArray(out.size) { out[it].toByte() }
-        }
+        public fun encodeUtf8(s: String): ByteArray = s.encodeToByteArray()
     }
 }

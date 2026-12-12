@@ -2,883 +2,469 @@ package io.heapy.kwasm.wat
 
 import io.heapy.kwasm.wat.Sexpr.*
 
-/**
- * Composes a parsed WAT module S-expression into WebAssembly binary bytes.
- *
- * This implements the text-to-binary translation (wat2wasm) for the constructs
- * used by the WebAssembly spec tests: type/import/func/table/memory/global/export
- * declarations, instructions (both unfolded and folded forms), named locals,
- * labels, and abbreviations.
- *
- * The output bytes are fed back through [wasm.core.ModuleDecoder] so that the
- * core decoder and this composer are validated against each other.
- */
+/** Compose the WAT module fields used by the test and benchmark fixtures into a Wasm binary. */
 public class WatComposer(private val module: Node) {
-
-    /** Resolve identifiers to indices via these name maps. */
-    private val typeNames = mutableMapOf<String, Int>()
-    private val funcNames = mutableMapOf<String, Int>()
-    private val tableNames = mutableMapOf<String, Int>()
-    private val memoryNames = mutableMapOf<String, Int>()
-    private val globalNames = mutableMapOf<String, Int>()
-    private val elemNames = mutableMapOf<String, Int>()
-    private val dataNames = mutableMapOf<String, Int>()
-
-    private val types = mutableListOf<FuncTypeSig>()
-    private val importFuncTypeIdx = mutableListOf<Int>()
-    private val imports = mutableListOf<ImportSpec>()
-    private val funcs = mutableListOf<FuncSpec>()
-    private val tables = mutableListOf<TableSpec>()
-    private val memories = mutableListOf<MemorySpec>()
-    private val globals = mutableListOf<GlobalSpec>()
-    private val exports = mutableListOf<ExportSpec>()
-    private val elems = mutableListOf<ElemSpec>()
-    private val dataSegments = mutableListOf<DataSpec>()
-    private var startFunc: Int? = null
-
-    private data class FuncTypeSig(val params: List<Pair<String?, String>>, val results: List<String>)
-    private data class ImportSpec(val mod: String, val nm: String, val kind: String, val desc: String, val typeIdx: Int = -1)
-    private data class FuncSpec(
-        val typeIdx: Int,
-        val parameters: List<Pair<String?, String>>,
-        val locals: List<Pair<String?, String>>,
-        val body: List<Sexpr>,
-        val inlineExport: MutableList<String> = mutableListOf(),
-    )
-    private data class TableSpec(val elemType: String, val min: Long, val max: Long?, val inlineElem: List<List<Sexpr>>? = null, val offset: List<Sexpr>? = null)
-    private data class MemorySpec(val min: Long, val max: Long?, val is64: Boolean = false, val shared: Boolean = false, val inlineData: Pair<List<Sexpr>, ByteArray>? = null)
-    private data class GlobalSpec(val type: String, val mut: Boolean, val init: List<Sexpr>, val inlineExport: MutableList<String> = mutableListOf())
-    private data class ExportSpec(val name: String, val kind: String, val idx: Int)
-    private data class ElemSpec(
-        val tableIdx: Int, val mode: ElemModeSpec, val items: List<List<Sexpr>>, val elemType: String,
-    )
-    private sealed class ElemModeSpec {
-        data class Active(val offset: List<Sexpr>) : ElemModeSpec()
-        object Passive : ElemModeSpec()
-        object Declarative : ElemModeSpec()
-    }
-    private data class DataSpec(val memIdx: Int, val mode: DataModeSpec, val init: ByteArray) {
-        override fun equals(other: Any?): Boolean = other is DataSpec && mode == other.mode && init.contentEquals(other.init)
-        override fun hashCode(): Int = init.contentHashCode()
-    }
-    private sealed class DataModeSpec {
-        data class Active(val offset: List<Sexpr>) : DataModeSpec()
-        object Passive : DataModeSpec()
-    }
-
     public fun compose(): ByteArray {
-        // Two passes: first resolve declarations & names, then emit.
-        for (item in module.items) {
-            if (item is Node) processTopLevel(item)
+        val items = module.items
+        val fields = when {
+            module.head != "module" -> items
+            items.getOrNull(1).identifier != null -> items.drop(2)
+            else -> items.drop(1)
         }
-        assignImportedFunctionIndices()
-        return emit()
-    }
-
-    private fun processTopLevel(node: Node) {
-        val head = node.items.firstOrNull() as? Sym ?: return
-        when (head.text) {
-            "type" -> processType(node)
-            "import" -> processImport(node)
-            "func" -> processFunc(node)
-            "table" -> processTable(node)
-            "memory" -> processMemory(node)
-            "global" -> processGlobal(node)
-            "export" -> processExport(node)
-            "elem" -> processElem(node)
-            "data" -> processData(node)
-            "start" -> {
-                val target = node.items[1]
-                startFunc = resolveFuncIdx(target)
-            }
-            else -> { /* ignore unknown top-level forms */ }
-        }
-    }
-
-    // ---- type ----
-    private fun processType(node: Node) {
-        val items = node.items
-        // (type $name? (func ...)) or (type $name? (struct/...)) unsupported beyond func
-        var i = 1
-        var name: String? = null
-        if (items[1] is Sym && (items[1] as Sym).text.startsWith("$")) {
-            name = (items[1] as Sym).text
-            i = 2
-        }
-        val funcNode = items[i] as? Node ?: throw WatException("expected (func) in type")
-        val sig = parseFuncSig(funcNode)
-        types.add(sig)
-        if (name != null) typeNames[name] = types.size - 1
-    }
-
-    private fun parseFuncSig(funcNode: Node): FuncTypeSig {
-        val params = ArrayList<Pair<String?, String>>()
-        val results = ArrayList<String>()
-        for (it in funcNode.items.drop(1)) {
-            if (it !is Node) continue
-            val h = (it.items.firstOrNull() as? Sym)?.text
-            when (h) {
-                "param" -> {
-                    val rest = it.items.drop(1)
-                    if (rest.size == 1 && rest[0] is Sym && !(rest[0] as Sym).isValType()) {
-                        // (param $name type)
-                        val (n, t) = rest[0] to (rest.getOrNull(1) as? Sym)?.text
-                        params.add((n as Sym).text to (t ?: "i32"))
-                    } else {
-                        // (param type type ...) or (param $name type)
-                        val first = rest.firstOrNull()
-                        if (first is Sym && first.text.startsWith("$")) {
-                            params.add(first.text to ((rest[1] as Sym).text))
-                        } else {
-                            for (t in rest) params.add(null to (t as Sym).text)
-                        }
-                    }
-                }
-                "result" -> for (t in it.items.drop(1)) results.add((t as Sym).text)
-            }
-        }
-        return FuncTypeSig(params, results)
-    }
-
-    private fun Sym.isValType(): Boolean = text in setOf("i32", "i64", "f32", "f64", "v128", "funcref", "externref")
-
-    // ---- import ----
-    private fun processImport(node: Node) {
-        // (import "mod" "name" (func $name? (type N)|(param...)(result...)))
-        val mod = (node.items[1] as Str).value
-        val nm = (node.items[2] as Str).value
-        val descNode = node.items[3] as Node
-        val kind = (descNode.items[0] as Sym).text
-        when (kind) {
-            "func" -> {
-                val name = descNode.items.firstOrNull { it is Sym && it.text.startsWith("$") } as? Sym
-                val typeIdx = resolveFuncTypeFromFuncDesc(descNode)
-                if (name != null) funcNames[name.text] = -(imports.size + 1) // resolved later
-                imports.add(ImportSpec(mod, nm, "func", "", typeIdx))
-            }
-            "table" -> {
-                val (et, min, max) = parseTableTypeItems(descNode.items.drop(1))
-                val name = descNode.items.firstOrNull { it is Sym && it.text.startsWith("$") } as? Sym
-                if (name != null) tableNames[name.text] = imports.count { it.kind == "table" }
-                imports.add(ImportSpec(mod, nm, "table", "$et:$min:${max ?: -1}"))
-            }
-            "memory" -> {
-                val (min, max, is64, shared) = parseMemoryTypeItems(descNode.items.drop(1))
-                val name = descNode.items.firstOrNull { it is Sym && it.text.startsWith("$") } as? Sym
-                if (name != null) memoryNames[name.text] = imports.count { it.kind == "memory" }
-                imports.add(ImportSpec(mod, nm, "memory", "$min:${max ?: -1}:$is64:$shared"))
-            }
-            "global" -> {
-                val (type, mut) = parseGlobalTypeItems(descNode.items.drop(1))
-                val name = descNode.items.firstOrNull { it is Sym && it.text.startsWith("$") } as? Sym
-                if (name != null) globalNames[name.text] = imports.count { it.kind == "global" }
-                imports.add(ImportSpec(mod, nm, "global", "$type:$mut"))
-            }
-        }
-    }
-
-    private fun resolveFuncTypeFromFuncDesc(descNode: Node): Int {
-        // (func $name? (type N) | (param...) (result...) | body)
-        for (it in descNode.items.drop(1)) {
-            if (it is Node && it.items.firstOrNull() is Sym && (it.items[0] as Sym).text == "type") {
-                val target = it.items[1]
-                return resolveTypeIdx(target)
-            }
-        }
-        // Inline signature: build a synthetic type.
-        val sig = parseFuncSig(descNode)
-        types.add(sig)
-        return types.size - 1
-    }
-
-    // ---- func ----
-    private fun processFunc(node: Node) {
-        val items = node.items
-        var i = 1
-        var name: String? = null
-        if (items.getOrNull(1) is Sym && (items[1] as Sym).text.startsWith("$")) {
-            name = (items[1] as Sym).text
-            i = 2
-        }
-        var typeIdx = -1
-        val inlineParams = ArrayList<Pair<String?, String>>()
-        val inlineResults = ArrayList<String>()
-        val locals = ArrayList<Pair<String?, String>>()
-        val body = ArrayList<Sexpr>()
-        val inlineExports = mutableListOf<String>()
-
-        while (i < items.size) {
-            val it = items[i]
-            if (it is Node) {
-                val h = (it.items.firstOrNull() as? Sym)?.text
-                when (h) {
-                    "type" -> typeIdx = resolveTypeIdx(it.items[1])
-                    "param" -> {
-                        val rest = it.items.drop(1)
-                        val first = rest.firstOrNull()
-                        if (first is Sym && first.text.startsWith("$")) {
-                            inlineParams.add(first.text to ((rest[1] as Sym).text))
-                        } else {
-                            for (t in rest) inlineParams.add(null to (t as Sym).text)
-                        }
-                    }
-                    "result" -> for (t in it.items.drop(1)) inlineResults.add((t as Sym).text)
-                    "local" -> {
-                        val rest = it.items.drop(1)
-                        val first = rest.firstOrNull()
-                        if (first is Sym && first.text.startsWith("$")) {
-                            locals.add(first.text to ((rest[1] as Sym).text))
-                        } else {
-                            for (t in rest) locals.add(null to (t as Sym).text)
-                        }
-                    }
-                    "export" -> inlineExports.add((it.items[1] as Str).value)
-                    else -> body.add(it) // instruction (folded) or remaining body
-                }
-            } else if (it is Sym) {
-                body.add(it) // unfolded instruction atom
-            }
-            i++
-        }
-
-        if (typeIdx < 0) {
-            val sig = FuncTypeSig(inlineParams, inlineResults)
-            // Deduplicate identical types (spec may share). Simple equality add:
-            val existing = types.indexOfFirst { it == sig }
-            typeIdx = if (existing >= 0) existing else { types.add(sig); types.size - 1 }
-        }
-
-        val spec = FuncSpec(typeIdx, inlineParams, locals, body, inlineExports)
-        funcs.add(spec)
-        if (name != null) funcNames[name] = funcs.size - 1
-    }
-
-    // ---- table ----
-    private fun processTable(node: Node) {
-        var i = 1
-        var name: String? = null
-        if (node.items[1] is Sym && (node.items[1] as Sym).text.startsWith("$")) {
-            name = (node.items[1] as Sym).text; i = 2
-        }
-        // Could be (table $n min max funcref) or (table funcref (elem ...)) for inline
-        val rest = node.items.drop(i)
-        val (et, min, max) = parseTableTypeItems(rest.filter { it !is Node })
-        // inline element via (elem ...) subform
-        var inline: List<List<Sexpr>>? = null
-        var offset: List<Sexpr>? = null
-        for (it in rest) {
-            if (it is Node && it.items.firstOrNull() is Sym && (it.items[0] as Sym).text == "elem") {
-                // (table funcref (elem $f0 $f1 ...)) inline form: collect items.
-                inline = it.items.drop(1).map { item -> listOf(item) }
-                offset = listOf(Sym(0, "i32.const"), Sym(0, "0"))
-            }
-        }
-        tables.add(TableSpec(et, min, max, inline, offset))
-        if (name != null) tableNames[name] = tables.size - 1
-    }
-
-    private fun parseTableTypeItems(items: List<Sexpr>): Triple<String, Long, Long?> {
-        var et = "funcref"
-        var min = 0L; var max: Long? = null
-        val nums = ArrayList<Long>()
-        for (it in items) {
-            if (it is Sym) {
-                val t = it.text
-                when {
-                    t == "funcref" || t == "anyfunc" || t == "func" -> et = "funcref"
-                    t == "externref" -> et = "externref"
-                    else -> nums.add(parseNat(t))
-                }
-            }
-        }
-        min = nums.firstOrNull() ?: 0L
-        if (nums.size > 1) max = nums[1]
-        return Triple(et, min, max)
-    }
-
-    // ---- memory ----
-    private fun processMemory(node: Node) {
-        var i = 1
-        var name: String? = null
-        if (node.items[1] is Sym && (node.items[1] as Sym).text.startsWith("$")) {
-            name = (node.items[1] as Sym).text; i = 2
-        }
-        val rest = node.items.drop(i)
-        // inline data via (data "...") form
-        var inlineData: Pair<List<Sexpr>, ByteArray>? = null
-        for (it in rest) {
-            if (it is Node && it.items.firstOrNull() is Sym && (it.items[0] as Sym).text == "data") {
-                val dataStr = (it.items[1] as Str).value
-                inlineData = listOf(Sym(0, "i32.const"), Sym(0, "0")) to dataStr.encodeToByteArray()
-            }
-        }
-        val (min, max, is64, shared) = parseMemoryTypeItems(rest.filter { it !is Node })
-        memories.add(MemorySpec(min, max, is64, shared, inlineData))
-        if (name != null) memoryNames[name] = memories.size - 1
-    }
-
-    private fun parseMemoryTypeItems(items: List<Sexpr>): Quad<Long, Long?, Boolean, Boolean> {
-        val nums = ArrayList<Long>()
-        var is64 = false
-        var shared = false
-        for (it in items) {
-            if (it is Sym) {
-                when (it.text) {
-                    "i64" -> is64 = true
-                    "shared" -> shared = true
-                    else -> nums.add(parseNat(it.text))
-                }
-            }
-        }
-        val min = nums.firstOrNull() ?: 0L
-        val max = if (nums.size > 1) nums[1] else null
-        return Quad(min, max, is64, shared)
-    }
-
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
-
-    // ---- global ----
-    private fun processGlobal(node: Node) {
-        var i = 1
-        var name: String? = null
-        if (node.items[1] is Sym && (node.items[1] as Sym).text.startsWith("$")) {
-            name = (node.items[1] as Sym).text; i = 2
-        }
-        val (type, mut) = parseGlobalTypeItems(listOf(node.items[i]))
-        i++
-        val init = node.items.drop(i)
-        val inlineExports = mutableListOf<String>()
-        val realInit = init.filter { c ->
-            if (c is Node && c.items.firstOrNull() is Sym && (c.items[0] as Sym).text == "export") {
-                inlineExports.add((c.items[1] as Str).value); false
-            } else true
-        }
-        globals.add(GlobalSpec(type, mut, realInit, inlineExports))
-        if (name != null) globalNames[name] = globals.size - 1
-    }
-
-    private fun parseGlobalTypeItems(items: List<Sexpr>): Pair<String, Boolean> {
-        // Either "i32" or (mut i32)
-        val first = items.first()
-        return if (first is Node) {
-            val inner = first.items
-            ((inner[1] as Sym).text to true)
-        } else {
-            ((first as Sym).text to false)
-        }
-    }
-
-    // ---- export ----
-    private fun processExport(node: Node) {
-        val name = (node.items[1] as Str).value
-        val desc = node.items[2] as Node
-        val kind = (desc.items[0] as Sym).text
-        val idx = when (kind) {
-            "func" -> resolveFuncIdx(desc.items[1])
-            "table" -> resolveIdx(desc.items[1], tableNames)
-            "memory" -> resolveIdx(desc.items[1], memoryNames)
-            "global" -> resolveIdx(desc.items[1], globalNames)
-            else -> throw WatException("unknown export kind $kind")
-        }
-        exports.add(ExportSpec(name, kind, idx))
-    }
-
-    // ---- elem ----
-    private fun processElem(node: Node) {
-        val items = node.items
-        var i = 1
-        var tableIdx = 0
-        var mode: ElemModeSpec = ElemModeSpec.Passive
-        var elemType = "funcref"
-        val useExpr = false
-        val itemsList = ArrayList<List<Sexpr>>()
-
-        // First, optional table index ($name or number), then offset (table) | declare | passive
-        when {
-            items.getOrNull(i) is Sym && (items[i] as Sym).text.startsWith("$") -> {
-                tableIdx = resolveIdx(items[i], tableNames); i++
-                mode = ElemModeSpec.Active(listOf(items[i])); i++
-            }
-            items.getOrNull(i) is Sym && (items[i] as Sym).text == "declare" -> {
-                mode = ElemModeSpec.Declarative; i++
-            }
-            items.getOrNull(i) is Sym && (items[i] as Sym).text == "func" -> {
-                // (elem func ...) explicit func kind
-                i++
-            }
-            items.getOrNull(i) is Node -> {
-                // offset expression for active elem into table 0
-                mode = ElemModeSpec.Active(listOf(items[i])); i++
-            }
-            else -> {
-                // numeric table index then offset, or passive/declarative keywords
-            }
-        }
-
-        // Remaining items: optional element-type marker + items
-        val rest = items.drop(i)
-        for (r in rest) {
-            if (r is Sym) {
-                when (r.text) { "func" -> elemType = "funcref"; "extern" -> elemType = "externref" }
-            } else if (r is Node) {
-                // either offset expr (already consumed) or (item ...) or func reference
-                val head = (r.items.firstOrNull() as? Sym)?.text
-                if (head == "item") {
-                    itemsList.add(r.items.drop(1))
-                } else if (head == "offset") {
-                    // (offset expr...)
-                    if (mode is ElemModeSpec.Active) {
-                        mode = ElemModeSpec.Active(r.items.drop(1))
-                    } else {
-                        mode = ElemModeSpec.Active(r.items.drop(1))
-                    }
-                } else {
-                    // Could be a folded const expr for offset (first occurrence) — treat as offset,
-                    // or func reference. Heuristic: if mode still Passive/Declarative and this looks
-                    // like a const expr, set it as offset.
-                    if (mode !is ElemModeSpec.Active) {
-                        mode = ElemModeSpec.Active(listOf(r))
-                    } else {
-                        itemsList.add(listOf(r))
-                    }
-                }
-            } else if (r is Str) {
-                // not expected
-            }
-        }
-
-        elems.add(ElemSpec(tableIdx, mode, itemsList, elemType))
-        if (items.getOrNull(1) is Sym && (items[1] as Sym).text.startsWith("$")) {
-            elemNames[(items[1] as Sym).text] = elems.size - 1
-        }
-    }
-
-    // ---- data ----
-    private fun processData(node: Node) {
-        val items = node.items
-        var i = 1
-        var memIdx = 0
-        var mode: DataModeSpec = DataModeSpec.Active(listOf(Sym(0, "i32.const"), Sym(0, "0")))
-        var name: String? = null
-        if (items.getOrNull(i) is Sym && (items[i] as Sym).text.startsWith("$")) {
-            name = (items[i] as Sym).text; i++
-        }
-        when {
-            items.getOrNull(i) is Node && (items[i] as Node).items.firstOrNull() is Sym &&
-                ((items[i] as Node).items[0] as Sym).text == "offset" -> {
-                mode = DataModeSpec.Active((items[i] as Node).items.drop(1)); i++
-            }
-            items.getOrNull(i) is Node -> {
-                // folded offset expression
-                mode = DataModeSpec.Active(listOf(items[i])); i++
-            }
-            items.getOrNull(i) is Sym && (items[i] as Sym).text == "passive" -> {
-                mode = DataModeSpec.Passive; i++
-            }
-            else -> {
-                // numeric mem index then offset
-                if (items.getOrNull(i) is Sym) {
-                    memIdx = parseNat((items[i] as Sym).text).toInt(); i++
-                    mode = DataModeSpec.Active(listOf(items[i])); i++
-                }
-            }
-        }
-        // remaining string(s) concatenate
-        val sb = StringBuilder()
-        for (r in items.drop(i)) {
-            if (r is Str) sb.append(r.value)
-        }
-        // String in WAT data uses byte escapes; encodeUtf8 already preserves bytes for ascii,
-        // but data segments need raw bytes. Convert via latin-1-ish per-char since escapes are bytes.
-        val bytes = wabtStringToBytes(sb.toString())
-        dataSegments.add(DataSpec(memIdx, mode, bytes))
-        if (name != null) dataNames[name] = dataSegments.size - 1
-    }
-
-    private fun wabtStringToBytes(s: String): ByteArray {
-        // WAT string escapes were decoded by the lexer into chars; for data we need raw bytes.
-        // Map each char back to a byte (latin-1), since \xx escapes become chars 0..255.
-        return ByteArray(s.length) { s[it].code.toByte() }
-    }
-
-    // ---- index resolution ----
-    private fun resolveFuncIdx(node: Sexpr): Int {
-        if (node is Sym) {
-            val n = node.text
-            if (n.startsWith("$")) return funcNames[n] ?: throw WatException("unknown func $n")
-            return parseNat(n).toInt()
-        }
-        throw WatException("expected func index")
-    }
-
-    private fun resolveTypeIdx(node: Sexpr): Int {
-        if (node is Sym) {
-            val n = node.text
-            if (n.startsWith("$")) return typeNames[n] ?: throw WatException("unknown type $n")
-            return parseNat(n).toInt()
-        }
-        throw WatException("expected type index")
-    }
-
-    private fun resolveIdx(node: Sexpr, map: Map<String, Int>): Int {
-        if (node is Sym) {
-            val n = node.text
-            if (n.startsWith("$")) return map[n] ?: throw WatException("unknown index $n")
-            return parseNat(n).toInt()
-        }
-        throw WatException("expected index")
-    }
-
-    /** After imports are known, finalize funcNames for imported funcs. */
-    private fun assignImportedFunctionIndices() {
-        val funcImports = imports.withIndex().filter { it.value.kind == "func" }
-        // Each func import occupies one index in the func index space; names resolved in order.
-        var importIdx = 0
-        for ((idx, imp) in imports.withIndex()) {
-            if (imp.kind != "func") continue
-            // name lookup: search original import node? We didn't store names; rely on funcNames
-            // entries with negative placeholder values mapping to import order.
-            importIdx++
-        }
-        // Rewrite negative placeholders to absolute indices (imports come before locals).
-        val negativeEntries = funcNames.entries.filter { it.value < 0 }
-        // Sort by negative magnitude (insertion order).
-        val sortedByOrder = negativeEntries.sortedByDescending { it.value }
-        // Map placeholder -(k+1) -> kth imported func index (k is 0-based among func imports).
-        val funcImportCount = imports.count { it.kind == "func" }
-        for (entry in funcNames.entries.toList()) {
-            if (entry.value < 0) {
-                // -(k+1) means kth func import
-                val k = -entry.value - 1
-                funcNames[entry.key] = k
-            }
-        }
-    }
-
-    // ---- emit binary ----
-    private fun emit(): ByteArray {
-        val w = BinaryWriter()
-        // magic + version
-        w.writeBytes(byteArrayOf(0x00, 0x61, 0x73, 0x6D))
-        w.writeBytes(byteArrayOf(0x01, 0x00, 0x00, 0x00))
-
-        // Type section
-        if (types.isNotEmpty()) {
-            w.writeSection(1) {
-                writeU32(types.size.toLong())
-                for (t in types) {
-                    writeByte(0x60)
-                    writeU32(t.params.size.toLong())
-                    for (p in t.params) writeValType(p.second)
-                    writeU32(t.results.size.toLong())
-                    for (r in t.results) writeValType(r)
-                }
-            }
-        }
-
-        // Import section
-        if (imports.isNotEmpty()) {
-            w.writeSection(2) {
-                writeU32(imports.size.toLong())
-                for (imp in imports) {
-                    writeName(imp.mod)
-                    writeName(imp.nm)
-                    when (imp.kind) {
-                        "func" -> { writeByte(0x00); writeU32(imp.typeIdx.toLong()) }
-                        "table" -> {
-                            writeByte(0x01)
-                            val parts = imp.desc.split(":")
-                            writeTableType(parts[0], parts[1].toLong(), if (parts[2] == "-1") null else parts[2].toLong())
-                        }
-                        "memory" -> {
-                            writeByte(0x02)
-                            val parts = imp.desc.split(":")
-                            writeMemoryType(parts[0].toLong(), if (parts[1] == "-1") null else parts[1].toLong(), parts[2] == "true", parts[3] == "true")
-                        }
-                        "global" -> {
-                            writeByte(0x03)
-                            val parts = imp.desc.split(":")
-                            writeGlobalType(parts[0], parts[1] == "true")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Function section (type indices for local functions)
-        if (funcs.isNotEmpty()) {
-            w.writeSection(3) {
-                writeU32(funcs.size.toLong())
-                for (f in funcs) writeU32(f.typeIdx.toLong())
-            }
-        }
-
-        // Table section
-        if (tables.isNotEmpty()) {
-            w.writeSection(4) {
-                writeU32(tables.size.toLong())
-                for (t in tables) writeTableType(t.elemType, t.min, t.max)
-            }
-        }
-
-        // Memory section
-        if (memories.isNotEmpty()) {
-            w.writeSection(5) {
-                writeU32(memories.size.toLong())
-                for (m in memories) writeMemoryType(m.min, m.max, m.is64, m.shared)
-            }
-        }
-
-        // Global section
-        if (globals.isNotEmpty()) {
-            w.writeSection(6) {
-                writeU32(globals.size.toLong())
-                for (g in globals) {
-                    writeGlobalType(g.type, g.mut)
-                    writeConstExpr(g.init)
-                    writeByte(0x0B)
-                }
-            }
-        }
-
-        // Export section: explicit exports + inline exports from funcs/globals
-        val allExports = ArrayList(exports)
-        var importedFuncBase = 0
-        val funcImportCount = imports.count { it.kind == "func" }
-        val tableImportCount = imports.count { it.kind == "table" }
-        val memImportCount = imports.count { it.kind == "memory" }
-        val globalImportCount = imports.count { it.kind == "global" }
-        for ((i, f) in funcs.withIndex()) {
-            for (ex in f.inlineExport) {
-                allExports.add(ExportSpec(ex, "func", funcImportCount + i))
-            }
-        }
-        for ((i, g) in globals.withIndex()) {
-            for (ex in g.inlineExport) {
-                allExports.add(ExportSpec(ex, "global", globalImportCount + i))
-            }
-        }
-        if (allExports.isNotEmpty()) {
-            w.writeSection(7) {
-                writeU32(allExports.size.toLong())
-                for (e in allExports) {
-                    writeName(e.name)
-                    val kindByte = when (e.kind) { "func" -> 0; "table" -> 1; "memory" -> 2; "global" -> 3; else -> 0 }
-                    writeByte(kindByte)
-                    writeU32(e.idx.toLong())
-                }
-            }
-        }
-
-        // Start section
-        if (startFunc != null) {
-            w.writeSection(8) { writeU32(startFunc!!.toLong()) }
-        }
-
-        // Element section
-        if (elems.isNotEmpty()) {
-            w.writeSection(9) {
-                writeU32(elems.size.toLong())
-                for (e in elems) {
-                    val isPassive = e.mode is ElemModeSpec.Passive
-                    val isDecl = e.mode is ElemModeSpec.Declarative
-                    val active = e.mode as? ElemModeSpec.Active
-                    val tableIdx = if (active != null) e.tableIdx else 0
-                    // flags: choose simplest form. Active into table 0, func items: flag 0.
-                    // Active into table N: flag 2. Passive: 1. Declarative: 3.
-                    val flag = when {
-                        active != null && tableIdx == 0 -> 0
-                        active != null -> 2
-                        isPassive -> 1
-                        isDecl -> 3
-                        else -> 0
-                    }
-                    writeU32(flag.toLong())
-                    if (active != null && tableIdx != 0) writeU32(tableIdx.toLong())
-                    if (active != null) {
-                        writeConstExpr(active.offset); writeByte(0x0B)
-                    }
-                    if (flag == 2) {
-                        writeRefType(e.elemType)
-                    }
-                    if (flag == 1 || flag == 3) writeRefType(e.elemType)
-                    // items: each is a func index reference or a const expression.
-                    writeU32(e.items.size.toLong())
-                    for (item in e.items) {
-                        // For flag 0/1/3 func-form, write the func index directly (not an expr).
-                        if (flag == 0 || flag == 1 || (flag == 2 && false)) {
-                            val idx = if (item.size == 1 && item[0] is Sym) resolveFuncIdx(item[0])
-                                else if (item.size == 2 && item[0] is Sym && (item[0] as Sym).text == "ref.func") resolveFuncIdx(item[1])
-                                else throw WatException("elem item must be a func ref")
-                            writeU32(idx.toLong())
-                        } else {
-                            writeConstExpr(item); writeByte(0x0B)
-                        }
-                    }
-                }
-            }
-        }
-
-        // DataCount section (needed if memory.copy/init used); emit if we have data.
-        if (dataSegments.isNotEmpty()) {
-            w.writeSection(12) { writeU32(dataSegments.size.toLong()) }
-        }
-
-        // Code section
-        if (funcs.isNotEmpty()) {
-            val composer = this
-            w.writeSection(10) {
-                writeU32(funcs.size.toLong())
-                for (f in funcs) {
-                    val funcBody = BinaryWriter()
-                    // locals grouping
-                    val localInstr = funcBody
-                    val groups = groupLocals(f.locals)
-                    localInstr.writeU32(groups.size.toLong())
-                    for ((count, type) in groups) {
-                        localInstr.writeU32(count.toLong())
-                        localInstr.writeValTypeT(type)
-                    }
-                    val instrWriter = InstrWriter(funcBody, composer)
-                    instrWriter.setLocals(f.parameters + f.locals)
-                    instrWriter.writeSeq(f.body)
-                    funcBody.writeByte(0x0B) // end
-                    writeU32(funcBody.size().toLong())
-                    writeBytes(funcBody.toByteArray())
-                }
-            }
-        }
-
-        // Data section
-        if (dataSegments.isNotEmpty()) {
-            w.writeSection(11) {
-                writeU32(dataSegments.size.toLong())
-                for (d in dataSegments) {
-                    val active = d.mode as? DataModeSpec.Active
-                    val flag = when { active != null && d.memIdx == 0 -> 0; active != null -> 2; else -> 1 }
-                    writeU32(flag.toLong())
-                    if (flag == 2) writeU32(d.memIdx.toLong())
-                    if (active != null) { writeConstExpr(active.offset); writeByte(0x0B) }
-                    writeU32(d.init.size.toLong())
-                    writeBytes(d.init)
-                }
-            }
-        }
-
-        return w.toByteArray()
-    }
-
-    private fun groupLocals(locals: List<Pair<String?, String>>): List<Pair<Int, String>> {
-        val groups = ArrayList<Pair<Int, String>>()
-        for ((_, type) in locals) {
-            if (groups.isNotEmpty() && groups.last().second == type) {
-                groups[groups.lastIndex] = groups.last().first + 1 to type
-            } else {
-                groups.add(1 to type)
-            }
-        }
-        return groups
-    }
-
-    // ---- type encoders ----
-
-    internal fun BinaryWriter.writeValType(type: String) {
-        val b = when (type) {
-            "i32" -> 0x7F
-            "i64" -> 0x7E
-            "f32" -> 0x7D
-            "f64" -> 0x7C
-            "v128" -> 0x7B
-            "funcref", "anyfunc" -> 0x70
-            "externref" -> 0x6F
-            else -> throw WatException("unknown val type $type")
-        }
-        writeByte(b)
-    }
-
-    internal fun BinaryWriter.writeRefType(type: String) {
-        val b = when (type) {
-            "funcref", "anyfunc" -> 0x70
-            "externref" -> 0x6F
-            else -> throw WatException("unknown ref type $type")
-        }
-        writeByte(b)
-    }
-
-    private fun BinaryWriter.writeValTypeT(type: String) = writeValType(type)
-    private fun BinaryWriter.writeRefTypeT(type: String) = writeRefType(type)
-
-    internal fun BinaryWriter.writeTableType(et: String, min: Long, max: Long?) {
-        writeRefTypeT(et)
-        writeLimits(min, max)
-    }
-
-    internal fun BinaryWriter.writeMemoryType(min: Long, max: Long?, is64: Boolean, shared: Boolean) {
-        var flags = 0
-        if (max != null) flags = flags or 1
-        if (shared) flags = flags or 2
-        if (is64) flags = flags or 4
-        writeByte(flags)
-        if (is64) writeU32(min) else writeU32(min)
-        if (max != null) { if (is64) writeU32(max) else writeU32(max) }
-    }
-
-    internal fun BinaryWriter.writeGlobalType(type: String, mut: Boolean) {
-        writeValTypeT(type)
-        writeByte(if (mut) 1 else 0)
-    }
-
-    private fun BinaryWriter.writeLimits(min: Long, max: Long?) {
-        val flags = if (max != null) 1 else 0
-        writeByte(flags)
-        writeU32(min)
-        if (max != null) writeU32(max)
-    }
-
-    /** Write a constant (init) expression's operands (without the terminating 0x0B). */
-    internal fun BinaryWriter.writeConstExpr(expr: List<Sexpr>) {
-        val iw = InstrWriter(this, this@WatComposer)
-        iw.writeSeq(expr)
-    }
-
-    // expose name maps for InstrWriter
-    internal fun typeIdxName(n: String) = typeNames[n]
-    internal fun funcIdxName(n: String) = funcNames[n]
-    internal fun globalIdxName(n: String) = globalNames[n]
-    internal fun tableIdxName(n: String) = tableNames[n]
-    internal fun memoryIdxName(n: String) = memoryNames[n]
-    internal fun dataIdxName(n: String) = dataNames[n]
-    internal fun elemIdxName(n: String) = elemNames[n]
-
-    internal fun funcImportCount(): Int = imports.count { it.kind == "func" }
-
-    /** Add a synthetic function type from inline params/results, deduplicating. */
-    internal fun addInlineType(params: List<String>, results: List<String>): Int {
-        val sig = FuncTypeSig(params.map { null to it }, results)
-        val existing = types.indexOfFirst { it == sig }
-        return if (existing >= 0) existing else { types.add(sig); types.size - 1 }
-    }
-
-    /** Parse a non-negative integer literal (decimal or hex with 0x). */
-    internal fun parseNat(s: String): Long {
-        val t = s.trim()
-        return if (t.startsWith("0x") || t.startsWith("-0x")) t.toLong(16) else t.toLong()
+        return ModuleWriter().compose(fields)
     }
 
     public companion object {
         public fun compose(src: String): ByteArray {
-            val tokens = WatLexer(src).tokens
-            val sexprs = SexprReader(tokens).readAll()
-            // A module is the concatenation of all top-level forms wrapped as one list.
-            val items = ArrayList<Sexpr>()
-            for (s in sexprs) {
-                if (s is Node && s.items.firstOrNull() is Sym && (s.items[0] as Sym).text == "module") {
-                    items.addAll(s.items.drop(1))
-                } else {
-                    items.add(s)
-                }
-            }
-            return WatComposer(Node(0, items)).compose()
+            val forms = SexprReader(WatLexer(src).tokens).readAll()
+            val module = forms.singleOrNull() as? Node
+            val root = module?.takeIf { it.head == "module" } ?: Node(0, forms)
+            return WatComposer(root).compose()
         }
     }
+}
+
+internal val Sexpr?.symbol: String? get() = (this as? Sym)?.text
+internal val Sexpr?.identifier: String? get() = symbol?.takeIf { it.startsWith('$') }
+internal val Sexpr?.head: String? get() = (this as? Node)?.items?.firstOrNull().symbol
+internal fun Sexpr?.expectSymbol(): String = symbol ?: throw WatException("expected symbol")
+private fun Sexpr?.expectName(): String = (this as? Str)?.name() ?: throw WatException("expected name")
+private fun Sexpr?.expectNode(): Node = this as? Node ?: throw WatException("expected list")
+private fun Node.argument(): Sexpr {
+    if (items.size != 2) throw WatException("expected one argument for $head at $pos")
+    return items[1]
+}
+
+internal class IndexSpace(private val kind: String) {
+    private val names = mutableMapOf<String, Int>()
+    private var size = 0
+
+    fun define(name: String?): Int {
+        if (name != null && names.put(name, size) != null) throw WatException("duplicate $kind $name")
+        return size++
+    }
+
+    fun resolve(item: Sexpr): Int {
+        val name = item.identifier ?: return parseIndex(item.expectSymbol())
+        return names[name] ?: throw WatException("unknown $kind $name")
+    }
+}
+
+private fun <T> BinaryWriter.section(id: Int, entries: List<T>, emit: BinaryWriter.(T) -> Unit) {
+    if (entries.isEmpty()) return
+    writeSection(id) {
+        writeU32Int(entries.size)
+        for (entry in entries) emit(entry)
+    }
+}
+
+/** A fresh set of index spaces per composition. All references are resolved after collecting names. */
+internal class ModuleWriter {
+    val typeIndices = IndexSpace("type")
+    val functions = IndexSpace("function")
+    val tables = IndexSpace("table")
+    val memories = IndexSpace("memory")
+    val globals = IndexSpace("global")
+    val tags = IndexSpace("tag")
+    val elements = IndexSpace("element segment")
+    val data = IndexSpace("data segment")
+    var needsDataCount = false
+
+    private val externals = mapOf(
+        "func" to functions, "table" to tables, "memory" to memories, "global" to globals, "tag" to tags,
+    )
+    private val types = mutableListOf<Signature>()
+    private val typeLookup = mutableMapOf<Signature, Int>()
+    private val imports = mutableListOf<Import>()
+    private val funcs = mutableListOf<Func>()
+    private val tableTypes = mutableListOf<Table>()
+    private val memoryTypes = mutableListOf<Memory>()
+    private val tagTypes = mutableListOf<Int>()
+    private val globalDefs = mutableListOf<Global>()
+    private val exports = mutableListOf<Export>()
+    private val elems = mutableListOf<Elem>()
+    private val segments = mutableListOf<Data>()
+    private var start: Sexpr? = null
+
+    private data class Signature(val params: List<WatType>, val results: List<WatType>)
+    private class Import(val module: String, val name: String, val descriptor: ByteArray)
+    private class Export(val name: String, val kind: String, val target: Sexpr)
+    private class Func(
+        val header: List<Sexpr>,
+        val locals: List<Pair<String?, WatType>>,
+        val body: List<Sexpr>,
+    )
+    private class Global(val type: WatType, val mutable: Boolean, val init: List<Sexpr>)
+    private class Table(val refType: WatType, val min: Long, val max: Long?, val init: List<Sexpr> = emptyList())
+    private class Memory(val min: Long, val max: Long?, val is64: Boolean, val shared: Boolean)
+    private class Data(val memory: Sexpr?, val offset: List<Sexpr>?, val bytes: ByteArray)
+    private class Elem(
+        val table: Sexpr?,
+        val offset: List<Sexpr>?,
+        val declarative: Boolean,
+        val refType: WatType?, // null denotes the compact vector of function indices
+        val entries: List<Sexpr>,
+    )
+
+    fun compose(fields: List<Sexpr>): ByteArray {
+        // Explicit types occupy the leading indices, even if a type use precedes its declaration.
+        val explicitTypes = fields.filter { it.head == "type" }.map { it.expectNode().items }
+        for (items in explicitTypes) typeIndices.define(items.getOrNull(1).identifier)
+        for ((index, items) in explicitTypes.withIndex()) {
+            val name = items.getOrNull(1).identifier
+            val func = items.getOrNull(if (name == null) 1 else 2).expectNode()
+            if (func.head != "func") throw WatException("expected function type")
+            val signature = signature(func.items.drop(1))
+            types += signature
+            if (signature !in typeLookup) typeLookup[signature] = index
+        }
+        for (field in fields) {
+            val node = field.expectNode()
+            when (val kind = node.head) {
+                "type" -> Unit
+                "import" -> declaration(node.items.getOrNull(3).expectNode(), node)
+                in externals -> declaration(node)
+                "export" -> {
+                    val desc = node.items.getOrNull(2).expectNode()
+                    exports += Export(node.items[1].expectName(), desc.items.firstOrNull().expectSymbol(), desc.argument())
+                }
+                "start" -> {
+                    if (start != null) throw WatException("duplicate start")
+                    start = node.argument()
+                }
+                "elem" -> element(node.items)
+                "data" -> dataSegment(node.items)
+                else -> throw WatException("unsupported module field $kind")
+            }
+        }
+        return emit()
+    }
+
+    private fun declaration(node: Node, explicitImport: Node? = null) {
+        val items = node.items
+        val kind = items.firstOrNull().expectSymbol()
+        val space = externals[kind] ?: throw WatException("unsupported import kind $kind")
+        val name = items.getOrNull(1).identifier
+        val index = space.define(name)
+        var i = if (name == null) 1 else 2
+        while (items.getOrNull(i).head == "export") {
+            val export = items[i++].expectNode()
+            exports += Export(export.argument().expectName(), kind, Sym(node.pos, index.toString()))
+        }
+        val import = explicitImport ?: if (items.getOrNull(i).head == "import") items[i++].expectNode() else null
+        val descriptor = if (import == null) null else {
+            if (
+                funcs.isNotEmpty() || tableTypes.isNotEmpty() || memoryTypes.isNotEmpty() ||
+                globalDefs.isNotEmpty() || tagTypes.isNotEmpty()
+            ) {
+                throw WatException("imports must precede definitions")
+            }
+            BinaryWriter().writeByte(externalKind(kind))
+        }
+        val body = items.drop(i)
+        when (kind) {
+            "func" -> {
+                val header = body.takeWhile { it.isTypeUse() }
+                if (descriptor != null) {
+                    if (body.size != header.size) throw WatException("imported function has a body")
+                    descriptor.writeU32Int(typeUse(header))
+                } else {
+                    val rest = body.drop(header.size)
+                    val locals = rest.takeWhile { it.head == "local" }
+                    funcs += Func(header, bindings(locals, "local"), rest.drop(locals.size))
+                }
+            }
+            "table" -> {
+                val table = table(body, index)
+                if (descriptor == null) tableTypes += table else descriptor.writeTable(table)
+            }
+            "memory" -> {
+                val memory = memory(body, index)
+                if (descriptor == null) memoryTypes += memory else descriptor.writeMemory(memory)
+            }
+            "tag" -> {
+                val type = typeUse(body)
+                if (descriptor == null) tagTypes += type else descriptor.writeByte(0).writeU32Int(type)
+            }
+            "global" -> {
+                val mutable = body.firstOrNull().head == "mut"
+                val type = if (mutable) body.first().expectNode().argument() else body.firstOrNull()
+                val global = Global(valType(type), mutable, body.drop(1))
+                if (descriptor != null && global.init.isNotEmpty()) throw WatException("imported global has an initializer")
+                if (descriptor == null) globalDefs += global else descriptor.writeGlobal(global)
+            }
+        }
+        if (import != null) {
+            imports += Import(
+                import.items.getOrNull(1).expectName(),
+                import.items.getOrNull(2).expectName(),
+                checkNotNull(descriptor).toByteArray(),
+            )
+        }
+    }
+
+    private fun bindings(nodes: List<Sexpr>, kind: String): List<Pair<String?, WatType>> = buildList {
+        for (item in nodes) {
+            if (item.head != kind) continue
+            val items = item.expectNode().items
+            val name = items.getOrNull(1).identifier
+            if (name != null) {
+                if (items.size != 3) throw WatException("expected one type for $kind $name")
+                add(name to valType(items[2]))
+            } else {
+                for (i in 1 until items.size) add(null to valType(items[i]))
+            }
+        }
+    }
+
+    private fun signature(items: List<Sexpr>) =
+        Signature(bindings(items, "param").map { it.second }, bindings(items, "result").map { it.second })
+
+    fun typeUse(items: List<Sexpr>): Int {
+        val explicit = items.firstOrNull { it.head == "type" } as? Node
+        val sig = signature(items)
+        if (explicit != null) {
+            val index = typeIndices.resolve(explicit.argument())
+            if (items.size > 1 && types.getOrNull(index) != sig) throw WatException("type use differs from type $index")
+            return index
+        }
+        return typeLookup.getOrPut(sig) {
+            types += sig
+            types.lastIndex
+        }
+    }
+
+    private fun table(items: List<Sexpr>, index: Int): Table {
+        val inline = items.lastOrNull()?.takeIf { it.head == "elem" } as? Node
+        if (inline != null) {
+            val refType = valType(items.first())
+            val entries = inline.items.drop(1)
+            val expressions = refType != functionReference || entries.firstOrNull() is Node
+            elements.define(null)
+            elems += Elem(
+                Sym(inline.pos, index.toString()), zeroOffset(), false,
+                if (expressions) refType else null, entries,
+            )
+            val size = entries.size.toLong()
+            return Table(refType, size, size)
+        }
+        val limits = items.takeWhile { it.symbol?.firstOrNull()?.isDigit() == true }.map { parseNat(it.expectSymbol()) }
+        if (limits.size !in 1..2) throw WatException("invalid table limits")
+        val refType = valType(items.getOrNull(limits.size))
+        return Table(refType, limits.first(), limits.getOrNull(1), items.drop(limits.size + 1))
+    }
+
+    private fun memory(items: List<Sexpr>, index: Int): Memory {
+        val is64 = items.firstOrNull().symbol == "i64"
+        val inline = items.lastOrNull()?.takeIf { it.head == "data" } as? Node
+        if (inline != null) {
+            val bytes = dataBytes(inline.items.drop(1))
+            data.define(null)
+            segments += Data(Sym(inline.pos, index.toString()), zeroOffset(is64), bytes)
+            val pages = (bytes.size.toLong() + 65535) / 65536
+            return Memory(pages, pages, is64, false)
+        }
+        val shared = items.lastOrNull().symbol == "shared"
+        val limits = items.filterNot { it.symbol == "i64" || it.symbol == "i32" || it.symbol == "shared" }
+            .map { parseNat(it.expectSymbol()) }
+        if (limits.size !in 1..2) throw WatException("invalid memory limits")
+        return Memory(limits.first(), limits.getOrNull(1), is64, shared)
+    }
+
+    private fun zeroOffset(is64: Boolean = false) =
+        listOf(Sym(0, if (is64) "i64.const" else "i32.const"), Sym(0, "0"))
+
+    private fun expression(item: Sexpr, wrapper: String): List<Sexpr> =
+        if (item.head == wrapper) item.expectNode().items.drop(1) else listOf(item)
+
+    private fun dataBytes(items: List<Sexpr>): ByteArray {
+        val bytes = BinaryWriter()
+        for (item in items) {
+            if (item !is Str) throw WatException("expected data string")
+            bytes.writeBytes(item.bytes())
+        }
+        return bytes.toByteArray()
+    }
+
+    private fun dataSegment(items: List<Sexpr>) {
+        val name = items.getOrNull(1).identifier
+        data.define(name)
+        var i = if (name == null) 1 else 2
+        val memory = if (items.getOrNull(i).head == "memory") items[i++].expectNode().argument() else null
+        val offset = if (items.getOrNull(i) is Node) expression(items[i++], "offset") else null
+        if (memory != null && offset == null) throw WatException("expected data offset")
+        segments += Data(memory, offset, dataBytes(items.drop(i)))
+    }
+
+    private fun element(items: List<Sexpr>) {
+        val name = items.getOrNull(1).identifier
+        elements.define(name)
+        var i = if (name == null) 1 else 2
+        val table = if (items.getOrNull(i).head == "table") items[i++].expectNode().argument() else null
+        val declarative = items.getOrNull(i).symbol == "declare"
+        if (declarative) i++
+        val offset = if (!declarative && items.getOrNull(i) is Node && items[i].head != "ref") expression(items[i++], "offset") else null
+        if (table != null && offset == null) throw WatException("expected element offset")
+        val type = items.getOrNull(i)
+        val refType = when {
+            type.symbol == "func" -> { i++; null }
+            type.head == "ref" || type.symbol?.endsWith("ref") == true -> valType(items[i++])
+            else -> null
+        }
+        elems += Elem(table, offset, declarative, refType, items.drop(i))
+    }
+
+    private fun externalKind(kind: String): Int = when (kind) {
+        "func" -> 0
+        "table" -> 1
+        "memory" -> 2
+        "global" -> 3
+        "tag" -> 4
+        else -> throw WatException("unknown external kind $kind")
+    }
+
+    private fun BinaryWriter.writeTable(table: Table) {
+        if (table.init.isNotEmpty()) writeByte(0x40).writeByte(0)
+        writeValType(table.refType)
+        writeByte(if (table.max == null) 0 else 1)
+        writeU32(table.min)
+        table.max?.let { writeU32(it) }
+        if (table.init.isNotEmpty()) writeExpression(table.init)
+    }
+
+    private fun BinaryWriter.writeMemory(memory: Memory) {
+        var flags = if (memory.max == null) 0 else 1
+        if (memory.shared) flags = flags or 2
+        if (memory.is64) flags = flags or 4
+        writeByte(flags)
+        writeU32(memory.min)
+        memory.max?.let { writeU32(it) }
+    }
+
+    private fun BinaryWriter.writeGlobal(global: Global) {
+        writeValType(global.type)
+        writeByte(if (global.mutable) 1 else 0)
+    }
+
+    private fun BinaryWriter.writeExpression(items: List<Sexpr>) {
+        InstrWriter(this, this@ModuleWriter).writeSeq(items)
+        writeByte(0x0b)
+    }
+
+    private fun BinaryWriter.writeElem(elem: Elem) {
+        val table = elem.table?.let(tables::resolve) ?: 0
+        val mode = when {
+            elem.declarative -> 3
+            elem.offset == null -> 1
+            table != 0 || (elem.refType != null && elem.refType != functionReference) -> 2
+            else -> 0
+        }
+        // Flags 0..3 have function indices. Flags 4..7 contain initializer expressions.
+        writeByte(if (elem.refType == null) mode else mode or 4)
+        if (mode == 2) writeU32Int(table)
+        if (elem.offset != null) writeExpression(elem.offset)
+        if (mode != 0) {
+            if (elem.refType == null) writeByte(0) else writeValType(elem.refType)
+        }
+        writeU32Int(elem.entries.size)
+        for (entry in elem.entries) {
+            if (elem.refType == null) writeU32Int(functions.resolve(entry))
+            else if (entry is Sym) writeExpression(listOf(Sym(entry.pos, "ref.func"), entry))
+            else writeExpression(expression(entry, "item"))
+        }
+    }
+
+    private fun BinaryWriter.writeData(segment: Data) {
+        val memory = segment.memory?.let(memories::resolve) ?: 0
+        val mode = when {
+            segment.offset == null -> 1
+            memory != 0 -> 2
+            else -> 0
+        }
+        writeByte(mode)
+        if (mode == 2) writeU32Int(memory)
+        if (segment.offset != null) writeExpression(segment.offset)
+        writeU32Int(segment.bytes.size)
+        writeBytes(segment.bytes)
+    }
+
+    private fun BinaryWriter.writeFunction(func: Func, typeIndex: Int) {
+        val body = BinaryWriter()
+        val locals = func.locals
+        var groups = 0
+        for (i in locals.indices) {
+            if (i == 0 || locals[i].second != locals[i - 1].second) groups++
+        }
+        body.writeU32Int(groups)
+        var i = 0
+        while (i < locals.size) {
+            val type = locals[i].second
+            val start = i++
+            while (i < locals.size && locals[i].second == type) i++
+            body.writeU32Int(i - start)
+            body.writeValType(type)
+        }
+        val writer = InstrWriter(body, this@ModuleWriter)
+        val params = if (func.header.any { it.head == "param" }) {
+            bindings(func.header, "param")
+        } else {
+            types.getOrNull(typeIndex)?.params.orEmpty().map { null to it }
+        }
+        writer.setLocals(params + locals)
+        writer.writeSeq(func.body)
+        body.writeByte(0x0b)
+        writeU32Int(body.size())
+        writeBytes(body.toByteArray())
+    }
+
+    private fun emit(): ByteArray {
+        // Blocks and indirect calls can introduce new signatures. Encode the bodies
+        // before writing the type section, also noting any use of data indices.
+        val code = BinaryWriter()
+        val functionTypes = mutableListOf<Int>()
+        code.section(10, funcs) {
+            val type = typeUse(it.header)
+            functionTypes += type
+            writeFunction(it, type)
+        }
+
+        val out = BinaryWriter()
+        out.writeBytes(byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0))
+        out.section(1, types) { signature ->
+            writeByte(0x60)
+            writeU32Int(signature.params.size)
+            for (p in signature.params) writeValType(p)
+            writeU32Int(signature.results.size)
+            for (r in signature.results) writeValType(r)
+        }
+        out.section(2, imports) {
+            writeName(it.module)
+            writeName(it.name)
+            writeBytes(it.descriptor)
+        }
+        out.section(3, functionTypes) { writeU32Int(it) }
+        out.section(4, tableTypes) { writeTable(it) }
+        out.section(5, memoryTypes) { writeMemory(it) }
+        out.section(13, tagTypes) { writeByte(0).writeU32Int(it) }
+        out.section(6, globalDefs) {
+            writeGlobal(it)
+            writeExpression(it.init)
+        }
+        out.section(7, exports) {
+            writeName(it.name)
+            writeByte(externalKind(it.kind))
+            writeU32Int(externals.getValue(it.kind).resolve(it.target))
+        }
+        start?.let { target -> out.writeSection(8) { writeU32Int(functions.resolve(target)) } }
+        out.section(9, elems) { writeElem(it) }
+        if (needsDataCount) out.writeSection(12) { writeU32Int(segments.size) }
+        out.writeBytes(code.toByteArray())
+        out.section(11, segments) { writeData(it) }
+        return out.toByteArray()
+    }
+}
+
+internal fun Sexpr?.isTypeUse(): Boolean = when (head) {
+    "type", "param", "result" -> true
+    else -> false
 }
