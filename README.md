@@ -510,19 +510,18 @@ untracked skips. See [wasm-tck/README.md](wasm-tck/README.md) for the harness
 contract, explicit proposal switches, Native adapters, and converter
 limitations.
 
-The scheduled/manual pinned gate fixes the WebAssembly spec, WABT, and
-`wasi-testsuite` commits. Its current JVM evidence is:
+The scheduled and manual conformance gate pins the WebAssembly spec, WABT,
+wasm-tools and the WASI testsuite. It requires all of the following on JVM,
+Linux x64 and arm64, macOS arm64, and the arm64 iOS simulator.
 
-- Wasm 3.0 `wg-3.0`: 97 top-level scripts discovered, 89 converted, and
-  20,900/20,900 generated commands passed;
-- eight named, issue-backed WABT parser failures reported as **not executed**;
-- official WASI Preview 1: all 72 pinned C, Rust, and AssemblyScript
-  `wasm32-wasip1` fixtures passed with no exclusions.
+- All 21,228 commands in the 97 top-level Wasm 3.0 `wg-3.0` scripts pass.
+  WABT converts 89 scripts and wasm-tools converts the eight with tracked
+  WABT parser issues. Nested proposal directories fall outside this gate.
+- All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures pass.
+- Each target produces a complete report with no exclusions.
 
-The workflow enforces these counts for both suites separately on JVM,
-Linux x64 and arm64, macOS arm64, and the arm64 iOS simulator. It fails if
-a target omits its execution report. The counts cover the converter-readable
-top-level scripts and exclude nested proposal directories.
+The JVM also repeats all 21,228 commands after rebuilding 1,036 text modules
+with kwasm's own WAT composer.
 
 The same module runs configured official WASI Preview 1 fixtures on JVM and
 host-runnable Native targets:

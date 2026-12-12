@@ -17,12 +17,25 @@ def test_output(target, test_class):
     return ET.parse(reports[0]).findtext("system-out") or ""
 
 
+def verify_conversion():
+    lines = Path("wasm-tck/build/generated/tck/_conversion-summary.txt").read_text().splitlines()
+    for expected in (
+        "source scripts: 97",
+        "converted scripts: 97",
+        "converted by WABT: 89",
+        "converted by wasm-tools: 8",
+        "converter-excluded scripts (not executed): 0",
+    ):
+        if lines.count(expected) != 1:
+            raise SystemExit(f"unexpected pinned corpus conversion. Expected {expected}")
+
+
 def verify(target):
     native = "" if target == "jvmTest" else "Native "
     expected = {
         "GeneratedSpecCorpus": (
-            f"kwasm generated {native}TCK: 89 manifest(s), 20900 command(s), "
-            "20900 passed, 0 failed, 0 excluded, 0 manifest error(s)"
+            f"kwasm generated {native}TCK: 97 manifest(s), 21228 command(s), "
+            "21228 passed, 0 failed, 0 excluded, 0 manifest error(s)"
         ),
         "ConfiguredWasiTestsuite": (
             "kwasm official WASI Preview 1: 72 fixture(s), 72 passed, 0 failed, 0 excluded"
@@ -30,7 +43,7 @@ def verify(target):
     }
     checks = list(expected.items())
     if target == "jvmTest":
-        checks.append(("GeneratedSpecCorpus", "kwasm WAT composer: 961 module(s), 20900 commands passed"))
+        checks.append(("GeneratedSpecCorpus", "kwasm WAT composer: 1036 module(s), 21228 commands passed"))
     for test_class, summary in checks:
         lines = test_output(target, test_class).splitlines()
         if lines.count(summary) != 1:
@@ -41,5 +54,7 @@ def verify(target):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="+", help="Gradle TCK tasks or linuxArm64")
-    for task in parser.parse_args().targets:
+    args = parser.parse_args()
+    verify_conversion()
+    for task in args.targets:
         verify(task.removeprefix(":tck:"))

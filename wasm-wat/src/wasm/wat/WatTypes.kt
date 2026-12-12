@@ -45,3 +45,41 @@ internal fun BinaryWriter.writeValType(type: WatType) {
     writeByte(type.code)
     if (type.heap != null) writeS64(type.heap)
 }
+
+/** Structure fields may be grouped, named, mutable, or packed. An array has one storage type. */
+internal fun ModuleWriter.writeAggregateType(out: BinaryWriter, type: Node) {
+    fun field(item: Sexpr) {
+        val mutable = item is Node && item.head == "mut"
+        val storage = if (mutable) {
+            val parts = (item as Node).items
+            if (parts.size != 2) throw WatException("expected one mutable storage type at ${item.pos}")
+            parts[1]
+        } else item
+        when (storage.symbol) {
+            "i8" -> out.writeByte(0x78)
+            "i16" -> out.writeByte(0x77)
+            else -> out.writeValType(valType(storage))
+        }
+        out.writeByte(if (mutable) 1 else 0)
+    }
+    if (type.head == "array") {
+        if (type.items.size != 2) throw WatException("expected one array field at ${type.pos}")
+        out.writeByte(0x5e)
+        field(type.items[1])
+        return
+    }
+    val fields = mutableListOf<Sexpr>()
+    val names = mutableSetOf<String>()
+    for (group in type.items.drop(1)) {
+        if (group !is Node || group.head != "field") throw WatException("expected field at ${group.pos}")
+        val name = group.items.getOrNull(1).identifier
+        if (name == null) {
+            fields.addAll(group.items.drop(1))
+        } else {
+            if (group.items.size != 3 || !names.add(name)) throw WatException("invalid field $name")
+            fields += group.items[2]
+        }
+    }
+    out.writeByte(0x5f).writeU32Int(fields.size)
+    for (item in fields) field(item)
+}

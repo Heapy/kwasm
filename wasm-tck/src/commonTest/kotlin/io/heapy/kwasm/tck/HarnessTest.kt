@@ -39,6 +39,51 @@ class HarnessTest {
     }
 
     @Test
+    fun definitionsAreScriptLocalAndCreateIndependentInstances() = runBlocking {
+        val binary = WatComposer.compose(
+            """
+            (module
+              (global (export "value") (mut i32) (i32.const 0))
+              (func (export "change") (global.set 0 (i32.const 7))))
+            """.trimIndent(),
+        )
+        var loads = 0
+        val runner = WastRunner(TckAssetLoader {
+            assertEquals("module.wasm", it)
+            loads++
+            binary
+        })
+        val script = WastScript.parse(
+            """
+            {"source_filename":"instance.wast","commands":[
+              {"type":"module_definition","name":"M","filename":"input.wat","binary_filename":"module.wasm"},
+              {"type":"module_instance","module":"M","instance":"A"},
+              {"type":"action","action":{"type":"invoke","field":"change","args":[]}},
+              {"type":"module_instance","instance":"B"},
+              {"type":"assert_return","action":{"type":"get","field":"value"},"expected":[{"type":"i32","value":"0"}]},
+              {"type":"assert_return","action":{"type":"get","module":"A","field":"value"},"expected":[{"type":"i32","value":"7"}]}
+            ]}
+            """.trimIndent(),
+        )
+        runner.run(script).requireSuccess()
+        assertEquals(1, loads)
+        val missing = runner.run(WastScript("new.wast", listOf(script.commands[1], script.commands[3])))
+        assertEquals(2, missing.failed)
+    }
+
+    @Test
+    fun largeTableDefinitionsDoNotAuthorizeUnboundedAllocations() = runBlocking {
+        val binary = WatComposer.compose("(module (table 0xffff_ffff funcref))")
+        val commands = listOf(
+            WastCommand.ModuleDefinition(1, "table.wasm", null),
+            WastCommand.ModuleInstance(2, null, null),
+        )
+        val report = WastRunner(TckAssetLoader { binary }).run(WastScript("table.wast", commands))
+        assertEquals(listOf(TckOutcome.Passed, TckOutcome.Failed), report.results.map { it.outcome })
+        assertTrue(report.results.last().detail.orEmpty().contains("allocation limit"))
+    }
+
+    @Test
     fun runnerRethrowsCoroutineCancellation() = runBlocking {
         val cancellation = CancellationException("cancelled by test")
         val script = WastScript(
@@ -142,6 +187,15 @@ class HarnessTest {
         assertTrue(WastValue("ref.i31", "17").matches(Value.Ref.I31(17)))
         assertTrue(WastValue("funcref", "0").matches(Value.Ref.Func(71)))
         assertFalse(WastValue("funcref", "0").matches(Value.NULL_FUNC))
+        assertTrue(WastValue("funcref").matches(Value.Ref.Func(9)))
+        assertFalse(WastValue("funcref").matches(Value.NULL_FUNC))
+        assertTrue(WastValue("refnull").matches(Value.NULL_FUNC))
+        assertFalse(WastValue("refnull").matches(Value.Ref.Func(9)))
+        assertTrue(WastValue("nullfuncref").matches(Value.NULL_FUNC))
+        assertFalse(WastValue("nullfuncref").matches(Value.NULL_EXTERN))
+        assertTrue(WastValue("nullexternref").matches(Value.NULL_EXTERN))
+        assertTrue(WastValue("nullexnref").matches(Value.NULL_EXN))
+        assertTrue(WastValue("nullref").matches(Value.NULL_GC))
     }
 
     @Test

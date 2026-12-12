@@ -12,6 +12,7 @@ import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.ValidationException
@@ -83,6 +84,7 @@ public class WastRunner(
         // function/tag/reference identity across every module in the command
         // stream instead of being adapted through unrelated per-module stores.
         val store = storeFactory()
+        val definitions = mutableMapOf<String?, Module>()
         for (command in script.commands) {
             val commandName = command.commandName()
             val exclusion = exclusions.find(script.sourceFilename, command.line)
@@ -97,7 +99,7 @@ public class WastRunner(
                 continue
             }
             try {
-                execute(command, store)
+                execute(command, store, definitions)
                 results += TckCommandResult(command.line, commandName, TckOutcome.Passed)
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -114,13 +116,31 @@ public class WastRunner(
         return TckReport(script.sourceFilename, results)
     }
 
-    private suspend fun execute(command: WastCommand, store: Store) {
+    private suspend fun execute(
+        command: WastCommand,
+        store: Store,
+        definitions: MutableMap<String?, Module>,
+    ) {
+        fun define(name: String?, filename: String): Module {
+            val module = decode(filename)
+            definitions[null] = module
+            if (name != null) definitions[name.removePrefix("$")] = module
+            return module
+        }
+
+        suspend fun instantiate(name: String?, module: Module) {
+            val instance = instantiateForScript(module, store)
+            instance.runStart()
+            registry.installInstance(name, instance)
+        }
+
         when (command) {
-            is WastCommand.Module -> {
-                val module = decode(command.filename)
-                val instance = linker.instantiate(module, registry, store)
-                registry.installInstance(command.name, instance)
-                instance.runStart()
+            is WastCommand.Module -> instantiate(command.name, define(command.name, command.filename))
+            is WastCommand.ModuleDefinition -> define(command.name, command.filename)
+            is WastCommand.ModuleInstance -> {
+                val module = definitions[command.module?.removePrefix("$")]
+                    ?: throw LinkException("unknown module definition '${command.module}'")
+                instantiate(command.instance, module)
             }
             is WastCommand.Register -> registry.register(command.alias, command.name)
             is WastCommand.Action -> executeAction(command.action)
@@ -171,7 +191,7 @@ public class WastRunner(
             }
             is WastCommand.AssertUnlinkable -> {
                 val module = decode(command.filename)
-                val failure = captureFailure { linker.instantiate(module, registry, store) }
+                val failure = captureFailure { instantiateForScript(module, store) }
                 if (failure !is LinkException) {
                     throw TckAssertionFailure("expected unlinkable module, got ${failure.describe()}")
                 }
@@ -179,7 +199,7 @@ public class WastRunner(
             is WastCommand.AssertUninstantiable -> {
                 val module = decode(command.filename)
                 val failure = captureFailure {
-                    val instance = linker.instantiate(module, registry, store)
+                    val instance = instantiateForScript(module, store)
                     instance.runStart()
                 }
                 if (failure !is WasmTrap && failure !is WasmInstantiationException) {
@@ -187,6 +207,24 @@ public class WastRunner(
                 }
             }
         }
+    }
+
+    private fun decode(filename: String): Module = Module.decode(assets.load(filename), specLimits)
+
+    private fun instantiateForScript(module: Module, store: Store): Instance {
+        // Accept large declarations for validation, but keep the normal host
+        // allocation bound when an instance would actually create the table.
+        if (module.tables.any { it.type.limits.min > tableAllocationLimit }) {
+            throw TckAssertionFailure("table minimum exceeds the harness allocation limit")
+        }
+        return linker.instantiate(module, registry, store)
+    }
+
+    private companion object {
+        // The script corpus validates declarations up to the Wasm32 table
+        // bound without instantiating the maximum-sized definition.
+        val specLimits = ModuleValidationLimits(maxTableElements = UInt.MAX_VALUE.toLong())
+        val tableAllocationLimit = ModuleValidationLimits().maxTableElements.toULong()
     }
 
     private fun assertMalformedText(bytes: ByteArray) {
@@ -201,8 +239,6 @@ public class WastRunner(
         }
         throw TckAssertionFailure("expected malformed text, but WAT composition succeeded")
     }
-
-    private fun decode(filename: String): Module = Module.decode(assets.load(filename))
 
     private suspend fun executeAction(action: WastAction): List<Value> {
         val instance = registry.resolveActionInstance(action.module)
@@ -268,6 +304,8 @@ public class WastRunner(
 
 private fun WastCommand.commandName(): String = when (this) {
     is WastCommand.Module -> "module"
+    is WastCommand.ModuleDefinition -> "module_definition"
+    is WastCommand.ModuleInstance -> "module_instance"
     is WastCommand.Register -> "register"
     is WastCommand.Action -> "action"
     is WastCommand.AssertReturn -> "assert_return"
@@ -322,11 +360,10 @@ internal fun WastValue.matches(actual: Value): Boolean = when (type.lowercase())
     "i64" -> actual is Value.I64 && actual.v == parseIntegerBits(requireValue(), 64).toLong()
     "f32" -> actual is Value.F32 && float32Matches(requireValue(), actual.v.toRawBits())
     "f64" -> actual is Value.F64 && float64Matches(requireValue(), actual.v.toRawBits())
-    // WABT serializes `(ref.func)` expectations as value `0`; that value is
-    // a non-null class marker, not a module-local function index. Reference
-    // identity cannot be named by a WAST assertion.
+    // WABT encodes (ref.func) as 0 and wasm-tools omits the value.
+    // Both denote a non-null function, independent of its numeric index.
     "funcref", "ref.func" -> actual is Value.Ref.Func &&
-        if (isNull()) actual.isNullRef() else !actual.isNullRef()
+        if (value == "null") actual.isNullRef() else !actual.isNullRef()
     "externref", "ref.extern" -> actual is Value.Ref.Extern &&
         if (isNull()) actual.handle < 0 else actual.handle == parseIntegerBits(requireValue(), 32).toInt()
     "exnref", "ref.exn" -> isNull() && actual is Value.Ref.Exn && actual.value == null
@@ -345,6 +382,9 @@ internal fun WastValue.matches(actual: Value): Boolean = when (type.lowercase())
         }
         else -> false
     }
+    "refnull" -> isNull() && actual is Value.Ref && actual.isNullReference()
+    "nullref", "nullfuncref", "nullexternref", "nullexnref" ->
+        isNull() && actual is Value.Ref && actual.isNullReference() && nullReferenceKindMatches(type, actual)
     "ref.null" ->
         actual is Value.Ref &&
             actual.isNullReference() &&

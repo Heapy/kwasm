@@ -73,7 +73,9 @@ internal class ModuleWriter {
     private val externals = mapOf(
         "func" to functions, "table" to tables, "memory" to memories, "global" to globals, "tag" to tags,
     )
-    private val types = mutableListOf<Signature>()
+    private val types = mutableListOf<Signature?>()
+    private val typeBytes = BinaryWriter()
+    private var groupCount = 0
     private val typeLookup = mutableMapOf<Signature, Int>()
     private val imports = mutableListOf<Import>()
     private val funcs = mutableListOf<Func>()
@@ -108,20 +110,23 @@ internal class ModuleWriter {
 
     fun compose(fields: List<Sexpr>): ByteArray {
         // Explicit types occupy the leading indices, even if a type use precedes its declaration.
-        val explicitTypes = fields.filter { it.head == "type" }.map { it.expectNode().items }
-        for (items in explicitTypes) typeIndices.define(items.getOrNull(1).identifier)
-        for ((index, items) in explicitTypes.withIndex()) {
-            val name = items.getOrNull(1).identifier
-            val func = items.getOrNull(if (name == null) 1 else 2).expectNode()
-            if (func.head != "func") throw WatException("expected function type")
-            val signature = signature(func.items.drop(1))
-            types += signature
-            if (signature !in typeLookup) typeLookup[signature] = index
+        val groups = fields.filter { it.head == "type" || it.head == "rec" }
+        for (group in groups) {
+            for (type in declarations(group)) {
+                if (type.head != "type") throw WatException("expected type declaration at ${type.pos}")
+                typeIndices.define(type.expectNode().items.getOrNull(1).identifier)
+            }
+        }
+        for (group in groups) {
+            val declarations = declarations(group)
+            groupCount++
+            if (group.head == "rec") typeBytes.writeByte(0x4e).writeU32Int(declarations.size)
+            for (type in declarations) writeType(type.expectNode(), declarations.size == 1)
         }
         for (field in fields) {
             val node = field.expectNode()
             when (val kind = node.head) {
-                "type" -> Unit
+                "type", "rec" -> Unit
                 "import" -> declaration(node.items.getOrNull(3).expectNode(), node)
                 in externals -> declaration(node)
                 "export" -> {
@@ -138,6 +143,51 @@ internal class ModuleWriter {
             }
         }
         return emit()
+    }
+
+    private fun declarations(group: Sexpr): List<Sexpr> =
+        if (group.head == "rec") group.expectNode().items.drop(1) else listOf(group)
+
+    private fun writeType(type: Node, singleton: Boolean) {
+        val start = if (type.items.getOrNull(1).identifier == null) 1 else 2
+        if (type.items.size != start + 1) throw WatException("expected one type body at ${type.pos}")
+        var body = type.items[start].expectNode()
+        var reusable = singleton
+        if (body.head == "sub") {
+            val final = body.items.getOrNull(1).symbol == "final"
+            val first = if (final) 2 else 1
+            if (body.items.size <= first) throw WatException("missing subtype body at ${body.pos}")
+            val supers = body.items.subList(first, body.items.lastIndex)
+            typeBytes.writeByte(if (final) 0x4f else 0x50).writeU32Int(supers.size)
+            for (parent in supers) typeBytes.writeU32Int(typeIndices.resolve(parent))
+            reusable = reusable && final && supers.isEmpty()
+            body = body.items.last().expectNode()
+        }
+        val index = types.size
+        when (body.head) {
+            "func" -> {
+                val signature = signature(body.items.drop(1))
+                types += signature
+                writeSignature(signature)
+                // An implicit function type is an independent, final singleton.
+                // Its references cannot bind a variable of an earlier group.
+                if (reusable && signature.params.none { it.heap == index.toLong() } &&
+                    signature.results.none { it.heap == index.toLong() } && signature !in typeLookup
+                ) typeLookup[signature] = index
+            }
+            "struct", "array" -> {
+                types.add(null)
+                writeAggregateType(typeBytes, body)
+            }
+            else -> throw WatException("unsupported composite type at ${body.pos}")
+        }
+    }
+
+    private fun writeSignature(signature: Signature) {
+        typeBytes.writeByte(0x60).writeU32Int(signature.params.size)
+        for (p in signature.params) typeBytes.writeValType(p)
+        typeBytes.writeU32Int(signature.results.size)
+        for (r in signature.results) typeBytes.writeValType(r)
     }
 
     private fun declaration(node: Node, explicitImport: Node? = null) {
@@ -244,6 +294,8 @@ internal class ModuleWriter {
             return index
         }
         return typeLookup.getOrPut(sig) {
+            groupCount++
+            writeSignature(sig)
             types += sig
             types.lastIndex
         }
@@ -445,12 +497,11 @@ internal class ModuleWriter {
 
         val out = BinaryWriter()
         out.writeBytes(byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0))
-        out.section(1, types) { signature ->
-            writeByte(0x60)
-            writeU32Int(signature.params.size)
-            for (p in signature.params) writeValType(p)
-            writeU32Int(signature.results.size)
-            for (r in signature.results) writeValType(r)
+        if (groupCount != 0) {
+            out.writeSection(1) {
+                writeU32Int(groupCount)
+                writeBytes(typeBytes.toByteArray())
+            }
         }
         out.section(2, imports) {
             writeName(it.module)

@@ -117,6 +117,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts
+          wasm_tools="$(bash scripts/prepare-wasm-tools.sh)"
+          "$wasm_tools" --version | tee artifacts/wasm-tools.txt
           read -r -a gradle_tasks <<< "$GRADLE_TASKS"
           tasks=("${gradle_tasks[@]}")
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -131,6 +133,7 @@ jobs:
             -Pkwasm.wasi.testsuiteDir="$GITHUB_WORKSPACE/upstream/wasi-testsuite" \
             -Pkwasm.tck.wastDir="$GITHUB_WORKSPACE/upstream/spec-core-wg3" \
             -Pkwasm.tck.converterExclusions=wg-3.0 \
+            -Pkwasm.tck.wasmTools="$wasm_tools" \
             -Pkwasm.wabt.wast2json="$GITHUB_WORKSPACE/upstream/wabt/build/wast2json" \
             2>&1 | tee "artifacts/${{ matrix.id }}.log"
           python3 scripts/verify-pinned-results.py "${gradle_tasks[@]}" | tee artifacts/counts.md
@@ -164,7 +167,9 @@ jobs:
             echo "- WABT: \`$WABT_COMMIT\`"
             echo "- wasi-testsuite: \`$WASI_TESTSUITE_COMMIT\`"
             echo "- Scope: 97 top-level core scripts and 72 Preview 1 fixtures"
-            echo "- Eight issue-backed converter exclusions are not generated or executed."
+            if test -s artifacts/wasm-tools.txt; then
+              echo "- $(cat artifacts/wasm-tools.txt) converts the eight scripts unsupported by WABT."
+            fi
             if test -f artifacts/counts.md; then
               cat artifacts/counts.md
             fi

@@ -1,6 +1,6 @@
 package io.heapy.kwasm.tck
 
-/** Parsed output of one WABT `wast2json` invocation. */
+/** Parsed output of one WABT `wast2json` or wasm-tools `json-from-wast` invocation. */
 public data class WastScript(
     public val sourceFilename: String,
     public val commands: List<WastCommand>,
@@ -10,7 +10,7 @@ public data class WastScript(
     }
 }
 
-/** Every command currently emitted by WABT for core-spec scripts. */
+/** Commands emitted by the supported converters for core-spec scripts. */
 public sealed class WastCommand {
     public abstract val line: Int
 
@@ -19,6 +19,18 @@ public sealed class WastCommand {
         public val filename: String,
         public val name: String? = null,
         public val moduleType: String? = null,
+    ) : WastCommand()
+
+    public data class ModuleDefinition(
+        override val line: Int,
+        public val filename: String,
+        public val name: String?,
+    ) : WastCommand()
+
+    public data class ModuleInstance(
+        override val line: Int,
+        public val module: String?,
+        public val instance: String?,
     ) : WastCommand()
 
     public data class Register(
@@ -126,9 +138,19 @@ private object WastJson {
         return when (type) {
             "module" -> WastCommand.Module(
                 line,
-                command.requiredString("filename"),
+                command.binaryFilename(),
                 command.string("name"),
                 command.string("module_type"),
+            )
+            "module_definition" -> WastCommand.ModuleDefinition(
+                line,
+                command.binaryFilename(),
+                command.string("name"),
+            )
+            "module_instance" -> WastCommand.ModuleInstance(
+                line,
+                command.string("module"),
+                command.string("instance"),
             )
             "register" -> WastCommand.Register(
                 line,
@@ -165,7 +187,7 @@ private object WastJson {
             )
             "assert_invalid" -> WastCommand.AssertInvalid(
                 line,
-                command.requiredString("filename"),
+                command.binaryFilename(),
                 command.requiredString("text"),
                 command.string("module_type"),
             )
@@ -182,6 +204,10 @@ private object WastJson {
             else -> throw WastManifestException("unsupported wast2json command '$type' at line $line")
         }
     }
+
+    // wasm-tools includes both assets for quoted text that parses successfully.
+    private fun JsonValue.Object.binaryFilename(): String =
+        string("binary_filename") ?: requiredString("filename")
 
     private fun decodeAction(action: JsonValue.Object): WastAction {
         return when (val type = action.requiredString("type")) {
