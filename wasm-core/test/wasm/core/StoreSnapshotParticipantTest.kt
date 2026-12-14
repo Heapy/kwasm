@@ -1,6 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.Module
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -9,6 +10,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class StoreSnapshotParticipantTest {
+    private var captures: Int = 0
+    private var commits: Int = 0
+
+    // Kotlin/Native can repeat a test on the same instance.
+    @BeforeTest
+    fun resetParticipantCounters() {
+        captures = 0
+        commits = 0
+    }
+
     @Test
     fun hostStateCannotBeCapturedOutsideTheRuntimeSnapshotGate() {
         val store = Store()
@@ -146,9 +157,6 @@ class StoreSnapshotParticipantTest {
         )
         assertNull(store.hostSnapshotParticipant("test.scoped"))
     }
-
-    private var captures: Int = 0
-    private var commits: Int = 0
 
     private fun participant(
         id: String,
