@@ -214,12 +214,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
 
-      - name: Run TCK adapter tests and bounded fuzz gates
+      - name: Run optimized interpreter comparisons, TCK tests and bounded fuzz gates
         id: fuzz
         shell: bash
         run: |
           set -euo pipefail
           ./gradlew --stacktrace --console=plain \
+            :core:jvmTest \
             :tck:jvmTest \
             :tck:nightlyFuzz \
             -Pkwasm.fuzz.rawSeed="$RAW_SEED" \
@@ -262,6 +263,7 @@ jobs:
             echo "- Raw decoder: \`$RAW_ITERATIONS\` cases from seed \`$RAW_SEED\`"
             echo "- Snapshot mutations: \`$SNAPSHOT_MUTATIONS\` from seed \`$SNAPSHOT_SEED\`"
             echo "- Snapshot continuation properties: \`$SNAPSHOT_PROPERTIES\`"
+            echo "- Optimized integer interpreter comparisons use bounded control programs from seeds 0 through 2047."
             echo "- wasm-smith differential modules: \`$SMITH_MODULES\`"
             if test -f artifacts/fuzz-evidence/summary.txt; then
               echo
@@ -281,5 +283,6 @@ jobs:
           path: |
             artifacts/
             wasm-tck/fuzz/
+            wasm-core/build/test-results/jvmTest/
             wasm-tck/build/test-results/jvmTest/
             wasm-tck/build/reports/tests/jvmTest/
