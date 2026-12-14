@@ -76,7 +76,7 @@ private fun Instance.validateFrameState(
         if (!unset && !value.matches(type, module)) {
             throw SnapshotStateException("frame $index local $slot has ${value.valueType()}, expected $type")
         }
-        validateSnapshotValue(value, "frame $index local $slot")
+        validateSnapshotValue(value) { "frame $index local $slot" }
     }
 }
 

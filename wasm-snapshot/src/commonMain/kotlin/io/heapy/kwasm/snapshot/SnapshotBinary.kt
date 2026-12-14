@@ -447,9 +447,17 @@ internal object SnapshotBinary {
         )
         val hostStates = hostStatePayload?.let { decodeHostStates(it, limits) }
             ?: emptyList()
-        if (graph.hasExternalizedGuestRefs != (header.featureFlags and FLAG_EXTERNALIZED_GUEST_REFS != 0uL)) {
-            throw SnapshotFormatException("externalized guest references disagree with the feature flags")
+        fun checkFlag(flag: ULong, actual: Boolean, label: String) {
+            if (actual != (header.featureFlags and flag != 0uL)) {
+                throw SnapshotFormatException("$label disagree with the feature flags")
+            }
         }
+        checkFlag(FLAG_PENDING_IMPORT, pending != null, "pending imports")
+        checkFlag(FLAG_EXECUTION_STACKS, frames.isNotEmpty() || valueStack.isNotEmpty(), "execution stacks")
+        checkFlag(FLAG_EXTERN_REFS, externs.hasExternRefs, "external references")
+        checkFlag(FLAG_HOST_EXTERN_REFS, externs.hasHostExternRefs, "host references")
+        checkFlag(FLAG_CONVERTED_REFS, graph.hasConvertedRefs, "converted references")
+        checkFlag(FLAG_EXTERNALIZED_GUEST_REFS, graph.hasExternalizedGuestRefs, "externalized guest references")
         externs.throwIfMissing()
 
         val instance = RuntimeInstanceSnapshot(
@@ -1556,14 +1564,8 @@ private class SnapshotReader(
         externs: ExternDecoder,
         graph: DecodedGraph,
         limits: SnapshotLimits,
-        nesting: Int = 0,
         index: Int = -1,
     ): Value {
-        if (nesting > limits.maxReferenceNesting) {
-            throw SnapshotFormatException(
-                "${valuePath(prefix, index)} reference nesting $nesting exceeds limit ${limits.maxReferenceNesting}",
-            )
-        }
         val tag = readU8 { "${valuePath(prefix, index)} value tag" }
         when (tag) {
             0 -> return Value.I32(readU32 { "${valuePath(prefix, index)} i32" }.toInt())
@@ -1578,42 +1580,19 @@ private class SnapshotReader(
             }
             5 -> {
                 val functionIndex = readU32 { "${valuePath(prefix, index)} funcref" }.toInt()
+                if (functionIndex < -1) {
+                    throw SnapshotFormatException(
+                        "${valuePath(prefix, index)} has invalid function index $functionIndex",
+                    )
+                }
                 return if (functionIndex == -1) Value.NULL_FUNC else Value.Ref.Func(functionIndex)
             }
         }
         val path = valuePath(prefix, index)
         return when (tag) {
             4 -> Value.V128(bytes(16, "$path v128"))
-            6 -> {
-                if (!boolean("$path externref presence")) {
-                    Value.NULL_EXTERN
-                } else {
-                    val keyLength = int("$path externref key length")
-                    if (keyLength > limits.maxExternKeyBytes) {
-                        throw SnapshotFormatException(
-                            "$path externref key length $keyLength exceeds limit ${limits.maxExternKeyBytes}",
-                        )
-                    }
-                    val key = bytes(keyLength, "$path externref key")
-                    Value.Ref.Extern(externs.rehydrate(key, path))
-                }
-            }
+            6, 8 -> opaqueReference(tag, path, externs, limits)
             7 -> i31("$path i31ref")
-            8 -> {
-                if (!boolean("$path host externref presence")) {
-                    Value.Ref.Host(null)
-                } else {
-                    val keyLength = int("$path host externref key length")
-                    if (keyLength > limits.maxExternKeyBytes) {
-                        throw SnapshotFormatException(
-                            "$path host externref key length $keyLength exceeds limit " +
-                                limits.maxExternKeyBytes,
-                        )
-                    }
-                    val key = bytes(keyLength, "$path host externref key")
-                    Value.Ref.Host(externs.rehydrateHost(key, path))
-                }
-            }
             9 -> {
                 if (!boolean("$path GC reference presence")) {
                     Value.NULL_GC
@@ -1629,16 +1608,19 @@ private class SnapshotReader(
                 }
             }
             11 -> {
-                val external = value(
-                    "$path converted externref",
-                    externs,
-                    graph,
-                    limits,
-                    nesting + 1,
-                ) as? Value.Ref ?: throw SnapshotFormatException(
-                    "$path converted externref payload is not a reference",
-                )
-                Value.Ref.AnyExtern(external)
+                val nested = "$path converted externref"
+                if (limits.maxReferenceNesting == 0) {
+                    throw SnapshotFormatException("$nested reference nesting 1 exceeds limit 0")
+                }
+                // A conversion contains exactly one opaque externref. Never recurse
+                // into a second conversion, even if a caller raises the nesting limit.
+                val external = opaqueReference(u8("$nested value tag"), nested, externs, limits)
+                graph.hasConvertedRefs = true
+                try {
+                    Value.Ref.AnyExtern(external)
+                } catch (cause: IllegalArgumentException) {
+                    throw SnapshotFormatException("$nested requires a non-null opaque host reference", cause)
+                }
             }
             12 -> {
                 graph.hasExternalizedGuestRefs = true
@@ -1649,6 +1631,30 @@ private class SnapshotReader(
                 Value.Ref.Gc(graph.gc(int("$path externalized GC object id"), path)).externalizeAny()
             }
             else -> throw SnapshotFormatException("$path has unknown value tag $tag")
+        }
+    }
+
+    private fun opaqueReference(
+        tag: Int,
+        path: String,
+        externs: ExternDecoder,
+        limits: SnapshotLimits,
+    ): Value.Ref {
+        val label = when (tag) {
+            6 -> "$path externref"
+            8 -> "$path host externref"
+            else -> throw SnapshotFormatException("$path has invalid tag $tag")
+        }
+        if (!boolean("$label presence")) return if (tag == 6) Value.NULL_EXTERN else Value.Ref.Host(null)
+        val keyLength = int("$label key length")
+        if (keyLength > limits.maxExternKeyBytes) {
+            throw SnapshotFormatException("$label key length $keyLength exceeds limit ${limits.maxExternKeyBytes}")
+        }
+        val key = bytes(keyLength, "$label key")
+        return if (tag == 6) {
+            Value.Ref.Extern(externs.rehydrate(key, path))
+        } else {
+            Value.Ref.Host(externs.rehydrateHost(key, path))
         }
     }
 
@@ -1909,6 +1915,7 @@ private class DecodedGraph(
     private val nodes: List<DecodedGraphNode>,
 ) {
     var hasExternalizedGuestRefs: Boolean = false
+    var hasConvertedRefs: Boolean = false
 
     fun gc(id: Int, path: String): GcObject {
         val node = nodes.getOrNull(id)
@@ -1929,13 +1936,21 @@ private class DecodedGraph(
     }
 }
 
+internal expect fun hostIdentityHash(value: Any): Int
+
+// A host object can define arbitrary equality and hashing. Neither participates in ref identity.
+private class HostIdentity(private val value: Any) {
+    override fun hashCode(): Int = hostIdentityHash(value)
+    override fun equals(other: Any?): Boolean = other is HostIdentity && value === other.value
+}
+
 private class ExternEncoder(
     private val hooks: SnapshotHooks?,
     private val limits: SnapshotLimits,
 ) {
     private val keys = mutableMapOf<Int, ByteArray>()
     private val attempted = mutableSetOf<Int>()
-    private val hostEntries = mutableListOf<HostEntry>()
+    private val hostEntries = HashMap<HostIdentity, ByteArray?>()
     private val missing = mutableListOf<String>()
     private var missingCount = 0
 
@@ -1952,11 +1967,11 @@ private class ExternEncoder(
     }
 
     fun key(handle: Int): ByteArray =
-        keys[handle]?.copyOf()
+        keys[handle]
             ?: throw SnapshotStateException("externref handle $handle was not externalized")
 
     fun hostKey(value: Any): ByteArray =
-        hostEntries.firstOrNull { it.value === value }?.key?.copyOf()
+        hostEntries[HostIdentity(value)]
             ?: throw SnapshotStateException("host externref was not externalized")
 
     fun throwIfMissing() {
@@ -1984,15 +1999,16 @@ private class ExternEncoder(
     }
 
     private fun scanHost(value: Any, path: String) {
-        if (hostEntries.any { it.value === value }) return
+        val identity = HostIdentity(value)
+        if (hostEntries.containsKey(identity)) return
         val key = hooks?.externalizeHostExternRef(value)
         if (key == null) {
-            hostEntries += HostEntry(value, null)
+            hostEntries[identity] = null
             missing(path, "host object ${value::class.simpleName ?: "unknown"}")
             return
         }
         checkKey(key, path)
-        hostEntries += HostEntry(value, key.copyOf())
+        hostEntries[identity] = key.copyOf()
     }
 
     private fun checkKey(key: ByteArray, path: String) {
@@ -2008,41 +2024,50 @@ private class ExternEncoder(
         missingCount++
         if (missing.size < 64) missing += "$path ($detail)"
     }
+}
 
-    private class HostEntry(
-        val value: Any,
-        val key: ByteArray?,
-    )
+// SnapshotReader.bytes creates a private copy. Hooks receive their own copies so
+// a host may mutate its input without changing the map key.
+private class ExternKey(private val bytes: ByteArray) {
+    private val hash = bytes.contentHashCode()
+
+    override fun hashCode(): Int = hash
+    override fun equals(other: Any?): Boolean = other is ExternKey && bytes.contentEquals(other.bytes)
 }
 
 private class ExternDecoder(private val hooks: SnapshotHooks?) {
-    private val handleEntries = mutableListOf<HandleEntry>()
-    private val hostEntries = mutableListOf<DecodedHostEntry>()
+    private val handleEntries = HashMap<ExternKey, Int>()
+    private val hostEntries = HashMap<ExternKey, Any>()
     private val missing = mutableListOf<String>()
     private var missingCount = 0
 
+    val hasExternRefs: Boolean get() = handleEntries.isNotEmpty() || hostEntries.isNotEmpty()
+    val hasHostExternRefs: Boolean get() = hostEntries.isNotEmpty()
+
     fun rehydrate(key: ByteArray, path: String): Int {
-        handleEntries.firstOrNull { it.key.contentEquals(key) }?.let { return it.handle }
+        val owned = ExternKey(key)
+        handleEntries[owned]?.let { return it }
         val handle = hooks?.rehydrateExternRef(key.copyOf())
         if (handle == null || handle < 0) {
             recordMissing(path, key)
-            handleEntries += HandleEntry(key.copyOf(), 0)
+            handleEntries[owned] = 0
             return 0
         }
-        handleEntries += HandleEntry(key.copyOf(), handle)
+        handleEntries[owned] = handle
         return handle
     }
 
     fun rehydrateHost(key: ByteArray, path: String): Any {
-        hostEntries.firstOrNull { it.key.contentEquals(key) }?.let { return it.value }
+        val owned = ExternKey(key)
+        hostEntries[owned]?.let { return it }
         val value = hooks?.rehydrateHostExternRef(key.copyOf())
         if (value == null) {
             recordMissing(path, key)
             val placeholder = MissingHostExtern
-            hostEntries += DecodedHostEntry(key.copyOf(), placeholder)
+            hostEntries[owned] = placeholder
             return placeholder
         }
-        hostEntries += DecodedHostEntry(key.copyOf(), value)
+        hostEntries[owned] = value
         return value
     }
 
@@ -2066,8 +2091,6 @@ private class ExternDecoder(private val hooks: SnapshotHooks?) {
         }
     }
 
-    private class HandleEntry(val key: ByteArray, val handle: Int)
-    private class DecodedHostEntry(val key: ByteArray, val value: Any)
     private object MissingHostExtern
 }
 

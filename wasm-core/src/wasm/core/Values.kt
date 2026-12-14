@@ -54,8 +54,20 @@ public sealed class Value {
         public data class Gc(public val value: GcObject?) : Ref()
         /** A nullable standardized exception reference. */
         public data class Exn(public val value: GuestException?) : Ref()
-        /** Identity-preserving result of any.convert_extern. */
-        public data class AnyExtern(public val external: Ref) : Ref()
+        /**
+         * A non-null opaque host reference internalized by any.convert_extern.
+         * Null converts to [NULL_GC] and a boxed guest converts to the original guest reference.
+         */
+        public data class AnyExtern(public val external: Ref) : Ref() {
+            init {
+                val opaque = when (external) {
+                    is Extern -> external.handle >= 0
+                    is Host -> external.value != null && external.value !is ExternalizedGuest
+                    else -> false
+                }
+                require(opaque) { "a converted externref must wrap a non-null opaque host reference" }
+            }
+        }
     }
 
     public companion object {

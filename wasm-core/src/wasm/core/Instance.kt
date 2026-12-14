@@ -462,7 +462,7 @@ public class Instance(
             val values = table.values(this)
             tables[index].validateSnapshotRefs(values)
             values.forEachIndexed { elementIndex, value ->
-                validateSnapshotValue(value, "table $index element $elementIndex")
+                validateSnapshotValue(value) { "table $index element $elementIndex" }
             }
         }
         snapshotGlobals.forEachIndexed { index, value ->
@@ -471,7 +471,7 @@ public class Instance(
                     "global $index has ${value.valueType()}, expected ${globals[index].type.type}",
                 )
             }
-            validateSnapshotValue(value, "global $index")
+            validateSnapshotValue(value) { "global $index" }
         }
         snapshotDataSegments.forEachIndexed { index, bytes ->
             val original = module.dataSegments[index]
@@ -518,49 +518,44 @@ public class Instance(
      * state; [Store] still performs its full validation before installation.
      */
     internal fun rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnapshot) {
-        val pending = ArrayDeque<Pair<Value, String>>()
+        val queue = SnapshotGraphQueue(this)
         snapshot.instance.tables.forEachIndexed { tableIndex, table ->
             table.values().forEachIndexed { elementIndex, value ->
-                pending.addLast(value to "table $tableIndex element $elementIndex")
+                queue.add(value) { "table $tableIndex element $elementIndex" }
             }
         }
         snapshot.instance.elementValues.forEach { (index, segment) ->
             segment.values().forEachIndexed { slot, value ->
-                pending.addLast(value to "element segment $index value $slot")
+                queue.add(value) { "element segment $index value $slot" }
             }
         }
         snapshot.instance.globals().forEachIndexed { index, value ->
-            pending.addLast(value to "global $index")
+            queue.add(value) { "global $index" }
         }
         snapshot.valueStack().forEachIndexed { index, value ->
-            pending.addLast(value to "value stack slot $index")
+            queue.add(value) { "value stack slot $index" }
         }
         snapshot.frames.forEachIndexed { frameIndex, frame ->
             frame.locals().forEachIndexed { localIndex, value ->
-                pending.addLast(value to "frame $frameIndex local $localIndex")
+                queue.add(value) { "frame $frameIndex local $localIndex" }
             }
             frame.controls.forEachIndexed { controlIndex, control ->
                 control.caughtException?.let { exception ->
-                    pending.addLast(
-                        Value.Ref.Exn(exception) to
-                            "frame $frameIndex control $controlIndex caught exception",
-                    )
+                    queue.add(Value.Ref.Exn(exception)) {
+                        "frame $frameIndex control $controlIndex caught exception"
+                    }
                 }
             }
         }
         snapshot.pendingImport?.arguments()?.forEachIndexed { index, value ->
-            pending.addLast(value to "pending import argument $index")
+            queue.add(value) { "pending import argument $index" }
         }
 
-        val seenObjects = mutableSetOf<GcObject>()
-        val seenExceptions = mutableSetOf<GuestException>()
-        while (pending.isNotEmpty()) {
-            val (value, location) = pending.removeFirst()
-            validateSnapshotValue(value, location)
-            when (value) {
+        while (queue.pending.isNotEmpty()) {
+            val location = queue.pending.removeFirst()
+            when (val value = location.reference) {
                 is Value.Ref.Gc -> {
                     val objectValue = value.value ?: continue
-                    if (!seenObjects.add(objectValue)) continue
                     val originalOwner = objectValue.owner
                     if (originalOwner != null && originalOwner !== this) {
                         throw SnapshotStateException(
@@ -591,7 +586,7 @@ public class Instance(
                                             "expected $expected",
                                     )
                                 }
-                                pending.addLast(fieldValue to "$location field $index")
+                                queue.add(fieldValue, location) { "field $index" }
                             }
                         }
                         is ArrayObject -> {
@@ -613,14 +608,13 @@ public class Instance(
                                             "expected $expected",
                                     )
                                 }
-                                pending.addLast(element to "$location element $index")
+                                queue.add(element, location) { "element $index" }
                             }
                         }
                     }
                 }
                 is Value.Ref.Exn -> {
                     val exception = value.value ?: continue
-                    if (!seenExceptions.add(exception)) continue
                     val tagIndex = exception.tagIndex
                         ?: tags.indexOfFirst { it === exception.tag }
                     if (tagIndex !in tags.indices) {
@@ -644,40 +638,27 @@ public class Instance(
                                     "expected ${expected[index]}",
                             )
                         }
-                        pending.addLast(argument to "$location argument $index")
+                        queue.add(argument, location) { "argument $index" }
                     }
                 }
-                is Value.Ref.Host -> value.externalizedGuestOrNull()?.let { guest ->
-                    pending.addLast(guest to "$location externalized guest reference")
-                }
-                is Value.Ref.AnyExtern ->
-                    pending.addLast(value.external to "$location converted externref")
-                else -> Unit
+                else -> error("only live guest objects may be queued")
             }
         }
     }
 
-    internal fun validateSnapshotValue(value: Value, location: String) {
-        when (value) {
-            is Value.V128 -> {
-                if (value.bytes.size != 16) {
-                    throw SnapshotStateException(
-                        "$location has a v128 payload of ${value.bytes.size} bytes; expected 16",
-                    )
-                }
-            }
-            is Value.Ref.Func -> {
-                if (value.owner != null && value.owner !== this) {
-                    throw SnapshotStateException("$location refers to a function in a different instance")
-                }
-                if (value.index < -1 || value.index >= functionCount) {
-                    throw SnapshotStateException(
-                        "$location refers to function ${value.index}; function count is $functionCount",
-                    )
-                }
-            }
-            else -> Unit
-        }
+    internal inline fun validateSnapshotValue(value: Value, location: () -> String) {
+        val problem = snapshotValueProblem(value) ?: return
+        throw SnapshotStateException("${location()} $problem")
+    }
+
+    private fun snapshotValueProblem(value: Value): String? = when {
+        value is Value.V128 && value.bytes.size != 16 ->
+            "has a v128 payload of ${value.bytes.size} bytes; expected 16"
+        value is Value.Ref.Func && value.owner != null && value.owner !== this ->
+            "refers to a function in a different instance"
+        value is Value.Ref.Func && (value.index < -1 || value.index >= functionCount) ->
+            "refers to function ${value.index}; function count is $functionCount"
+        else -> null
     }
 
     private fun snapshotGraphValueMatches(value: Value, expected: ValType): Boolean {
@@ -706,6 +687,60 @@ public class Instance(
             module: Module,
             imports: ResolvedImports = ResolvedImports(),
         ): Instance = Instance(store, module, imports)
+    }
+}
+
+// Queue only the first encounter of each non-null guest object. A linked
+// path keeps traversal linear in the number of edges even for a long list.
+private class SnapshotGraphQueue(private val instance: Instance) {
+    private val seen = mutableSetOf<Any>()
+    val pending = ArrayDeque<Entry>()
+
+    class Entry(
+        val reference: Value.Ref,
+        private val parent: Entry?,
+        private val label: String,
+    ) {
+        override fun toString(): String {
+            val parts = ArrayDeque<String>()
+            var current = this
+            while (true) {
+                val previous = current.parent ?: break
+                if (parts.size < 16) parts.addFirst(current.label)
+                else if (parts.size == 16) parts.addFirst("…")
+                current = previous
+            }
+            parts.addFirst(current.label)
+            return parts.joinToString(" ")
+        }
+    }
+
+    inline fun add(value: Value, parent: Entry? = null, label: () -> String) {
+        instance.validateSnapshotValue(value) {
+            if (parent == null) label() else "$parent ${label()}"
+        }
+        val reference = discover(value) ?: return
+        enqueue(reference, parent, label(), value is Value.Ref.Host)
+    }
+
+    private fun discover(value: Value): Value.Ref? {
+        val reference = when (value) {
+            is Value.Ref.Gc, is Value.Ref.Exn -> value
+            is Value.Ref.Host -> value.externalizedGuestOrNull()
+            else -> null
+        }
+        val identity = when (reference) {
+            is Value.Ref.Gc -> reference.value
+            is Value.Ref.Exn -> reference.value
+            else -> null
+        } ?: return null
+        // Both object classes use identity equality. Never hash opaque host payloads.
+        return if (seen.add(identity)) reference else null
+    }
+
+    private fun enqueue(reference: Value.Ref, parent: Entry?, label: String, externalized: Boolean) {
+        val step = if (externalized) "$label externalized guest reference" else label
+        pending.addLast(Entry(reference, parent, step))
     }
 }
 

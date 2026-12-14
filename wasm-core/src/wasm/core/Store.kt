@@ -1562,7 +1562,7 @@ public class Store(
             )
         }
         values.forEachIndexed { index, value ->
-            instance.validateSnapshotValue(value, "value stack slot $index")
+            instance.validateSnapshotValue(value) { "value stack slot $index" }
         }
         if (snapshot.frames.size > config.limits.maxFrames) {
             throw SnapshotStateException(
@@ -1611,7 +1611,7 @@ public class Store(
                         "pending import argument $index has ${value.valueType()}, expected ${type.params[index]}",
                     )
                 }
-                instance.validateSnapshotValue(value, "pending import argument $index")
+                instance.validateSnapshotValue(value) { "pending import argument $index" }
             }
         }
         instance.validateSnapshotOperands(snapshot, values, controls)
