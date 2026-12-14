@@ -32,6 +32,9 @@ internal interface FrozenCodeCache
  */
 internal class FrozenInstructions private constructor(
     source: List<Instr>,
+    // Unique within a frozen function, including distinct empty arms. This
+    // avoids structural hashing of nested instructions during stack inspection.
+    val bodyIndex: Int,
 ) : AbstractList<Instr>() {
     private val values = source.toTypedArray()
 
@@ -47,8 +50,9 @@ internal class FrozenInstructions private constructor(
         // detached. The host call stack is independent of the nesting limit.
         fun freeze(source: List<Instr>): FrozenInstructions {
             val pending = ArrayDeque<FrozenInstructions>()
+            var nextBodyIndex = 0
             fun child(body: List<Instr>): FrozenInstructions {
-                val copy = FrozenInstructions(body)
+                val copy = FrozenInstructions(body, nextBodyIndex++)
                 if (body.isNotEmpty()) pending.addLast(copy)
                 return copy
             }

@@ -1480,22 +1480,6 @@ public class Store(
                     "frame $frameIndex refers to non-local function ${frame.functionIndex}",
                 )
             val type = instance.functionType(frame.functionIndex)
-            val locals = frame.locals(instance)
-            val expectedLocalTypes = type.params + function.locals
-            if (locals.size != expectedLocalTypes.size) {
-                throw SnapshotStateException(
-                    "frame $frameIndex has ${locals.size} locals; expected ${expectedLocalTypes.size}",
-                )
-            }
-            locals.forEachIndexed { localIndex, value ->
-                if (!value.matches(expectedLocalTypes[localIndex], instance.module)) {
-                    throw SnapshotStateException(
-                        "frame $frameIndex local $localIndex has ${value.valueType()}, " +
-                            "expected ${expectedLocalTypes[localIndex]}",
-                    )
-                }
-                instance.validateSnapshotValue(value, "frame $frameIndex local $localIndex")
-            }
             if (frame.stackBase !in 0..values.size) {
                 throw SnapshotStateException(
                     "frame $frameIndex stack base ${frame.stackBase} is outside 0..${values.size}",
@@ -1528,6 +1512,7 @@ public class Store(
                 instance.validateSnapshotValue(value, "pending import argument $index")
             }
         }
+        instance.validateSnapshotOperands(snapshot, values, controls)
         instance.validateRuntimeSnapshot(snapshot.instance)
         return controls
     }
