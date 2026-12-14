@@ -56,6 +56,8 @@ internal suspend fun checkI32Programs(seeds: IntRange) {
             limits = when (seed % 7) {
                 0 -> ExecutionLimits(maxFrames = random.nextInt(1, depth + 1))
                 1 -> ExecutionLimits(maxValueStackSlots = random.nextInt(3, depth + 4))
+                // One parameter and three declared locals per call.
+                2 -> ExecutionLimits(maxLocalStackSlots = random.nextInt(4, 4 * (depth + 1)))
                 else -> ExecutionLimits()
             },
         )

@@ -1,6 +1,7 @@
 package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.CheckpointMode
+import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.FuelExhaustionPolicy
 import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.Instance
@@ -157,7 +158,7 @@ public object KwasmSnapshot {
         limits: SnapshotLimits = SnapshotLimits(),
     ): Instance {
         requireSnapshotConfiguration(instance.store)
-        val decoded = SnapshotBinary.decode(bytes, hooks, limits, instance.store.config.limits.maxGcArrayElements)
+        val decoded = SnapshotBinary.decode(bytes, hooks, limits, instance.store.config.limits)
         verifyCompatibility(decoded, instance.module, instance.store)
         instance.store.restoreSnapshotState(
             instance = instance,
@@ -186,7 +187,7 @@ public object KwasmSnapshot {
         limits: SnapshotLimits = SnapshotLimits(),
     ): Instance {
         requireSnapshotConfiguration(store)
-        val decoded = SnapshotBinary.decode(bytes, hooks, limits, store.config.limits.maxGcArrayElements)
+        val decoded = SnapshotBinary.decode(bytes, hooks, limits, store.config.limits)
         verifyCompatibility(decoded, module, store)
         if (decoded.hostStates.isNotEmpty()) {
             throw SnapshotStateException(
@@ -238,9 +239,7 @@ public object KwasmSnapshot {
         val stored = decoded.configuration
         val actual = store.config
         if (
-            stored.maxFrames != actual.limits.maxFrames ||
-            stored.maxValueStackSlots != actual.limits.maxValueStackSlots ||
-            stored.maxGcArrayElements != actual.limits.maxGcArrayElements ||
+            stored.limits != actual.limits ||
             stored.checkpointInterval != actual.checkpointInterval ||
             stored.fuelEnabled != actual.fuelEnabled ||
             stored.fuelExhaustionPolicy != actual.fuelExhaustionPolicy
@@ -254,9 +253,7 @@ public object KwasmSnapshot {
 }
 
 internal data class SnapshotConfiguration(
-    val maxFrames: Int,
-    val maxValueStackSlots: Int,
-    val maxGcArrayElements: Int,
+    val limits: ExecutionLimits,
     val checkpointInterval: Int,
     val fuelEnabled: Boolean,
     val fuelExhaustionPolicy: FuelExhaustionPolicy,

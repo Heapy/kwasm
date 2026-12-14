@@ -201,6 +201,7 @@ suspend fun add(wasmBytes: ByteArray): Int {
             limits = ExecutionLimits(
                 maxFrames = 4_096,
                 maxValueStackSlots = 262_144,
+                maxLocalStackSlots = 262_144,
                 maxGcArrayElements = 1_000_000,
             ),
             checkpointInterval = 4_096,
@@ -225,6 +226,12 @@ suspend fun add(wasmBytes: ByteArray): Int {
 to share between stores. `Store` owns all mutable state and is confined to one
 executing coroutine. Only its `controller`, exposed through `addFuel` and
 `requestPause`, is intended for cross-dispatcher control.
+
+The operand stack and local stack each default to 1,048,576 slots.
+`maxLocalStackSlots` counts parameters and declared locals across all live
+guest calls. A call that would exceed it traps with `CALL_STACK_EXHAUSTED`.
+Tail calls release the previous frame before reserving locals for the next
+one. Snapshot restore requires the same limits.
 
 The per-array limit defaults to 10,000,000 elements. A larger guest GC
 allocation traps with `ARRAY_TOO_LARGE`. Constant-expression failures are
