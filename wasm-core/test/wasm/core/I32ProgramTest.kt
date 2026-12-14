@@ -632,7 +632,147 @@ class I32ProgramTest {
     }
 
     @Test
-    fun loopsBranchingToOuterLabelsStayWithTheOrdinaryDispatcher(): Unit = runBlocking {
+    fun aSlowTeeBranchRestoresItsConditionAboveEarlierOperands() {
+        val producers = listOf(
+            listOf(I32Const(-2)) to -2,
+            listOf(get(0)) to 12,
+            listOf(get(0), I32Const(1), Simple(0x6b)) to 11,
+            listOf(get(0), Instr.Load(0x2d, 0, 0u)) to 91,
+            listOf(I32Const(12), Instr.Load(0x2d, 0, 0u)) to 91,
+        )
+        for ((producer, expected) in producers) {
+            val loop = producer + listOf(FcIndex(0x22, 0), BrIf(0))
+            val module = module(
+                parameters = 1,
+                pages = 1u,
+                body = listOf(I32Const(7), Loop(BlockType.Empty, loop), get(0), Simple(0x6a)),
+            )
+            val guest = instance(module)
+            guest.memories.single().storeByte(12, 91)
+            val store = guest.store
+            val root = store.acquireGuestControl(
+                ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
+            )
+            val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            store.frames.addLast(frame)
+            store.localStack.addLastI32(12)
+            val program = checkNotNull(store.i32Plans.plan(frame, root))
+            val pause = store.requestPause()
+            val before = store.instructionsUntilCheckpoint
+            assertEquals(false, program.execute(store, frame))
+            assertEquals(ControlKind.Loop, frame.controls.last().kind)
+            assertEquals(loop.lastIndex, frame.controls.last().pc)
+            assertEquals(1, frame.controls.last().stackBase)
+            assertEquals(listOf(Value.I32(expected)), store.localStack.toList())
+            assertEquals(listOf(Value.I32(7), Value.I32(expected)), store.valueStack.toList())
+            assertEquals(before - (2 + loop.lastIndex), store.instructionsUntilCheckpoint)
+            pause.resume()
+        }
+    }
+
+    @Test
+    fun teeBranchFallthroughAndCountdownMatchOrdinaryExecution(): Unit = runBlocking {
+        val module = module(
+            parameters = 1,
+            locals = 1,
+            body = listOf(
+                Loop(BlockType.Empty, listOf(
+                    get(1), get(0), Simple(0x6a), set(1),
+                    get(0), I32Const(1), Simple(0x6b), FcIndex(0x22, 0), BrIf(0),
+                )),
+                get(1), get(0), Simple(0x6a),
+            ),
+        )
+        for (interval in listOf(1, 9, 15, 17, 127, 16384)) {
+            val ordinary = instance(module, observed.copy(checkpointInterval = interval))
+            val fast = instance(module, StoreConfig(checkpointInterval = interval))
+            for (input in listOf(1, 17, 400)) {
+                assertEquals(ordinary.run(input), fast.run(input))
+                assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+            }
+        }
+        val fast = instance(module, StoreConfig(checkpointMode = CheckpointMode.CompiledOutEquivalent))
+        assertEquals(listOf(Value.I32(80200)), fast.run(400))
+    }
+
+    @Test
+    fun isolatedLoopsRestoreOuterResultsAndPendingBranchArguments(): Unit = runBlocking {
+        // The leading nop forces an isolated loop. The enclosing block needs
+        // a result, and there is a second, unrelated operand below the block.
+        for (condition in listOf(
+            listOf(get(0)),
+            listOf(get(0), I32Const(0), Simple(0x47)),
+            listOf(get(0), I32Const(1), Simple(0x6a), FcIndex(0x22, 1)),
+        )) {
+            val loop = listOf(I32Const(40)) + condition + listOf(BrIf(1), set(1), I32Const(0), BrIf(0))
+            val module = module(
+                parameters = 1, locals = 1,
+                body = listOf(
+                    Instr.Nop, I32Const(2),
+                    Block(BlockType.Single(ValType.I32), listOf(Loop(BlockType.Empty, loop), I32Const(7))),
+                    Simple(0x6a), get(1), Simple(0x6a),
+                ),
+            )
+            for (mode in CheckpointMode.entries) {
+                val fast = instance(module, StoreConfig(checkpointMode = mode))
+                val ordinary = instance(module, observed)
+                for (input in listOf(0, -1, 1, Int.MAX_VALUE)) {
+                    assertEquals(ordinary.run(input), fast.run(input))
+                    if (mode == CheckpointMode.Enabled) {
+                        assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                    }
+                }
+                assertTrue(fast.store.i32Plans.usedWords > 0)
+            }
+        }
+    }
+
+    @Test
+    fun onlyTheTakenExitLeavesAnIsolatedLoopWithAnOuterBackedge(): Unit = runBlocking {
+        val module = module(
+            parameters = 1, locals = 1,
+            body = listOf(
+                Instr.Nop,
+                Loop(BlockType.Empty, listOf(
+                    // An unsupported instruction keeps the outer loop in the dispatcher.
+                    Instr.Nop,
+                    Loop(BlockType.Empty, listOf(
+                        get(1), I32Const(1), Simple(0x6a), set(1),
+                        get(0), I32Const(1), Simple(0x6b), FcIndex(0x22, 0), BrIf(1),
+                    )),
+                )),
+                get(1),
+            ),
+        )
+        for (interval in listOf(1, 11, 23, 16384)) {
+            val ordinary = instance(module, observed.copy(checkpointInterval = interval))
+            val fast = instance(module, StoreConfig(checkpointInterval = interval))
+            assertEquals(ordinary.run(31), fast.run(31))
+            assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+            assertTrue(fast.store.i32Plans.usedWords > 0)
+        }
+    }
+
+    @Test
+    fun isolatedLoopsKeepUnconditionalAndTableExitsInTheDispatcher(): Unit = runBlocking {
+        for (exit in listOf(listOf(Br(1)), listOf(get(0), BrTable(intArrayOf(1), 1)))) {
+            val loop = listOf(get(0), I32Const(1), Simple(0x6a), set(0)) + exit
+            val module = module(
+                parameters = 1,
+                body = listOf(
+                    Instr.Nop,
+                    Block(BlockType.Empty, listOf(Loop(BlockType.Empty, loop), I32Const(0), set(0))),
+                    get(0),
+                ),
+            )
+            val guest = instance(module)
+            assertEquals(listOf(Value.I32(42)), guest.run(41))
+            assertEquals(0, guest.store.i32Plans.usedWords)
+        }
+    }
+
+    @Test
+    fun isolatedLoopsCanReturnToTheDispatcherAtAnOuterBranch(): Unit = runBlocking {
         val module = module(
             parameters = 1,
             body = listOf(
@@ -652,7 +792,7 @@ class I32ProgramTest {
         val guest = instance(module)
         assertEquals(listOf(Value.I32(1)), guest.run(1))
         assertEquals(listOf(Value.I32(0)), guest.run(2))
-        assertEquals(0, guest.store.i32Plans.usedWords)
+        assertTrue(guest.store.i32Plans.usedWords > 0)
     }
 
     @Test

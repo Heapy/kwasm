@@ -15,6 +15,7 @@ internal class I32Program(
     checkpointInterval: Int,
     private val frameCost: Int,
     private val usesMemory: Boolean,
+    private val recursive: Boolean,
     private val tables: Array<IntArray>,
 ) {
     // Each call and each backward edge polls and resets the countdown.
@@ -41,12 +42,22 @@ internal class I32Program(
         if (enabled && (checkedDepth == 0 || store.instructionsUntilCheckpoint <= frameCost)) return false
         for (i in 0 until locals) slots[i] = store.localStack.getI32(frame.localsBase + i)
         val memory = if (usesMemory) frame.instance.memories[0].data() else null
+        if (!recursive && !usesMemory) return runArithmetic(store, frame, enabled)
         return if (enabled) {
-            run(store, frame, memory, minOf(checkedDepth, depthLimit), checkpoints = true)
+            run(store, frame, memory, minOf(checkedDepth, depthLimit), checkpoints = true, calls = true)
         } else {
-            run(store, frame, memory, depthLimit, checkpoints = false)
+            run(store, frame, memory, depthLimit, checkpoints = false, calls = true)
         }
     }
+
+    // Keep arithmetic plans independent of the call and memory paths. Both
+    // checkpoint modes use the same dispatcher with the call stack removed.
+    private fun runArithmetic(store: Store, frame: GuestCallFrame, enabled: Boolean): Boolean =
+        if (enabled) {
+            run(store, frame, null, 1, checkpoints = true, calls = false)
+        } else {
+            run(store, frame, null, 1, checkpoints = false, calls = false)
+        }
 
     /** Keep the checkpoint-free benchmark control on exactly the same instruction stream. */
     @Suppress("NOTHING_TO_INLINE")
@@ -56,6 +67,7 @@ internal class I32Program(
         memory: ByteArray?,
         depthLimit: Int,
         checkpoints: Boolean,
+        calls: Boolean,
     ): Boolean {
         val code = code
         val slots = slots
@@ -78,6 +90,7 @@ internal class I32Program(
                 I32Op.MOVE -> slots[base + dest] = slots[base + a]
                 I32Op.CONST -> slots[base + dest] = a
                 I32Op.CALL -> {
+                    check(calls)
                     if (a != 0) {
                         val left = slots[base + (a and 255)]
                         val right = if (word and I32Op.IMMEDIATE != 0) b else slots[base + b]
@@ -101,6 +114,10 @@ internal class I32Program(
                     continue
                 }
                 I32Op.END_LOOP -> {
+                    if (dest != 0) {
+                        val origin = dest - 1
+                        return publish(store, frame, depth, origin, interval - (charged + sites[origin].offset))
+                    }
                     for (i in 0 until locals) store.localStack.setI32(frame.localsBase + i, slots[i])
                     if (checkpoints) {
                         store.instructionsUntilCheckpoint = interval - (charged + (word shr I32Op.COST_SHIFT))
@@ -110,7 +127,7 @@ internal class I32Program(
                 I32Op.RETURN -> {
                     val result = slots[base + a]
                     if (checkpoints) charged += word shr I32Op.COST_SHIFT
-                    if (depth == 0) {
+                    if (!calls || depth == 0) {
                         store.valueStack.addLastI32(result)
                         if (checkpoints) store.instructionsUntilCheckpoint = interval - charged
                         return true
@@ -247,6 +264,10 @@ internal class I32Program(
             val operandBase = store.valueStack.size
             val height = if (active) site.height else site.height - parameters
             for (i in 0 until height) store.valueStack.addLastI32(slots[base + locals + i])
+            val pos = pc * I32Op.WIDTH
+            if (active && code[pos] and 255 == I32Op.IF_TRUE && code[pos + 1] != 0) {
+                store.valueStack.addLastI32(slots[base + code[pos + 2]])
+            }
             restoreControls(store, frame, operandBase, site.scope, if (active) site.pc else site.pc + 1)
         }
         return false

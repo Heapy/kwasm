@@ -6,12 +6,12 @@ import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.ValType
 
 /**
- * A bounded plan for closed i32 functions and self-contained loops. Operands have fixed
+ * A bounded plan for closed i32 functions and individual loops. Operands have fixed
  * slots relative to the frame, so a group of producers, an arithmetic operation
  * and a local assignment can run without intermediate stack traffic.
  *
- * Every row starts at a real Wasm instruction boundary. [I32Site] is the map
- * back to the ordinary interpreter when a group cannot run in full.
+ * Each group starts at a Wasm instruction boundary. [I32Site] maps it back
+ * to the interpreter. Trailing exit rows point back to the original group.
  */
 internal class I32Scope(
     val body: List<Instr>,
@@ -32,6 +32,8 @@ internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int) {
  * them for signed checkpoint adjustments on control transfers. Next are the
  * destination and two operands. A conditional binary row repurposes the
  * destination for its jump target. Other branches carry it in the last word.
+ * A nonzero destination on IF_TRUE marks a tee condition in a local slot.
+ * On END_LOOP it holds the one-based index of an escaping branch.
  * Loads pack the address slot above their one-byte Wasm opcode. A call may
  * pack a nontrapping argument operation above its left operand slot.
  */
@@ -150,6 +152,14 @@ private class I32Planner(
         val target: Label?,
     )
 
+    // An isolated loop can jump to an enclosing label it does not own.
+    // The branch can stay in the plan until the edge is actually taken.
+    private val outer = Label(0)
+    private fun branchTarget(depth: Int, conditional: Boolean = true): Label? {
+        if (depth !in labels.indices) return if (loopRoot && conditional) outer else null
+        return labels[labels.lastIndex - depth].takeIf { it.arity == 0 }
+    }
+
     private val rows = mutableListOf<Row>()
     private val labels = ArrayDeque<Label>()
     private var instructions = 0
@@ -175,13 +185,18 @@ private class I32Planner(
         // a running correction for taken branches. Calls reset the budget,
         // so their continuations start a new sequence at offset zero.
         var offset = 0
+        var exits = 0
         for (row in rows) {
+            if (row.target === outer) exits++
             val count = row.operation ushr I32Op.COST_SHIFT
             val call = row.operation and 255 == I32Op.CALL
             row.site.offset = offset
             offset = if (call) 0 else offset + count
         }
-        val code = IntArray(rows.size * I32Op.WIDTH)
+        // Put side exits after the normal end. The fast path keeps ordinary
+        // branches, and only a taken exit restores the original instruction.
+        val code = IntArray((rows.size + exits) * I32Op.WIDTH)
+        var nextExit = rows.size
         for ((i, row) in rows.withIndex()) {
             val pos = i * I32Op.WIDTH
             val after = row.site.offset + (row.operation ushr I32Op.COST_SHIFT)
@@ -189,6 +204,7 @@ private class I32Planner(
                 // A slow call resumes after computing any fused argument. A
                 // branch into this row must still land before that argument.
                 row.operation and 255 == I32Op.CALL -> after - 1
+                row.target === outer -> 0
                 row.target == null -> after
                 else -> {
                     val to = row.target.address
@@ -197,13 +213,19 @@ private class I32Planner(
             }
             code[pos] = (row.operation and ((1 shl I32Op.COST_SHIFT) - 1)) or (delta shl I32Op.COST_SHIFT)
             val branch = row.operation and I32Op.BRANCH != 0
-            code[pos + 1] = if (branch) checkNotNull(row.target).address else row.destination
+            val target = if (row.target === outer) {
+                val exit = nextExit++
+                code[exit * I32Op.WIDTH] = I32Op.END_LOOP
+                code[exit * I32Op.WIDTH + 1] = i + 1
+                exit
+            } else row.target?.address
+            code[pos + 1] = if (branch) checkNotNull(target) else row.destination
             code[pos + 2] = row.left
-            code[pos + 3] = if (branch) row.right else row.target?.address ?: row.right
+            code[pos + 3] = if (branch) row.right else target ?: row.right
         }
         return I32Program(
             code, Array(rows.size) { rows[it].site }, parameters, locals, locals + peak, depth,
-            instance.store.config.checkpointInterval, instructions, usesMemory,
+            instance.store.config.checkpointInterval, instructions, usesMemory, recursive,
             Array(tables.size) { i -> IntArray(tables[i].size) { j -> tables[i][j].address } },
         )
     }
@@ -303,9 +325,7 @@ private class I32Planner(
                 }
                 is Instr.Br, is Instr.BrIf -> {
                     val depth = if (first is Instr.Br) first.depth else (first as Instr.BrIf).depth
-                    if (depth !in labels.indices) return false
-                    val target = labels[labels.lastIndex - depth]
-                    if (target.arity != 0) return false
+                    val target = branchTarget(depth, conditional = first is Instr.BrIf) ?: return false
                     if (first is Instr.BrIf) {
                         if (available == 0) return false
                         emit(scope, pc, I32Op.IF_TRUE, left = top - 1, target = target)
@@ -375,7 +395,8 @@ private class I32Planner(
         if (load.opcode != 0x28 && load.opcode !in 0x2c..0x2f) return 0
         if (addressLocal == null && height == scope.base) return 0
         val length = if (addressLocal == null) 1 else 2
-        val set = (scope.body.getOrNull(pc + length) as? Instr.FcIndex)?.takeIf { it.opcode == 0x21 }
+        val tee = teeBranch(scope, pc + length)
+        val set = (scope.body.getOrNull(pc + length) as? Instr.FcIndex)?.takeIf { it.opcode == 0x21 || tee != null }
         if (set != null && set.index !in 0 until locals) return 0
         val cost = if (set == null) length else length + 1
         val at = if (addressLocal == null) height - 1 else height
@@ -387,7 +408,25 @@ private class I32Planner(
             (address shl 8) or load.opcode, load.offset.toInt(), cost = cost,
         )
         height = if (set == null) at + 1 else at
+        if (tee != null) {
+            emitTeeBranch(scope, pc + cost, checkNotNull(set).index, tee)
+            return cost + 1
+        }
         return cost
+    }
+
+    /** Keep a tee followed immediately by br_if in its local slot. */
+    private fun teeBranch(scope: I32Scope, pc: Int): Label? {
+        val tee = scope.body.getOrNull(pc) as? Instr.FcIndex ?: return null
+        if (tee.opcode != 0x22) return null
+        val branch = scope.body.getOrNull(pc + 1) as? Instr.BrIf ?: return null
+        return branchTarget(branch.depth)
+    }
+
+    private fun emitTeeBranch(scope: I32Scope, pc: Int, local: Int, target: Label) {
+        // A slow exit here resumes at br_if, with the local already assigned.
+        // Mark the omitted operand for reconstruction only on that cold path.
+        emit(scope, pc, I32Op.IF_TRUE, dest = 1, left = local, target = target)
     }
 
     private fun Instr?.isProducer(): Boolean =
@@ -423,11 +462,11 @@ private class I32Planner(
         val out = locals + height - consumed
         val length = if (binary) producers + 1 else 1
         val consumer = body.getOrNull(pc + length)
-        val set = (consumer as? Instr.FcIndex)?.takeIf { it.opcode == 0x21 }
+        val tee = teeBranch(scope, pc + length)
+        val set = (consumer as? Instr.FcIndex)?.takeIf { it.opcode == 0x21 || tee != null }
         if (set != null && set.index !in 0 until locals) return 0
         val branch = if (binary && consumer is Instr.BrIf) {
-            if (consumer.depth !in labels.indices) return 0
-            labels[labels.lastIndex - consumer.depth].takeIf { it.arity == 0 } ?: return 0
+            branchTarget(consumer.depth) ?: return 0
         } else null
         val pushes = set == null && branch == null
         val cost = if (pushes) length else length + 1
@@ -460,6 +499,10 @@ private class I32Planner(
             emit(scope, pc, I32Op.MOVE, destination, (first as Instr.FcIndex).index, cost = cost)
         }
         height += (if (pushes) 1 else 0) - consumed
+        if (tee != null) {
+            emitTeeBranch(scope, pc + cost, destination, tee)
+            return cost + 1
+        }
         return cost
     }
 }
