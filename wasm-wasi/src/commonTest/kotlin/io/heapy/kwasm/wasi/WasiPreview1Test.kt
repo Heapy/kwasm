@@ -6,6 +6,7 @@ import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.MemoryType
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.startCoroutine
 import kotlin.coroutines.suspendCoroutine
@@ -15,6 +16,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 
 class WasiPreview1Test {
     @Test
@@ -441,6 +444,122 @@ class WasiPreview1Test {
             ),
             events.map { it.error },
         )
+    }
+
+    @Test
+    fun pollOneoffKeepsIndependentEventsWhenAFileSizeFails() {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("file", "abc".encodeToByteArray())
+        var calls = 0
+        val directory = object : WasiDirectory by fs.root {
+            override suspend fun open(path: String, options: WasiPathOpenOptions): WasiOpenedResource {
+                val handle = (fs.root.open(path, options) as WasiOpenedFile).file
+                return WasiOpenedFile(object : WasiFileHandle by handle {
+                    override suspend fun size(): Long = when (++calls) {
+                        1 -> throw WasiFileSystemException(WasiErrno.IO)
+                        2 -> -1
+                        3 -> handle.size()
+                        else -> throw CancellationException("poll cancelled")
+                    }
+                })
+            }
+        }
+        val memory = memory()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", directory))))
+        wasi.attach(memory)
+        memory.store(64, "file".encodeToByteArray())
+        val rights = WasiRights.FD_READ or WasiRights.POLL_FD_READWRITE
+        assertEquals(
+            0,
+            call(
+                wasi, "path_open", i32(3), i32(0), i32(64), i32(4),
+                i32(0), i64(rights.toLong()), i64(0), i32(0), i32(96),
+            ),
+        )
+        val fd = memory.u32(96).toInt()
+        memory.fdSubscription(1024, 11u, 1, fd)
+        memory.fdSubscription(1072, 22u, 2, 1)
+        memory.fdSubscription(1120, 33u, 1, fd)
+        memory.fdSubscription(1168, 44u, 1, fd)
+        memory.clockSubscription(1216, 55u, 1, ULong.MAX_VALUE)
+
+        // Output overlaps subsequent subscriptions. All input must be decoded first.
+        assertEquals(0, call(wasi, "poll_oneoff", i32(1024), i32(1072), i32(5), i32(768)))
+        assertEquals(4u, memory.u32(768))
+        val events = memory.pollEvents(1072, 4)
+        assertEquals(listOf(11uL, 22uL, 33uL, 44uL), events.map { it.userdata })
+        assertEquals(listOf(WasiErrno.IO.code, 0, WasiErrno.IO.code, 0), events.map { it.error })
+        assertEquals(listOf(0uL, 0uL, 0uL, 3uL), events.map { it.readableBytes })
+        assertEquals(3, calls)
+
+        memory.fdSubscription(1024, 11u, 1, fd)
+        memory.clockSubscription(1072, 22u, 1, 0u)
+        memory.putU16(1072 + 40, 2)
+        memory.store(2048, ByteArray(64) { 0x55 })
+        assertEquals(WasiErrno.INVAL.code, call(wasi, "poll_oneoff", i32(1024), i32(2048), i32(2), i32(768)))
+        assertEquals(3, calls)
+        assertFailsWith<CancellationException> {
+            call(wasi, "poll_oneoff", i32(1024), i32(2048), i32(1), i32(768))
+        }
+        assertEquals(4, calls)
+        assertEquals(4u, memory.u32(768))
+        assertContentEquals(ByteArray(64) { 0x55 }, memory.load(2048, 64))
+    }
+
+    @Test
+    fun pollOneoffIncludesClocksThatExpireWhileWaitingForFileMetadata() = runBlocking {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("file", byteArrayOf(42))
+        val directory = object : WasiDirectory by fs.root {
+            override suspend fun open(path: String, options: WasiPathOpenOptions): WasiOpenedResource {
+                val handle = (fs.root.open(path, options) as WasiOpenedFile).file
+                return WasiOpenedFile(object : WasiFileHandle by handle {
+                    override suspend fun size(): Long {
+                        delay(5)
+                        return handle.size()
+                    }
+                })
+            }
+        }
+        val memory = memory()
+        val wasi = WasiPreview1(
+            WasiConfig(
+                preopens = listOf(WasiPreopen("/", directory)),
+                clock = FixedWasiClock(monotonicNanos = 1_000u),
+            ),
+        )
+        wasi.attach(memory)
+        memory.store(64, "file".encodeToByteArray())
+        val rights = WasiRights.FD_READ or WasiRights.POLL_FD_READWRITE
+        assertEquals(
+            0,
+            call(
+                wasi, "path_open", i32(3), i32(0), i32(64), i32(4),
+                i32(0), i64(rights.toLong()), i64(0), i32(0), i32(96),
+            ),
+        )
+        memory.clockSubscription(1024, 1u, 1, 1u)
+        memory.fdSubscription(1072, 2u, 1, memory.u32(96).toInt())
+        memory.clockSubscription(1120, 3u, 1, 1_001u, absolute = true)
+        memory.clockSubscription(1168, 4u, 1, ULong.MAX_VALUE)
+        assertEquals(0, callSuspend(wasi, "poll_oneoff", i32(1024), i32(2048), i32(4), i32(768)))
+        assertEquals(3u, memory.u32(768))
+        val events = memory.pollEvents(2048, 3)
+        assertEquals(listOf(1uL, 2uL, 3uL), events.map { it.userdata })
+        assertEquals(listOf(0uL, 1uL, 0uL), events.map { it.readableBytes })
+    }
+
+    @Test
+    fun pollOneoffReturnsOtherClocksThatExpiredDuringTheWait() = runBlocking {
+        val memory = memory()
+        val wasi = WasiPreview1()
+        wasi.attach(memory)
+        memory.clockSubscription(1024, 1u, 1, 2u)
+        memory.clockSubscription(1072, 2u, 1, 1u)
+        memory.clockSubscription(1120, 3u, 1, ULong.MAX_VALUE)
+        assertEquals(0, callSuspend(wasi, "poll_oneoff", i32(1024), i32(2048), i32(3), i32(768)))
+        assertEquals(2u, memory.u32(768))
+        assertEquals(listOf(1uL, 2uL), memory.pollEvents(2048, 2).map { it.userdata })
     }
 
     @Test

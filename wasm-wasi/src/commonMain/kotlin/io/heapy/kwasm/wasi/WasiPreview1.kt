@@ -17,6 +17,7 @@ import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
+import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.yield
 
@@ -1224,30 +1225,39 @@ public class WasiPreview1(
         memory.check(eventsAddress, eventsBytes)
         memory.check(resultAddress, 4)
 
-        val subscriptions = List(subscriptionCount) { index ->
+        // Decode the entire input before a host call can suspend or an
+        // overlapping output event can overwrite a later subscription.
+        val subscriptions = Array(subscriptionCount) { index ->
             readSubscription(memory, subscriptionsAddress + index * SUBSCRIPTION_SIZE.toLong())
         }
-        val candidates = buildList {
-            for (subscription in subscriptions) {
-                add(
-                    when (subscription) {
-                        is PollSubscription.Clock -> clockPollCandidate(subscription)
-                        is PollSubscription.FileDescriptor ->
-                            fileDescriptorPollCandidate(subscription)
-                    },
-                )
+        // Establish all deadlines before a descriptor lookup can suspend.
+        var clocks = 0
+        var earliest = ULong.MAX_VALUE
+        for (subscription in subscriptions) {
+            if (subscription is PollSubscription.Clock) {
+                clocks++
+                subscription.remainingNanos = clockWaitNanos(subscription)
+                earliest = minOf(earliest, subscription.remainingNanos)
             }
         }
-        val readyAfterNanos = candidates.minOf { it.readyAfterNanos }
-        delayForNanos(readyAfterNanos)
-        val events = candidates
-            .filter { it.readyAfterNanos <= readyAfterNanos }
-            .map { it.event }
-
-        events.forEachIndexed { index, event ->
-            writeEvent(memory, eventsAddress + index * EVENT_SIZE.toLong(), event)
+        val elapsed = if (clocks == subscriptions.size) {
+            waitForClocks(earliest)
+        } else {
+            // A descriptor produces either a ready event or an error. Include
+            // any clocks that expired while reading its metadata as well.
+            val start = if (clocks == 0) null else TimeSource.Monotonic.markNow()
+            for (subscription in subscriptions) {
+                if (subscription is PollSubscription.FileDescriptor) pollDescriptor(subscription)
+            }
+            start?.elapsedNow()?.inWholeNanoseconds?.toULong() ?: 0uL
         }
-        memory.writeU32(resultAddress, events.size.toUInt())
+        var count = 0
+        for (subscription in subscriptions) {
+            if (subscription is PollSubscription.Clock && subscription.remainingNanos > elapsed) continue
+            writeEvent(memory, eventsAddress + count * EVENT_SIZE.toLong(), subscription)
+            count++
+        }
+        memory.writeU32(resultAddress, count.toUInt())
         return WasiErrno.SUCCESS
     }
 
@@ -1281,83 +1291,50 @@ public class WasiPreview1(
         }
     }
 
-    private fun clockPollCandidate(
-        subscription: PollSubscription.Clock,
-    ): PollCandidate {
-        val now = config.clock.timeNanos(
-            subscription.clockId,
-            subscription.precisionNanos,
-        ) ?: fail(WasiErrno.INVAL)
-        val remaining =
-            if (!subscription.absolute) {
-                subscription.timeoutNanos
-            } else if (subscription.timeoutNanos > now) {
-                subscription.timeoutNanos - now
-            } else {
-                0u
-            }
-        return PollCandidate(
-            readyAfterNanos = remaining,
-            event = PollEvent(
-                userdata = subscription.userdata,
-                error = WasiErrno.SUCCESS,
-                type = EVENTTYPE_CLOCK,
-            ),
-        )
+    private fun clockWaitNanos(subscription: PollSubscription.Clock): ULong {
+        val now = config.clock.timeNanos(subscription.clockId, subscription.precisionNanos)
+            ?: fail(WasiErrno.INVAL)
+        return when {
+            !subscription.absolute -> subscription.timeoutNanos
+            subscription.timeoutNanos > now -> subscription.timeoutNanos - now
+            else -> 0u
+        }
     }
 
-    private suspend fun fileDescriptorPollCandidate(
-        subscription: PollSubscription.FileDescriptor,
-    ): PollCandidate {
+    private suspend fun pollDescriptor(subscription: PollSubscription.FileDescriptor) {
         val descriptor = descriptors[subscription.fd]
-        val requiredDirectionRight =
-            if (subscription.type == EVENTTYPE_FD_READ) {
-                WasiRights.FD_READ
-            } else {
-                WasiRights.FD_WRITE
+        val read = subscription.type == EVENTTYPE_FD_READ
+        val direction = if (read) WasiRights.FD_READ else WasiRights.FD_WRITE
+        when {
+            descriptor == null -> subscription.error = WasiErrno.BADF
+            !descriptor.rightsBase.includesRights(WasiRights.POLL_FD_READWRITE or direction) ->
+                subscription.error = WasiErrno.NOTCAPABLE
+            read && descriptor is FileDescriptor -> {
+                try {
+                    val size = descriptor.file.size()
+                    if (size < 0) fail(WasiErrno.IO)
+                    subscription.readableBytes = (size - descriptor.position).coerceAtLeast(0).toULong()
+                } catch (failure: WasiFileSystemException) {
+                    subscription.error = failure.errno
+                }
             }
-        val error =
-            when {
-                descriptor == null -> WasiErrno.BADF
-                descriptor.rightsBase and WasiRights.POLL_FD_READWRITE == 0uL ||
-                    descriptor.rightsBase and requiredDirectionRight == 0uL ->
-                    WasiErrno.NOTCAPABLE
-                else -> WasiErrno.SUCCESS
-            }
-        val readableBytes =
-            if (error == WasiErrno.SUCCESS &&
-                subscription.type == EVENTTYPE_FD_READ &&
-                descriptor is FileDescriptor
-            ) {
-                (descriptor.file.size() - descriptor.position)
-                    .coerceAtLeast(0)
-                    .toULong()
-            } else {
-                0u
-            }
-        return PollCandidate(
-            readyAfterNanos = 0u,
-            event = PollEvent(
-                userdata = subscription.userdata,
-                error = error,
-                type = subscription.type,
-                readableBytes = readableBytes,
-            ),
-        )
+        }
     }
 
     private fun writeEvent(
         memory: GuestMemory,
         address: Long,
-        event: PollEvent,
+        subscription: PollSubscription,
     ) {
         memory.zero(address, EVENT_SIZE)
-        memory.writeU64(address, event.userdata)
-        memory.writeU16(address + 8, event.error.code)
-        memory.writeU8(address + 10, event.type)
-        if (event.type == EVENTTYPE_FD_READ || event.type == EVENTTYPE_FD_WRITE) {
-            memory.writeU64(address + 16, event.readableBytes)
-            memory.writeU16(address + 24, event.flags)
+        memory.writeU64(address, subscription.userdata)
+        when (subscription) {
+            is PollSubscription.Clock -> memory.writeU8(address + 10, EVENTTYPE_CLOCK)
+            is PollSubscription.FileDescriptor -> {
+                memory.writeU16(address + 8, subscription.error.code)
+                memory.writeU8(address + 10, subscription.type)
+                memory.writeU64(address + 16, subscription.readableBytes)
+            }
         }
     }
 
@@ -1613,42 +1590,34 @@ private fun validateDirectoryEntry(entry: WasiDirectoryEntry) {
 private sealed interface PollSubscription {
     val userdata: ULong
 
-    data class Clock(
+    class Clock(
         override val userdata: ULong,
         val clockId: Int,
         val timeoutNanos: ULong,
         val precisionNanos: ULong,
         val absolute: Boolean,
-    ) : PollSubscription
+    ) : PollSubscription {
+        var remainingNanos: ULong = 0u
+    }
 
-    data class FileDescriptor(
+    class FileDescriptor(
         override val userdata: ULong,
         val type: Int,
         val fd: Int,
-    ) : PollSubscription
+    ) : PollSubscription {
+        var error: WasiErrno = WasiErrno.SUCCESS
+        var readableBytes: ULong = 0u
+    }
 }
 
-private data class PollCandidate(
-    val readyAfterNanos: ULong,
-    val event: PollEvent,
-)
-
-private data class PollEvent(
-    val userdata: ULong,
-    val error: WasiErrno,
-    val type: Int,
-    val readableBytes: ULong = 0u,
-    val flags: Int = 0,
-)
-
-private suspend fun delayForNanos(nanos: ULong) {
-    var milliseconds = nanos / NANOS_PER_MILLISECOND
-    if (nanos % NANOS_PER_MILLISECOND != 0uL) milliseconds++
-    while (milliseconds > 0uL) {
-        val chunk = minOf(milliseconds, Long.MAX_VALUE.toULong())
-        delay(chunk.toLong())
-        milliseconds -= chunk
-    }
+private suspend fun waitForClocks(nanos: ULong): ULong {
+    if (nanos == 0uL) return 0u
+    // Round up without overflowing large unsigned timeouts. More than one
+    // subscription can expire before the dispatcher resumes the guest.
+    val milliseconds = (nanos - 1uL) / NANOS_PER_MILLISECOND + 1uL
+    val start = TimeSource.Monotonic.markNow()
+    delay(milliseconds.toLong())
+    return maxOf(nanos, start.elapsedNow().inWholeNanoseconds.toULong())
 }
 
 private fun ByteArray.writeU32(
