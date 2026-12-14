@@ -212,6 +212,43 @@ class ExecutionTest {
     }
 
     @Test
+    fun wideHostCallsKeepArgumentOrderAndTheCorrectStackPrefix(): Unit = runBlocking {
+        val width = 4096
+        val type = FuncType(List(width) { ValType.I32 }, listOf(ValType.I32))
+        val host = HostImport(type) { arguments ->
+            assertEquals(width, arguments.size)
+            for (index in arguments.indices) {
+                assertEquals(Value.I32(index - 7), arguments[index])
+            }
+            listOf(Value.I32(17))
+        }
+        for (tail in listOf(false, true)) {
+            val module = validatedModule {
+                types += type
+                types += FuncType(emptyList(), listOf(ValType.I32))
+                imports += Import("m", "host", ImportDesc.Function(0))
+                val body = buildList {
+                    add(I32Const(25))
+                    repeat(width) { add(I32Const(it - 7)) }
+                    if (tail) {
+                        add(ReturnCall(0))
+                    } else {
+                        add(Call(0))
+                        add(Simple(0x6a))
+                    }
+                }
+                functions += Function(1, emptyList(), body)
+                exports += Export("wide", ExportDesc.Function(1))
+            }
+            val guest = Instance(Store(), module, ResolvedImports(functions = listOf(host)))
+            repeat(2) {
+                assertEquals(listOf(Value.I32(if (tail) 17 else 42)), guest.invoke("wide"))
+                assertEquals(0, guest.store.valueStack.size)
+            }
+        }
+    }
+
+    @Test
     fun suspendHostImportParksWithoutBlockingAndResumes(): Unit = runBlocking {
         val release = CompletableDeferred<Int>()
         val module = importedFunctionModule(FuncType(emptyList(), listOf(ValType.I32)))

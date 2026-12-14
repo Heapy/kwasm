@@ -66,6 +66,37 @@ class SuspensionSemanticsTest {
     }
 
     @Test
+    fun freshCallsResetTheCountdownAndCanStillPauseAtEntry(): Unit = runBlocking {
+        for (observed in listOf(false, true)) {
+            var entries = 0
+            val listener = object : ExecutionListener {
+                override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
+                    entries++
+                }
+            }
+            val store = Store(StoreConfig(checkpointInterval = 17, listener = if (observed) listener else null))
+            val guest = Instance(store, constantModule(), ResolvedImports())
+            val result = listOf(Value.I32(7))
+            assertEquals(result, guest.invoke("value"))
+            assertEquals(16, store.instructionsUntilCheckpoint)
+            val pause = store.requestPause()
+            val second = async { guest.invoke("value") }
+            try {
+                withTimeout(5_000) {
+                    pause.awaitPaused()
+                    assertEquals(17, store.instructionsUntilCheckpoint)
+                    assertEquals(if (observed) 2 else 0, entries)
+                    pause.resume()
+                    assertEquals(result, second.await())
+                    assertEquals(16, store.instructionsUntilCheckpoint)
+                }
+            } finally {
+                second.cancel()
+            }
+        }
+    }
+
+    @Test
     fun aNewHandleCanObserveAnAlreadyParkedGuest(): Unit = runBlocking {
         val store = Store()
         val instance = Instance(store, constantModule(), ResolvedImports())

@@ -42,12 +42,15 @@ internal fun Value.valueType(): ValType = when (this) {
     is Value.Ref.AnyExtern -> RefType(HeapType.Any, nullable = false)
 }
 
+internal fun Value.describeType(): String =
+    if (this is Value.V128 && bytes.size != 16) "v128 with ${bytes.size} bytes" else valueType().toString()
+
 internal fun Value.matches(type: ValType, module: Module? = null): Boolean = when (type) {
     ValType.I32 -> this is Value.I32
     ValType.I64 -> this is Value.I64
     ValType.F32 -> this is Value.F32
     ValType.F64 -> this is Value.F64
-    ValType.V128 -> this is Value.V128
+    ValType.V128 -> this is Value.V128 && bytes.size == 16
     is ValType.Ref -> matchesReference(type.heap, type.nullable, module)
     is RefType -> matchesReference(type.heap, type.nullable, module)
 }

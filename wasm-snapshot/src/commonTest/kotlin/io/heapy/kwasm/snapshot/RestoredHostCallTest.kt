@@ -2,6 +2,7 @@ package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.ExecutionListener
+import io.heapy.kwasm.FuelExhaustionPolicy
 import io.heapy.kwasm.HostImport
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.ResolvedImports
@@ -23,6 +24,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -33,6 +35,8 @@ class RestoredHostCallTest {
           (import "host" "pair" (func (result i32 i32)))
           (export "root" (func 0))
           (export "pair" (func 1))
+          (func (export "nested") (result i32) call 0)
+          (func (export "tail") (result i32) return_call 0)
           (func (export "add") (result i32) i32.const 5 call 0 i32.add))
     """.trimIndent()))
 
@@ -47,9 +51,11 @@ class RestoredHostCallTest {
         HostImport(module.functionType(1)) { listOf(Value.I32(value()), Value.I32(2)) },
     ))
 
-    private suspend fun capture(action: String, slots: Int): ByteArray = withTimeout(30_000L) {
+    private suspend fun capture(action: String, slots: Int): ByteArray = capture(action, store(slots))
+
+    private suspend fun capture(action: String, store: Store): ByteArray = withTimeout(30_000L) {
         coroutineScope {
-            val source = Instance(store(slots), module, imports { awaitCancellation() })
+            val source = Instance(store, module, imports { awaitCancellation() })
             val invocation = async { source.invoke(action) }
             try {
                 source.store.awaitSnapshotCapturable()
@@ -130,6 +136,85 @@ class RestoredHostCallTest {
             }
             assertEquals(listOf(Value.I32(1)), invocation.await())
             assertEquals(1, calls)
+        }
+    }
+
+    @Test
+    fun pausingAPaidImportNeverRequiresAnotherUnitOfFuel(): Unit = runBlocking {
+        withTimeout(10_000L) {
+            for (action in listOf("nested", "tail")) {
+                fun budget() = Store(StoreConfig(
+                    canonicalizeNaNs = true,
+                    fuelEnabled = true,
+                    initialFuel = 1,
+                ))
+                val original = Instance(budget(), module, imports { 37 })
+                val expected = original.invoke(action)
+                assertEquals(0L, original.store.fuel)
+
+                val bytes = capture(action, budget())
+                val normal = KwasmSnapshot.restore(bytes, module, budget(), imports { 37 })
+                assertEquals(expected, normal.resume())
+                assertEquals(0L, normal.store.fuel)
+
+                var calls = 0
+                val paused = KwasmSnapshot.restore(bytes, module, budget(), imports {
+                    calls++
+                    37
+                })
+                val pause = paused.store.requestPause()
+                val resumed = async { paused.resume() }
+                try {
+                    pause.awaitPaused()
+                    paused.store.awaitSnapshotCapturable()
+                    assertEquals(0, calls)
+                    assertContentEquals(bytes, KwasmSnapshot.capture(paused))
+                } finally {
+                    pause.resume()
+                }
+                assertEquals(expected, resumed.await())
+                assertEquals(1, calls)
+                assertEquals(0L, paused.store.fuel)
+            }
+        }
+    }
+
+    @Test
+    fun aPauseBeforeReplayLeavesTheFollowingInstructionUnpaid(): Unit = runBlocking {
+        withTimeout(10_000L) {
+            fun budget() = Store(StoreConfig(
+                canonicalizeNaNs = true,
+                fuelEnabled = true,
+                initialFuel = 2,
+                fuelExhaustionPolicy = FuelExhaustionPolicy.Suspend,
+            ))
+            val bytes = capture("add", budget())
+            var calls = 0
+            val target = KwasmSnapshot.restore(bytes, module, budget(), imports {
+                calls++
+                37
+            })
+            val pause = target.store.requestPause()
+            val resumed = async { target.resume() }
+            try {
+                pause.awaitPaused()
+                target.store.awaitSnapshotCapturable()
+                assertEquals(StoreStatus.Paused, target.store.status.value)
+                assertEquals(0, calls)
+                pause.resume()
+                target.store.status.first { it == StoreStatus.WaitingForFuel }
+                target.store.awaitSnapshotCapturable()
+                assertEquals(1, calls)
+                assertEquals(null, target.store.pendingImport)
+                assertEquals(0L, target.store.fuel)
+                target.store.addFuel(1)
+                assertEquals(listOf(Value.I32(42)), resumed.await())
+                assertEquals(0L, target.store.fuel)
+                assertEquals(1, calls)
+            } finally {
+                pause.resume()
+                resumed.cancelAndJoin()
+            }
         }
     }
 

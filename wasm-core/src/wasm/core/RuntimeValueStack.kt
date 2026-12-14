@@ -409,7 +409,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
             else -> {
                 tags[index] = OBJECT
                 bits[index] = 0
-                objectSlots()[index] = value
+                objectSlots()[index] = value.copyVector()
             }
         }
     }
@@ -420,7 +420,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         F32 -> Value.F32(Float.fromBits(bits[index].toInt()))
         F64 -> Value.F64(Double.fromBits(bits[index]))
         I31 -> Value.Ref.I31(bits[index].toInt())
-        OBJECT -> checkNotNull(objects?.get(index)) { "object value stack slot is empty" }
+        OBJECT -> checkNotNull(objects?.get(index)) { "object value stack slot is empty" }.copyVector()
         else -> error("unknown value stack tag ${tags[index]}")
     }
 

@@ -117,14 +117,12 @@ public class Interpreter : ResumableMachine {
                     ?: emptyList()
             store.ensureInvocationActive()
             if (pending != null) {
-                // The original call already paid its fuel and took its checkpoint.
-                // Honor a new pause before replaying any host side effects.
+                store.pauseBeforeImportReplay(instance, pending)
                 call(
                     requestedInstance = instance,
                     requestedFunctionIndex = pending.functionIndex,
-                    arguments = pending.arguments,
+                    arguments = pending.arguments(),
                     tail = false,
-                    entryCheckpoint = store.controller.hasPauseRequest(),
                 )
             }
             run(store)
@@ -2152,18 +2150,21 @@ public class Interpreter : ResumableMachine {
                 truncate(store.valueStack, replaced.stackBase)
                 store.releaseGuestFrame(replaced)
             }
-            store.enterHostImport(instance, functionIndex, arguments)
+            // Freeze the validated arguments before any checkpoint. A host or
+            // observer can edit its own vectors without changing a replay.
+            val pending = RuntimePendingImportSnapshot(functionIndex, arguments)
+            store.enterHostImport(instance, pending)
             if (entryCheckpoint && store.config.checkpointMode == CheckpointMode.Enabled) {
-                store.checkpoint(handleFuel = false)
+                store.entryCheckpoint()
                 // A completed checkpoint reports Running; the pending import
                 // must remain externally visible until its host call returns.
-                store.enterHostImport(instance, functionIndex, arguments)
+                store.enterHostImport(instance, pending)
             }
-            store.config.listener?.onCallStarted(instance, functionIndex, arguments)
+            store.config.listener?.onCallStarted(instance, functionIndex, pending.arguments())
             store.checkPendingCancellation()
             val results =
                 try {
-                    instance.callHost(functionIndex, arguments)
+                    instance.callHost(functionIndex, pending.arguments())
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (trap: WasmTrap) {
@@ -2181,13 +2182,13 @@ public class Interpreter : ResumableMachine {
             for (result in results) {
                 store.valueStack.addLast(result.canonicalizeNaN(store.config.canonicalizeNaNs))
             }
-            store.config.listener?.onCallFinished(instance, functionIndex, results)
+            store.config.listener?.onCallFinished(instance, functionIndex, results.map { it.copyVector() })
             return
         }
 
         pushGuestCall(instance, functionIndex, arguments, tail)
         if (entryCheckpoint && store.config.checkpointMode == CheckpointMode.Enabled) {
-            store.checkpoint(handleFuel = false)
+            store.entryCheckpoint()
         }
     }
 
@@ -2235,7 +2236,6 @@ public class Interpreter : ResumableMachine {
             localsBase = localsBase,
             localCount = arguments.size + function.locals.size,
             inheritedBase = inheritedBase,
-            arguments = arguments,
         )
     }
 
@@ -2252,7 +2252,6 @@ public class Interpreter : ResumableMachine {
         val localsBase = store.localStack.size
         store.valueStack.moveTopTo(store.localStack, parameterCount)
         store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
-        val listener = store.config.listener
         pushGuestCallFrame(
             instance = instance,
             functionIndex = functionIndex,
@@ -2261,9 +2260,6 @@ public class Interpreter : ResumableMachine {
             localsBase = localsBase,
             localCount = parameterCount + function.locals.size,
             inheritedBase = inheritedBase,
-            arguments = listener?.let {
-                store.localStack.toList(localsBase, parameterCount)
-            },
         )
     }
 
@@ -2320,7 +2316,6 @@ public class Interpreter : ResumableMachine {
         localsBase: Int,
         localCount: Int,
         inheritedBase: Int,
-        arguments: List<Value>?,
     ) {
         val store = instance.store
         val root = store.acquireGuestControl(
@@ -2343,9 +2338,11 @@ public class Interpreter : ResumableMachine {
             root = root,
         )
         store.frames.addLast(frame)
-        if (arguments != null) {
-            store.config.listener?.onCallStarted(instance, functionIndex, arguments)
-        }
+        store.config.listener?.onCallStarted(
+            instance,
+            functionIndex,
+            store.localStack.toList(localsBase, type.params.size),
+        )
     }
 
     private fun pushControl(
@@ -2601,8 +2598,11 @@ public class Interpreter : ResumableMachine {
             )
         }
         if (count == 0) return emptyList()
-        val values = ArrayList<Value>(count)
-        repeat(count) { values.add(0, stack.removeLast()) }
+        // Materialize the suffix in order. Repeated front insertion shifts
+        // all earlier arguments on every pop for wide host calls and throws.
+        val base = stack.size - count
+        val values = stack.toList(base, count)
+        stack.truncate(base)
         return values
     }
 
@@ -2613,7 +2613,7 @@ public class Interpreter : ResumableMachine {
                 "invalid stack height $size for stack of ${stack.size}",
             )
         }
-        while (stack.size > size) stack.removeLast()
+        stack.truncate(size)
     }
 
     private fun select(stack: RuntimeValueStack) {
@@ -2636,7 +2636,7 @@ public class Interpreter : ResumableMachine {
         arguments.forEachIndexed { index, value ->
             if (!value.matches(type.params[index], typeContext)) {
                 throw LinkException(
-                    "function $functionIndex argument $index has ${value.valueType()}, expected ${type.params[index]}",
+                    "function $functionIndex argument $index has ${value.describeType()}, expected ${type.params[index]}",
                 )
             }
         }
@@ -2657,7 +2657,7 @@ public class Interpreter : ResumableMachine {
         results.forEachIndexed { index, value ->
             if (!value.matches(type.results[index], typeContext)) {
                 throw LinkException(
-                    "host function $functionIndex result $index has ${value.valueType()}, expected ${type.results[index]}",
+                    "host function $functionIndex result $index has ${value.describeType()}, expected ${type.results[index]}",
                 )
             }
         }
