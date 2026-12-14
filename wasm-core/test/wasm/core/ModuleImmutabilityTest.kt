@@ -1,6 +1,9 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.BlockType
+import io.heapy.kwasm.binary.CustomSection
+import io.heapy.kwasm.binary.DataMode
+import io.heapy.kwasm.binary.DataSegment
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
@@ -10,6 +13,7 @@ import io.heapy.kwasm.binary.Instr.Block
 import io.heapy.kwasm.binary.Instr.BrTable
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.RawImmediate
+import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
@@ -69,6 +73,59 @@ class ModuleImmutabilityTest {
 
         assertContentEquals(longArrayOf(1, 2), instruction.immediates)
         assertContentEquals(byteArrayOf(3, 4), instruction.bytes)
+    }
+
+    @Test
+    fun binaryPayloadsAndLazyNamesAreIndependentOfTheBuilderAndInputArrays() {
+        val binary = WASM_HEADER.copyOf()
+        val payload = byteArrayOf(3, 5, 7)
+        val names = byteArrayOf(0, 2, 1, 0x41)
+        val offset = mutableListOf<Instr>(I32Const(0))
+        val builder = ModuleBuilder().apply {
+            dataSegments += DataSegment(DataMode.Active(0, offset), payload)
+            dataSegments += DataSegment(DataMode.Passive, payload)
+            customSections += CustomSection("name", names)
+        }
+        val module = builder.build(binary)
+        binary.fill(0)
+        payload.fill(0)
+        names.fill(0)
+        offset[0] = I32Const(37)
+        builder.dataSegments[0].init.fill(1)
+        builder.customSections[0].bytes.fill(1)
+        builder.customSections.clear()
+        builder.dataSegments.clear()
+
+        assertContentEquals(WASM_HEADER, module.encodedBytes())
+        assertContentEquals(Module.decode(WASM_HEADER).encodedSha256(), module.encodedSha256())
+        assertEquals("A", module.nameSection?.moduleName)
+        assertContentEquals(byteArrayOf(0, 2, 1, 0x41), module.customSections.single().bytes)
+        assertEquals(2, module.dataSegments.size)
+        val stored = module.dataSegments.first().mode as DataMode.Active
+        assertEquals(listOf<Instr>(I32Const(0)), stored.offset)
+        assertFails { (stored.offset as MutableList).clear() }
+        for (segment in module.dataSegments) {
+            segment.init.fill(2)
+            assertContentEquals(byteArrayOf(3, 5, 7), segment.init)
+        }
+    }
+
+    @Test
+    fun decodedDataAndCustomSectionsKeepTheirOwnBytesAndStableDigest() {
+        val bytes = WASM_HEADER + byteArrayOf(
+            0, 6, 1, 0x61, 10, 11, 12, 13,
+            11, 7, 1, 1, 4, 20, 21, 22, 23,
+        )
+        val expected = bytes.copyOf()
+        val module = Module.decode(bytes)
+        bytes.fill(0)
+        module.encodedBytes().fill(0)
+        module.customSections.single().bytes.fill(0)
+        module.dataSegments.single().init.fill(0)
+        assertContentEquals(expected, module.encodedBytes())
+        assertContentEquals(Module.decode(expected).encodedSha256(), module.encodedSha256())
+        assertContentEquals(byteArrayOf(10, 11, 12, 13), module.customSections.single().bytes)
+        assertContentEquals(byteArrayOf(20, 21, 22, 23), module.dataSegments.single().init)
     }
 
     private companion object {

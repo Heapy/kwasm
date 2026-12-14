@@ -9,42 +9,59 @@ package io.heapy.kwasm.binary
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
-public class ByteReader(
-    data: ByteArray,
-    public val baseOffset: Int = 0,
+public class ByteReader private constructor(
+    private val storage: ByteArray,
+    private val start: Int,
+    public val size: Int,
+    public val baseOffset: Int,
 ) {
-    internal val data: ByteArray = data.copyOf()
+    /** Own the caller's bytes once. Bounded children only share this private copy. */
+    public constructor(data: ByteArray, baseOffset: Int = 0) : this(data.copyOf(), 0, data.size, baseOffset)
+
     public var pos: Int = 0
         private set
 
-    public val remaining: Int get() = data.size - pos
-    public val size: Int get() = data.size
+    public val remaining: Int get() = size - pos
     public val absolutePosition: Int get() = baseOffset + pos
-    public fun isEof(): Boolean = pos >= data.size
+    public fun isEof(): Boolean = pos >= size
 
     public fun readByte(): Byte {
-        if (pos >= data.size) fail("unexpected end of input")
-        return data[pos++]
+        if (pos >= size) fail("unexpected end of input")
+        return storage[start + pos++]
     }
 
     public fun peekByte(): Byte {
-        if (pos >= data.size) fail("unexpected end of input")
-        return data[pos]
+        if (pos >= size) fail("unexpected end of input")
+        return storage[start + pos]
     }
 
-    public fun readBytes(n: Int): ByteArray {
+    /** Check the full range before advancing, even for an unaligned fixed-width read. */
+    private fun take(n: Int): Int {
         if (n < 0 || n > remaining) {
             fail("unexpected end of input reading $n bytes (remaining=$remaining)")
         }
-        val out = data.copyOfRange(pos, pos + n)
+        val index = start + pos
         pos += n
-        return out
+        return index
+    }
+
+    public fun readBytes(n: Int): ByteArray {
+        val index = take(n)
+        return storage.copyOfRange(index, index + n)
     }
 
     /** Read a bounded child reader while retaining absolute error positions. */
     public fun readReader(n: Int): ByteReader {
         val childOffset = absolutePosition
-        return ByteReader(readBytes(n), childOffset)
+        return ByteReader(storage, take(n), n, childOffset)
+    }
+
+    /** Supply only the consumed module to the builder, even inside a larger envelope. */
+    internal fun buildModule(builder: ModuleBuilder, moduleStart: Int): Module {
+        val first = start + moduleStart
+        val last = start + pos
+        val bytes = if (first == 0 && last == storage.size) storage else storage.copyOfRange(first, last)
+        return builder.buildOwned(bytes)
     }
 
     /** Read an unsigned vector/section size after proving that it fits [Int]. */
@@ -65,20 +82,20 @@ public class ByteReader(
         throw WasmDecodeException(message, absolutePosition)
 
     public fun readU32Le(): UInt {
-        val b = readBytes(4)
-        val v = ((b[0].toInt() and 0xFF)) or
-            ((b[1].toInt() and 0xFF) shl 8) or
-            ((b[2].toInt() and 0xFF) shl 16) or
-            ((b[3].toInt() and 0xFF) shl 24)
+        val index = take(4)
+        val v = (storage[index].toInt() and 0xFF) or
+            ((storage[index + 1].toInt() and 0xFF) shl 8) or
+            ((storage[index + 2].toInt() and 0xFF) shl 16) or
+            ((storage[index + 3].toInt() and 0xFF) shl 24)
         return v.toUInt()
     }
 
     public fun readF32(): Float = Float.fromBits(readU32Le().toInt())
 
     public fun readF64(): Double {
-        val b = readBytes(8)
+        val index = take(8)
         var bits = 0L
-        for (i in 0 until 8) bits = bits or ((b[i].toLong() and 0xFFL) shl (8 * i))
+        for (i in 0 until 8) bits = bits or ((storage[index + i].toLong() and 0xFFL) shl (8 * i))
         return Double.fromBits(bits)
     }
 
@@ -163,8 +180,8 @@ public class ByteReader(
     /** Read a length-prefixed UTF-8 name. */
     public fun readName(): String {
         val len = readSize("UTF-8 name length", remaining)
-        val bytes = readBytes(len)
-        return decodeUtf8Strict(bytes, absolutePosition - len)
+        val index = take(len)
+        return decodeUtf8Strict(storage, index, index + len, baseOffset - start)
     }
 
     public fun readU32AsInt(): Int = readU32().toInt()
@@ -175,55 +192,53 @@ public class ByteReader(
  * Strict UTF-8 decoder used by binary names. Invalid, overlong, surrogate, and
  * out-of-range scalar encodings are rejected with their absolute byte offset.
  */
-internal fun decodeUtf8Strict(bytes: ByteArray, offset: Int = 0): String {
-    val sb = StringBuilder(bytes.size)
-    var i = 0
-    while (i < bytes.size) {
-        val b0 = bytes[i].toInt() and 0xFF
-        val (codePoint, length) = when {
-            b0 <= 0x7F -> b0 to 1
+private fun decodeUtf8Strict(bytes: ByteArray, start: Int, end: Int, offset: Int): String {
+    val result = StringBuilder(end - start)
+    var i = start
+    while (i < end) {
+        val first = i
+        val b0 = bytes[i++].toInt() and 0xFF
+        val codePoint = when {
+            b0 <= 0x7F -> b0
             b0 in 0xC2..0xDF -> {
-                val b1 = continuation(bytes, i + 1, offset)
-                (((b0 and 0x1F) shl 6) or (b1 and 0x3F)) to 2
+                val b1 = continuation(bytes, i++, end, offset)
+                ((b0 and 0x1F) shl 6) or (b1 and 0x3F)
             }
             b0 in 0xE0..0xEF -> {
-                val b1 = continuation(bytes, i + 1, offset)
-                val b2 = continuation(bytes, i + 2, offset)
+                val b1 = continuation(bytes, i++, end, offset)
+                val b2 = continuation(bytes, i++, end, offset)
                 if (b0 == 0xE0 && b1 < 0xA0 || b0 == 0xED && b1 >= 0xA0) {
-                    throw WasmDecodeException("invalid UTF-8 scalar value", offset + i)
+                    throw WasmDecodeException("invalid UTF-8 scalar value", offset + first)
                 }
-                (((b0 and 0x0F) shl 12) or ((b1 and 0x3F) shl 6) or (b2 and 0x3F)) to 3
+                ((b0 and 0x0F) shl 12) or ((b1 and 0x3F) shl 6) or (b2 and 0x3F)
             }
             b0 in 0xF0..0xF4 -> {
-                val b1 = continuation(bytes, i + 1, offset)
-                val b2 = continuation(bytes, i + 2, offset)
-                val b3 = continuation(bytes, i + 3, offset)
+                val b1 = continuation(bytes, i++, end, offset)
+                val b2 = continuation(bytes, i++, end, offset)
+                val b3 = continuation(bytes, i++, end, offset)
                 if (b0 == 0xF0 && b1 < 0x90 || b0 == 0xF4 && b1 >= 0x90) {
-                    throw WasmDecodeException("invalid UTF-8 scalar value", offset + i)
+                    throw WasmDecodeException("invalid UTF-8 scalar value", offset + first)
                 }
-                (
-                    ((b0 and 0x07) shl 18) or
-                        ((b1 and 0x3F) shl 12) or
-                        ((b2 and 0x3F) shl 6) or
-                        (b3 and 0x3F)
-                    ) to 4
+                ((b0 and 0x07) shl 18) or
+                    ((b1 and 0x3F) shl 12) or
+                    ((b2 and 0x3F) shl 6) or
+                    (b3 and 0x3F)
             }
-            else -> throw WasmDecodeException("invalid UTF-8 leading byte 0x${b0.toString(16)}", offset + i)
+            else -> throw WasmDecodeException("invalid UTF-8 leading byte 0x${b0.toString(16)}", offset + first)
         }
         if (codePoint <= 0xFFFF) {
-            sb.append(codePoint.toChar())
+            result.append(codePoint.toChar())
         } else {
             val value = codePoint - 0x10000
-            sb.append((0xD800 + (value shr 10)).toChar())
-            sb.append((0xDC00 + (value and 0x3FF)).toChar())
+            result.append((0xD800 + (value shr 10)).toChar())
+            result.append((0xDC00 + (value and 0x3FF)).toChar())
         }
-        i += length
     }
-    return sb.toString()
+    return result.toString()
 }
 
-private fun continuation(bytes: ByteArray, index: Int, offset: Int): Int {
-    if (index >= bytes.size) {
+private fun continuation(bytes: ByteArray, index: Int, end: Int, offset: Int): Int {
+    if (index >= end) {
         throw WasmDecodeException("truncated UTF-8 sequence", offset + index)
     }
     val value = bytes[index].toInt() and 0xFF

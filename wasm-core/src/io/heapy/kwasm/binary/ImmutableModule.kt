@@ -6,8 +6,8 @@ package io.heapy.kwasm.binary
  * methods remain reachable through a cast, which is unsuitable for a
  * validated, shareable module graph.
  */
-internal class FrozenList<T>(source: Iterable<T>) : AbstractList<T>() {
-    private val values: Array<Any?> = source.map { it }.toTypedArray()
+internal class FrozenList<T>(source: Collection<T>) : AbstractList<T>() {
+    private val values: Array<Any?> = source.toTypedArray<Any?>()
 
     override val size: Int
         get() = values.size
@@ -16,7 +16,7 @@ internal class FrozenList<T>(source: Iterable<T>) : AbstractList<T>() {
     override fun get(index: Int): T = values[index] as T
 }
 
-internal fun <T> Iterable<T>.frozen(): List<T> = FrozenList(this)
+internal fun <T> Collection<T>.frozen(): List<T> = if (isEmpty()) emptyList() else FrozenList(this)
 
 /**
  * A planner's cache entry for one frozen body. Declared here so the runtime
@@ -128,5 +128,5 @@ internal fun freezeDataSegment(segment: DataSegment): DataSegment {
             is DataMode.Active -> current.copy(offset = freezeInstructions(current.offset))
             DataMode.Passive -> current
         }
-    return DataSegment(mode, segment.rawInit)
+    return segment.withFrozenMode(mode)
 }

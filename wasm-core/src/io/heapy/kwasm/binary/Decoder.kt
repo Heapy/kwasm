@@ -21,21 +21,16 @@ public class ModuleDecoder(
 
     /** Override the signed host ceiling for table64 declarations spanning the full u64 range. */
     public fun decodeWithTableLimit(maxTableElements: ULong): Module {
-        if (reader.data.size.toLong() > validationLimits.maxModuleSizeBytes) {
-            throw LimitExceeded(
-                limit = "module size",
-                actual = reader.data.size.toLong(),
-                maximum = validationLimits.maxModuleSizeBytes,
-                location = "binary input",
-            )
-        }
+        val moduleStart = reader.pos
+        val moduleOffset = reader.absolutePosition
+        checkModuleSize(reader.remaining, validationLimits)
         val magic = reader.readBytes(4)
         if (!magic.contentEquals(byteArrayOf(0x00, 0x61, 0x73, 0x6D))) {
-            throw WasmDecodeException("invalid magic header", reader.baseOffset)
+            throw WasmDecodeException("invalid magic header", moduleOffset)
         }
         val version = reader.readBytes(4)
         if (!version.contentEquals(byteArrayOf(0x01, 0x00, 0x00, 0x00))) {
-            throw WasmDecodeException("unsupported version ${version.joinToString()}", reader.baseOffset + 4)
+            throw WasmDecodeException("unsupported version ${version.joinToString()}", moduleOffset + 4)
         }
 
         val module = ModuleBuilder()
@@ -75,7 +70,7 @@ public class ModuleDecoder(
                 12 -> module.dataCount = sectionReader.readU32().toInt()
                 13 -> decodeTagSection(module, sectionReader)
             }
-            if (sectionReader.pos != sectionReader.data.size) {
+            if (!sectionReader.isEof()) {
                 sectionReader.fail("trailing bytes in section $sectionId")
             }
         }
@@ -96,7 +91,7 @@ public class ModuleDecoder(
             )
         }
 
-        return module.build(reader.data).also {
+        return reader.buildModule(module, moduleStart).also {
             ModuleValidator.validate(it, validationLimits, maxTableElements)
         }
     }
@@ -121,8 +116,7 @@ public class ModuleDecoder(
 
     private fun decodeCustomSection(module: ModuleBuilder, r: ByteReader) {
         val name = r.readName()
-        val payload = r.readBytes(r.remaining)
-        module.customSections.add(CustomSection(name, payload))
+        module.customSections.add(CustomSection(name, r))
     }
 
     private fun decodeTypeSection(module: ModuleBuilder, r: ByteReader) {
@@ -595,7 +589,7 @@ public class ModuleDecoder(
                 else -> r.fail("invalid data flags $flags")
             }
             val len = r.readSize("data segment size", r.remaining)
-            module.dataSegments.add(DataSegment(mode, r.readBytes(len)))
+            module.dataSegments.add(DataSegment(mode, r, len))
         }
     }
 
@@ -1181,6 +1175,21 @@ public class ModuleDecoder(
         public fun decode(
             bytes: ByteArray,
             validationLimits: ModuleValidationLimits = ModuleValidationLimits(),
-        ): Module = ModuleDecoder(ByteReader(bytes), validationLimits).decode()
+        ): Module {
+            // Reject oversized caller input before the reader takes its private copy.
+            checkModuleSize(bytes.size, validationLimits)
+            return ModuleDecoder(ByteReader(bytes), validationLimits).decode()
+        }
+
+        private fun checkModuleSize(size: Int, limits: ModuleValidationLimits) {
+            if (size.toLong() > limits.maxModuleSizeBytes) {
+                throw LimitExceeded(
+                    limit = "module size",
+                    actual = size.toLong(),
+                    maximum = limits.maxModuleSizeBytes,
+                    location = "binary input",
+                )
+            }
+        }
     }
 }
