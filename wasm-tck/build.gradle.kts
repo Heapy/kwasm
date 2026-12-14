@@ -658,6 +658,7 @@ tasks.named("check") {
 
 val fuzzRawSeed = providers.gradleProperty("kwasm.fuzz.rawSeed").orElse("0x4B5741534D")
 val fuzzRawIterations = providers.gradleProperty("kwasm.fuzz.rawIterations").orElse("10000")
+val fuzzModuleMutations = providers.gradleProperty("kwasm.fuzz.moduleMutationsPerInput").orElse("0")
 val fuzzRawMaximumBytes = providers.gradleProperty("kwasm.fuzz.rawMaxBytes").orElse("4096")
 val fuzzSnapshotSeed =
     providers.gradleProperty("kwasm.fuzz.snapshotSeed").orElse("0x534E415053484F54")
@@ -711,6 +712,7 @@ val nightlyFuzz = tasks.register<JavaExec>("nightlyFuzz") {
 
     inputs.property("rawSeed", fuzzRawSeed)
     inputs.property("rawIterations", fuzzRawIterations)
+    inputs.property("moduleMutationsPerInput", fuzzModuleMutations)
     inputs.property("rawMaximumBytes", fuzzRawMaximumBytes)
     inputs.property("snapshotSeed", fuzzSnapshotSeed)
     inputs.property("snapshotMutationIterations", fuzzSnapshotMutationIterations)
@@ -780,6 +782,7 @@ val nightlyFuzz = tasks.register<JavaExec>("nightlyFuzz") {
     val configuredArguments = buildList {
         addAll(listOf("--raw-seed", fuzzRawSeed.get()))
         addAll(listOf("--raw-iterations", fuzzRawIterations.get()))
+        addAll(listOf("--module-mutations-per-input", fuzzModuleMutations.get()))
         addAll(listOf("--raw-max-bytes", fuzzRawMaximumBytes.get()))
         addAll(listOf("--snapshot-seed", fuzzSnapshotSeed.get()))
         addAll(

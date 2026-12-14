@@ -7,14 +7,106 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class NightlyFuzzTest {
+    @Test
+    fun moduleMutationsAreBoundedAndRequireACorpus() {
+        assertEquals(0, NightlyFuzzConfiguration.parse(emptyList()).moduleMutationsPerInput)
+        for (invalid in listOf("-1", "1025")) {
+            assertFailsWith<IllegalArgumentException> {
+                NightlyFuzzConfiguration.parse(
+                    listOf("--corpus", "valid", "--module-mutations-per-input", invalid),
+                )
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            NightlyFuzzConfiguration.parse(listOf("--module-mutations-per-input", "1"))
+        }
+    }
+
+    @Test
+    fun moduleMutationsReachValidationAndNeverChangeTheSource() {
+        val temporary = Files.createTempDirectory("kwasm-mutation-counters-")
+        try {
+            val configuration = NightlyFuzzConfiguration(
+                corpusDirectory = temporary,
+                moduleMutationsPerInput = 1_024,
+                maximumModuleBytes = 512,
+            )
+            val source = WatComposer.compose(
+                """(module (func (export "add") (param i32 i32) (result i32)
+                    local.get 0 local.get 1 i32.add))""",
+            )
+            val original = source.copyOf()
+            fun run(): ModuleMutationReport {
+                val runner = ModuleMutationRunner(configuration, FuzzEvidenceStore(temporary))
+                repeat(2) { index -> runner.run(index, "case-$index.wasm", source) }
+                return runner.report()
+            }
+            val report = run()
+            assertEquals(2_048L, report.iterations)
+            assertTrue(report.decoded > 0)
+            assertTrue(report.decodeRejected > 0)
+            assertTrue(report.validationRejected > 0)
+            assertEquals(report, run())
+            assertContentEquals(original, source)
+            assertTrue(report.describe().contains("iterations=2048,"))
+            assertTrue(Files.list(temporary).use { it.findAny().isEmpty })
+        } finally {
+            temporary.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unexpectedModuleMutationFailureRetainsTheExactInputAndReplayCoordinates() {
+        val temporary = Files.createTempDirectory("kwasm-mutation-evidence-")
+        try {
+            val configuration = NightlyFuzzConfiguration(
+                corpusDirectory = temporary,
+                rawSeed = 5uL,
+                moduleMutationsPerInput = 8,
+            )
+            val runner = ModuleMutationRunner(configuration, FuzzEvidenceStore(temporary))
+            val source = WatComposer.compose("(module)")
+            val failure = IllegalStateException("unexpected failure")
+            val before = mutableListOf<ByteArray>()
+            val caught = assertFailsWith<IllegalStateException> {
+                runner.run(3, "case-3.wasm", source) { bytes ->
+                    before.add(bytes.copyOf())
+                    if (before.size == 4) throw failure
+                }
+            }
+            assertSame(failure, caught)
+            val finding = Files.list(temporary).use { it.toList().single() }
+            assertContentEquals(before.last(), Files.readAllBytes(finding.resolve("input.wasm")))
+            val metadata = Files.readString(finding.resolve("metadata.json"))
+            for ((key, value) in mapOf(
+                "kind" to "module-mutation",
+                "corpusPath" to "case-3.wasm",
+                "moduleIndex" to "3",
+                "seed" to "6",
+                "iteration" to "3",
+            )) {
+                assertTrue(metadata.contains("\"$key\": \"$value\""), metadata)
+            }
+            val replay = mutableListOf<ByteArray>()
+            DecoderFuzzDriver.mutate(listOf(source), 6uL, iterations = 4, maximumMutations = 3) {
+                replay.add(it)
+            }
+            before.zip(replay).forEach { (expected, actual) -> assertContentEquals(expected, actual) }
+        } finally {
+            temporary.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun taskConfigurationContractIsStrictAndReproducible() {
         val configured = NightlyFuzzConfiguration.parse(
@@ -22,6 +114,7 @@ class NightlyFuzzTest {
                 "--raw-seed", "0x10",
                 "--raw-iterations", "17",
                 "--raw-max-bytes", "33",
+                "--module-mutations-per-input", "64",
                 "--snapshot-seed", "20",
                 "--snapshot-mutation-iterations", "19",
                 "--snapshot-property-iterations", "3",
@@ -49,6 +142,7 @@ class NightlyFuzzTest {
         assertEquals(16uL, configured.rawSeed)
         assertEquals(17, configured.rawIterations)
         assertEquals(33, configured.rawMaximumInputBytes)
+        assertEquals(64, configured.moduleMutationsPerInput)
         assertEquals(20uL, configured.snapshotSeed)
         assertEquals(19, configured.snapshotMutationIterations)
         assertEquals(3, configured.snapshotPropertyIterations)
@@ -479,6 +573,113 @@ class NightlyFuzzTest {
                 DifferentialInvocation("boom", resultTypes = listOf("i32")),
             ),
         )
+    }
+
+    private val bitAndTableModule = WatComposer.compose(
+        """
+        (module
+          (type (func))
+          (table 1 funcref)
+          (func (export "bits64") (result i64)
+            f64.const -nan:0xffffffffffe00
+            i64.reinterpret_f64
+            i64.popcnt
+            i64.const 55
+            i64.rotl)
+          (func (export "bits32") (result i32)
+            f32.const -nan:0x400123
+            i32.reinterpret_f32)
+          (func (export "outside") i32.const 1 call_indirect (type 0))
+          (func (export "empty") i32.const 0 call_indirect (type 0))
+          (func (export "table") i32.const 1 table.get 0 drop))
+        """.trimIndent(),
+    )
+
+    @Test
+    fun differentialExecutionPreservesExplicitNanBitsAsIntegerData() = runBlocking {
+        val engine = KwasmDifferentialEngine(NightlyFuzzConfiguration())
+        for ((export, type, value) in listOf(
+            Triple("bits64", "i64", "1981583836043018240"),
+            Triple("bits32", "i32", "-4194013"),
+        )) {
+            val result = engine.execute(bitAndTableModule, DifferentialInvocation(export, resultTypes = listOf(type)))
+            assertEquals(DifferentialResult.Returned(listOf("$type:$value")), result)
+        }
+    }
+
+    @Test
+    fun tableBoundsAgreeAcrossAdaptersAndRemainDistinctFromNullSlots() = runBlocking {
+        val engine = KwasmDifferentialEngine(NightlyFuzzConfiguration())
+        val bounds = DifferentialResult.Trapped("out_of_bounds_table")
+        val empty = DifferentialResult.Trapped("uninitialized_element")
+        for (export in listOf("outside", "table")) {
+            assertEquals(bounds, engine.execute(bitAndTableModule, DifferentialInvocation(export)))
+        }
+        assertEquals(empty, engine.execute(bitAndTableModule, DifferentialInvocation("empty")))
+        assertEquals(
+            bounds,
+            WasmtimeOutputParser.parseInvocation(
+                failedWasmtime("wasm trap: undefined element: out of bounds table access"), emptyList(),
+            ),
+        )
+        assertEquals(
+            bounds,
+            Wasm3OutputParser.parseInvocation(failedWasm3("[trap] undefined element"), emptyList()),
+        )
+        assertEquals(
+            empty,
+            Wasm3OutputParser.parseInvocation(failedWasm3("[trap] null table element"), emptyList()),
+        )
+    }
+
+    @Test
+    fun distinguishInstantiationTrapsFromTrapsInsideTheInvokedFunction() = runBlocking {
+        val engine = KwasmDifferentialEngine(NightlyFuzzConfiguration())
+        for ((snippet, diagnostic, kind) in listOf(
+            Triple("(memory 0) (data (i32.const 0) \"x\")", "out of bounds memory access", "out_of_bounds_memory"),
+            Triple("(table 0 funcref) (elem (i32.const 0) func 0)", "out of bounds table access", "out_of_bounds_table"),
+            Triple("(func unreachable) (start 0)", "wasm `unreachable` instruction executed", "unreachable"),
+        )) {
+            val module = WatComposer.compose("(module $snippet (func (export \"run\")))")
+            val expected = DifferentialResult.Trapped("instantiation:$kind")
+            assertEquals(expected, engine.execute(module, DifferentialInvocation("run")))
+            assertEquals(
+                expected,
+                WasmtimeOutputParser.parseInvocation(
+                    failedWasmtime("0: failed to instantiate \"guest.wasm\"\n1: wasm trap: $diagnostic"),
+                    emptyList(),
+                ),
+            )
+            assertEquals(
+                DifferentialResult.Trapped(kind),
+                WasmtimeOutputParser.parseInvocation(
+                    failedWasmtime("0: failed to invoke `integer overflow`\n1: wasm trap: $diagnostic"),
+                    emptyList(),
+                ),
+            )
+        }
+        assertEquals(
+            DifferentialResult.Trapped("instantiation:out_of_bounds_memory"),
+            Wasm3OutputParser.parseInvocation(
+                failedWasm3("Error: [Fatal] repl_load: data segment out of bounds\nError: data segment out of bounds"),
+                emptyList(),
+            ),
+        )
+    }
+
+    @Test
+    fun wasm3VoidResultIsAnEmptyReturnOnlyForAVoidSignature() {
+        val output = CapturedProcessOutput(
+            command = listOf("wasm3"),
+            exitCode = 0,
+            timedOut = false,
+            stdout = "",
+            stderr = "Result: <Empty Stack>\n",
+        )
+        assertEquals(DifferentialResult.Returned(emptyList()), Wasm3OutputParser.parseInvocation(output, emptyList()))
+        assertFailsWith<FuzzInfrastructureException> {
+            Wasm3OutputParser.parseInvocation(output, listOf("i32"))
+        }
     }
 
     @Test

@@ -113,6 +113,14 @@ differential job can adapt `wasm-tools smith`, wasmtime, and the reference
 interpreter through `DifferentialEngine`; no external process API leaks into
 the common harness.
 
+The differential job uses the runtime's default floating-point mode. The
+wasm-smith configuration canonicalizes nondeterministic arithmetic in the
+guest. Explicit NaN bits must still survive loads and reinterpretation as
+integers. The adapters compare table bounds errors under one name, keeping
+in-bounds null slots and signature mismatches separate. A trap during segment
+initialization or the start function is distinguished from the same trap inside
+an invoked export.
+
 The nightly job also runs the **wasm3 interpreter**
 (<https://github.com/wasm3/wasm3>) as a second oracle alongside wasmtime, built
 from source under two pinned refs (the stable `v0.5.0` tag and a frozen `main`
@@ -122,6 +130,32 @@ CLI prints floats through lossy `%.7g`/`%.15g` formatting; `DifferentialDriver`
 excludes abstained engines from divergence detection so they can never be the
 sole cause of a finding. Pass `-Pkwasm.fuzz.wasm3=<path>` (and optionally
 `-Pkwasm.fuzz.wasm3Secondary=<path>`) to opt in locally.
+
+The nightly job generates two sets of 128 modules by default. Each module
+exposes four scalar functions. The original 256-byte generator inputs run
+against Wasmtime and both wasm3 builds. The additional 4,096-byte inputs run
+against Wasmtime to cover longer bodies and instructions the pinned wasm3
+builds cannot compile. Both passes require four calls per module and zero
+divergences. The workflow retains checksums, configuration and separate
+evidence for the two sets.
+
+The nightly decoder also flips one to three bits in each validated module,
+128 times per input by default. This supplements the random byte stream
+with inputs that can reach validation. The harness applies the same module
+limits as differential execution and never executes the mutated inputs.
+To opt in with a local corpus, pass `-Pkwasm.fuzz.moduleMutationsPerInput=128`
+with `-Pkwasm.fuzz.corpusDir=...`. The supported range is 0 through 1,024.
+The mutation seed is the raw seed XOR the zero-based sorted module index.
+An unexpected exception saves the exact input, seed and iteration alongside
+the source path and index.
+
+To reproduce the modules locally, use the wasm-tools version pinned in
+`.github/workflows/nightly-fuzz.yml` and an empty destination.
+
+```sh
+python3 scripts/generate_smith_corpus.py --tool /path/to/wasm-tools \
+  --output build/smith --seed kwasm-wasm-smith-v1 --count 128
+```
 
 The default pull-request CI remains offline and does not vendor or download an
 upstream corpus. A manually configured local run tests exactly the checkout and
