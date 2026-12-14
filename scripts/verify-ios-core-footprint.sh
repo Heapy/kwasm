@@ -6,8 +6,10 @@
 
 set -euo pipefail
 
-readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly REPOSITORY_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+REPOSITORY_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+readonly REPOSITORY_ROOT
 readonly OUTPUT_ROOT="$REPOSITORY_ROOT/build/ios-footprint"
 readonly BASELINE_FRAMEWORK_ROOT="$REPOSITORY_ROOT/benchmarks/footprint/baseline/build/bin/iosArm64/releaseFramework"
 readonly CORE_FRAMEWORK_ROOT="$REPOSITORY_ROOT/benchmarks/footprint/core/build/bin/iosArm64/releaseFramework"
@@ -44,7 +46,8 @@ if [[ ! -s "$BASELINE_FRAMEWORK" || ! -s "$CORE_FRAMEWORK" ]]; then
     exit 1
 fi
 
-readonly SDK_ROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+SDK_ROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+readonly SDK_ROOT
 readonly COMMON_CLANG_ARGUMENTS=(
     -fobjc-arc
     -fblocks
@@ -53,8 +56,8 @@ readonly COMMON_CLANG_ARGUMENTS=(
     -miphoneos-version-min=15.0
     -isysroot "$SDK_ROOT"
     -framework Foundation
-    -Wl,-dead_strip
-    -Wl,-fatal_warnings
+    "-Wl,-dead_strip"
+    "-Wl,-fatal_warnings"
 )
 
 xcrun --sdk iphoneos clang \
@@ -80,8 +83,14 @@ for executable in "$BASELINE_EXECUTABLE" "$CORE_EXECUTABLE"; do
     fi
 done
 
-readonly BASELINE_BYTES="$(wc -c < "$BASELINE_EXECUTABLE" | tr -d '[:space:]')"
-readonly CORE_BYTES="$(wc -c < "$CORE_EXECUTABLE" | tr -d '[:space:]')"
+BASELINE_BYTES="$(wc -c < "$BASELINE_EXECUTABLE" | tr -d '[:space:]')"
+readonly BASELINE_BYTES
+CORE_BYTES="$(wc -c < "$CORE_EXECUTABLE" | tr -d '[:space:]')"
+readonly CORE_BYTES
+if ! [[ "$BASELINE_BYTES" =~ ^[1-9][0-9]*$ && "$CORE_BYTES" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Expected positive byte counts for both footprint executables." >&2
+    exit 1
+fi
 readonly INCREMENTAL_BYTES="$((CORE_BYTES - BASELINE_BYTES))"
 
 if (( INCREMENTAL_BYTES <= 0 )); then
@@ -89,13 +98,12 @@ if (( INCREMENTAL_BYTES <= 0 )); then
     exit 1
 fi
 
-readonly STATUS="$(
-    if (( INCREMENTAL_BYTES <= LIMIT_BYTES )); then
-        echo "pass"
-    else
-        echo "fail"
-    fi
-)"
+if (( INCREMENTAL_BYTES <= LIMIT_BYTES )); then
+    STATUS=pass
+else
+    STATUS=fail
+fi
+readonly STATUS
 
 printf '%s\n' \
     '{' \

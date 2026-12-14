@@ -16,38 +16,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ios-footprint:
-    name: iOS incremental footprint
-    runs-on: macos-26
-    timeout-minutes: 60
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6.4.1
-
-      - name: Link paired final binaries and enforce NFR-2
-        run: bash scripts/verify-ios-core-footprint.sh
-
-      - name: Upload iOS footprint evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ios-footprint-${{ github.run_id }}
-          if-no-files-found: error
-          path: |
-            build/ios-footprint/report.json
-            build/ios-footprint/baseline
-            build/ios-footprint/core
-
   history:
     name: Resolve main for all benchmark targets
     runs-on: ubuntu-24.04
@@ -92,7 +60,8 @@ jobs:
 
       - name: Prepare pinned Chasm and CoreMark fixture
         shell: bash
-        run: |
+        run: &prepare-coremark |
+          set -euo pipefail
           coremark_path="$(scripts/prepare-benchmark-upstreams.sh)"
           echo "KWASM_COREMARK_WASM=${coremark_path}" >> "$GITHUB_ENV"
 
@@ -166,13 +135,13 @@ jobs:
           java-version: "17"
 
       - name: Set up Gradle
+        id: gradle
         uses: gradle/actions/setup-gradle@v6.4.1
 
       - name: Prepare pinned Chasm and CoreMark fixture
+        id: fixtures
         shell: bash
-        run: |
-          coremark_path="$(scripts/prepare-benchmark-upstreams.sh)"
-          echo "KWASM_COREMARK_WASM=${coremark_path}" >> "$GITHUB_ENV"
+        run: *prepare-coremark
 
       - name: Run Native benchmark and gate
         shell: bash
@@ -210,6 +179,47 @@ jobs:
             benchmarks/build/performance/external-comparisons-${{ matrix.target }}.json
             benchmarks/build/performance/gate-${{ matrix.target }}.json
 
+      # Reuse the Mac already running the Native suite. Keep the two
+      # independent measurements available even if a benchmark gate fails.
+      - name: Run separate compiled-runtime reference
+        if: ${{ !cancelled() && matrix.target == 'macosArm64' && steps.fixtures.outcome == 'success' }}
+        shell: bash
+        env:
+          KWASM_TARGET: ${{ matrix.target }}
+        run: &compiled-reference |
+          set -euo pipefail
+          wasmtime_runner="$(scripts/prepare-wasmtime-reference.sh)"
+          KWASM_WASMTIME_REFERENCE_RUNNER="$wasmtime_runner" \
+            ./gradlew --stacktrace ":benchmarks:${KWASM_TARGET}CompiledReferenceReport"
+
+      - name: Upload compiled-reference evidence
+        if: ${{ always() && matrix.target == 'macosArm64' }}
+        uses: actions/upload-artifact@v7
+        with: &compiled-evidence
+          name: compiled-reference-${{ matrix.target }}-${{ github.run_id }}
+          if-no-files-found: error
+          path: |
+            benchmarks/build/reports/benchmarks/compiledReference/**/${{ matrix.target }}.json
+            benchmarks/build/performance/compiled-reference-kwasm-${{ matrix.target }}.json
+            benchmarks/build/performance/compiled-reference-wasmtime-raw-${{ matrix.target }}.json
+            benchmarks/build/performance/compiled-reference-${{ matrix.target }}.json
+
+      - name: Link paired final binaries and enforce NFR-2
+        if: ${{ !cancelled() && matrix.target == 'macosArm64' && steps.gradle.outcome == 'success' }}
+        timeout-minutes: 60
+        run: bash scripts/verify-ios-core-footprint.sh
+
+      - name: Upload iOS footprint evidence
+        if: ${{ always() && matrix.target == 'macosArm64' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-footprint-${{ github.run_id }}
+          if-no-files-found: error
+          path: |
+            build/ios-footprint/report.json
+            build/ios-footprint/baseline
+            build/ios-footprint/core
+
   compiled-reference:
     name: ${{ matrix.target }} Wasmtime compiled reference
     runs-on: ${{ matrix.runner }}
@@ -222,8 +232,6 @@ jobs:
             runner: ubuntu-24.04
           - target: linuxX64
             runner: ubuntu-24.04
-          - target: macosArm64
-            runner: macos-26
 
     steps:
       - name: Check out repository
@@ -238,35 +246,20 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
 
-      - name: Prepare pinned fixtures and Wasmtime C runner
+      - name: Prepare pinned Chasm and CoreMark fixture
         shell: bash
-        run: |
-          set -euo pipefail
-          coremark_path="$(scripts/prepare-benchmark-upstreams.sh)"
-          wasmtime_runner="$(scripts/prepare-wasmtime-reference.sh)"
-          echo "KWASM_COREMARK_WASM=${coremark_path}" >> "$GITHUB_ENV"
-          echo "KWASM_WASMTIME_REFERENCE_RUNNER=${wasmtime_runner}" >> "$GITHUB_ENV"
+        run: *prepare-coremark
 
       - name: Run separate compiled-runtime reference
         shell: bash
         env:
           KWASM_TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          ./gradlew --stacktrace \
-            ":benchmarks:${KWASM_TARGET}CompiledReferenceReport"
+        run: *compiled-reference
 
       - name: Upload compiled-reference evidence
         if: always()
         uses: actions/upload-artifact@v7
-        with:
-          name: compiled-reference-${{ matrix.target }}-${{ github.run_id }}
-          if-no-files-found: error
-          path: |
-            benchmarks/build/reports/benchmarks/compiledReference/**/${{ matrix.target }}.json
-            benchmarks/build/performance/compiled-reference-kwasm-${{ matrix.target }}.json
-            benchmarks/build/performance/compiled-reference-wasmtime-raw-${{ matrix.target }}.json
-            benchmarks/build/performance/compiled-reference-${{ matrix.target }}.json
+        with: *compiled-evidence
 
   native-image:
     name: GraalVM native-image smoke
