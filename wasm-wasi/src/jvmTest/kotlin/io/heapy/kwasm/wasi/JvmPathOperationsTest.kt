@@ -30,6 +30,7 @@ class JvmPathOperationsTest {
             }
 
             root.createDirectory("dir")
+            checkDirectoryPaths(root, "dir")
             root.createSymbolicLink("../source.txt", "dir/link")
             assertContentEquals(
                 "../source.txt".encodeToByteArray(),

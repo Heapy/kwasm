@@ -2,10 +2,12 @@
 
 package io.heapy.kwasm.wasi
 
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.cstr
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.toKString
 import kotlinx.coroutines.runBlocking
+import platform.posix.getenv
 import platform.posix.mkdir
 import platform.posix.mkdtemp
 import platform.posix.rmdir
@@ -22,8 +24,8 @@ class NativeFileSystemTest {
         val temporary = createTemporaryDirectory()
         val rootPath = "$temporary/root"
         val outsidePath = "$temporary/outside"
-        check(mkdir(rootPath, DIRECTORY_MODE) == 0)
-        check(mkdir(outsidePath, DIRECTORY_MODE) == 0)
+        check(mkdir(rootPath, DIRECTORY_MODE.convert()) == 0)
+        check(mkdir(outsidePath, DIRECTORY_MODE.convert()) == 0)
 
         val root = NativeFileSystem(rootPath)
         val outside = NativeFileSystem(outsidePath)
@@ -45,7 +47,7 @@ class NativeFileSystemTest {
             )
             created.file.close()
 
-            check(mkdir("$rootPath/nested", DIRECTORY_MODE) == 0)
+            check(mkdir("$rootPath/nested", DIRECTORY_MODE.convert()) == 0)
             val nested = root.open(
                 "nested",
                 WasiPathOpenOptions(requireDirectory = true),
@@ -111,7 +113,7 @@ class NativeFileSystemTest {
     fun descriptorRelativePathFamilyMutatesWithoutFollowingLinks() = runBlocking {
         val temporary = createTemporaryDirectory()
         val rootPath = "$temporary/root"
-        check(mkdir(rootPath, DIRECTORY_MODE) == 0)
+        check(mkdir(rootPath, DIRECTORY_MODE.convert()) == 0)
         val root = NativeFileSystem(rootPath)
         try {
             val source = root.open(
@@ -182,7 +184,7 @@ class NativeFileSystemTest {
     fun directoryMetadataEnumerationAndDotOpenPreserveCapability() = runBlocking {
         val temporary = createTemporaryDirectory()
         val rootPath = "$temporary/root"
-        check(mkdir(rootPath, DIRECTORY_MODE) == 0)
+        check(mkdir(rootPath, DIRECTORY_MODE.convert()) == 0)
         val root = NativeFileSystem(rootPath)
         try {
             val source = root.open(
@@ -200,6 +202,7 @@ class NativeFileSystemTest {
                 file.file.close()
             }
 
+            checkDirectoryPaths(root, "subdir")
             val rootStat = root.statSelf()
             assertEquals(true, rootStat.inode > 0uL)
             val entries = root.readEntries()
@@ -266,10 +269,11 @@ private suspend fun assertErrno(
 
 private fun createTemporaryDirectory(): String =
     memScoped {
-        val template = "/tmp/kwasm-native-fs.XXXXXX".cstr.getPointer(this)
+        val base = getenv("TMPDIR")?.toKString()?.takeIf { it.isNotEmpty() } ?: "/tmp"
+        val template = "$base/kwasm-native-fs.XXXXXX".cstr.getPointer(this)
         val result = checkNotNull(mkdtemp(template))
         result.toKString()
     }
 
-private const val DIRECTORY_MODE: UShort = 448u
+private const val DIRECTORY_MODE = 448
 private const val BATCH_ENTRY_COUNT: Int = 270

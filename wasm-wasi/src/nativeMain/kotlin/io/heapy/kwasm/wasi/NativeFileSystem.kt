@@ -219,7 +219,7 @@ private class NativeDirectory(
             return WasiOpenedDirectory(this)
         }
         return root.withDescriptor { rootDescriptor ->
-            openFromRoot(rootDescriptor, requested, options)
+            openFromRoot(rootDescriptor, requested, options.forPath(path))
         }
     }
 
@@ -270,14 +270,11 @@ private class NativeDirectory(
         path: String,
         followSymlinks: Boolean,
     ): WasiPathStat {
-        val requested = requiredPath(path)
+        if (path.isCurrentDirectoryPath()) return WasiPathStat(WasiFileType.DIRECTORY, statSelf())
+        val requested = guestPathComponents(path).ifEmpty { nativeFail(WasiErrno.NOENT) }
         return root.withDescriptor { rootDescriptor ->
             withParentDescriptor(rootDescriptor, requested) { parent, name ->
-                val stat = pathStat(parent, name)
-                if (followSymlinks && stat.fileType == WasiFileType.SYMBOLIC_LINK) {
-                    nativeFail(WasiErrno.NOTCAPABLE)
-                }
-                stat
+                checkedMetadata(parent, name, path, followSymlinks)
             }
         }
     }
@@ -289,13 +286,12 @@ private class NativeDirectory(
         modificationTimeNanos: ULong?,
     ) {
         if (accessTimeNanos == null && modificationTimeNanos == null) return
-        val requested = requiredPath(path)
+        if (path.isCurrentDirectoryPath()) return setTimesSelf(accessTimeNanos, modificationTimeNanos)
+        val requested = guestPathComponents(path).ifEmpty { nativeFail(WasiErrno.NOENT) }
         root.withDescriptor { rootDescriptor ->
             withParentDescriptor(rootDescriptor, requested) { parent, name ->
-                if (followSymlinks &&
-                    pathStat(parent, name).fileType == WasiFileType.SYMBOLIC_LINK
-                ) {
-                    nativeFail(WasiErrno.NOTCAPABLE)
+                if (followSymlinks || path.hasDirectorySuffix()) {
+                    checkedMetadata(parent, name, path, followSymlinks)
                 }
                 if (
                     kwasm_wasi_path_set_times(
@@ -349,6 +345,7 @@ private class NativeDirectory(
         val requested = requiredPath(path)
         return root.withDescriptor { rootDescriptor ->
             withParentDescriptor(rootDescriptor, requested) { parent, name ->
+                if (path.endsWith('/')) checkedMetadata(parent, name, path, followSymlinks = false)
                 var capacity = INITIAL_LINK_BUFFER_BYTES
                 while (capacity <= MAX_LINK_BYTES) {
                     val buffer = ByteArray(capacity)
@@ -393,6 +390,11 @@ private class NativeDirectory(
                     rootDescriptor,
                     targetRequested,
                 ) { targetParent, targetName ->
+                    if ((sourcePath.endsWith('/') || targetPath.endsWith('/')) &&
+                        pathStat(sourceParent, sourceName).fileType != WasiFileType.DIRECTORY
+                    ) {
+                        nativeFail(WasiErrno.NOTDIR)
+                    }
                     if (
                         kwasm_wasi_path_rename(
                             sourceParent,
@@ -492,10 +494,20 @@ private class NativeDirectory(
         }
     }
 
+    private fun checkedMetadata(
+        parent: Int,
+        name: String,
+        path: String,
+        followSymlinks: Boolean,
+    ): WasiPathStat {
+        val stat = pathStat(parent, name)
+        if (followSymlinks && stat.fileType == WasiFileType.SYMBOLIC_LINK) nativeFail(WasiErrno.NOTCAPABLE)
+        if (path.hasDirectorySuffix() && stat.fileType != WasiFileType.DIRECTORY) nativeFail(WasiErrno.NOTDIR)
+        return stat
+    }
+
     private fun requiredPath(path: String): List<String> =
-        guestPathComponents(path).also {
-            if (it.isEmpty()) nativeFail(WasiErrno.NOENT)
-        }
+        guestEntryComponents(path).ifEmpty { nativeFail(WasiErrno.NOENT) }
 
     private inline fun <T> withParentDescriptor(
         rootDescriptor: Int,

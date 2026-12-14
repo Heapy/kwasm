@@ -285,6 +285,27 @@ public class WasiFileSystemException(
     cause: Throwable? = null,
 ) : Exception("WASI filesystem operation failed with $errno", cause)
 
+// Only explicit dot components name the current directory here. The empty
+// string and absolute paths must still go through normal path validation.
+internal fun String.isCurrentDirectoryPath(): Boolean =
+    startsWith('.') && split('/').all { it.isEmpty() || it == "." }
+
+internal fun String.hasDirectorySuffix(): Boolean = endsWith('/') || endsWith("/.")
+
+internal fun WasiPathOpenOptions.forPath(path: String): WasiPathOpenOptions =
+    if (!requireDirectory && path.hasDirectorySuffix()) copy(requireDirectory = true) else this
+
+// Operations on a named entry cannot use a final "." or "..". Check the
+// original ending after validating the path, before using its normalized name.
+internal fun guestEntryComponents(path: String): List<String> {
+    val components = guestPathComponents(path)
+    val name = path.trimEnd('/')
+    if (name == "." || name == ".." || name.endsWith("/.") || name.endsWith("/..")) {
+        throw WasiFileSystemException(WasiErrno.INVAL)
+    }
+    return components
+}
+
 internal fun guestPathComponents(path: String): List<String> {
     if (path.isEmpty()) return emptyList()
     if (path.startsWith('/')) throw WasiFileSystemException(WasiErrno.NOTCAPABLE)

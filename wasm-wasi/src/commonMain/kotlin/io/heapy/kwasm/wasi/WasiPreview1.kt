@@ -1143,7 +1143,7 @@ public class WasiPreview1(
                 exclusive = openFlags and WasiOpenFlags.EXCLUSIVE != 0,
                 truncate = truncate,
                 requireDirectory =
-                    openFlags and WasiOpenFlags.DIRECTORY != 0 || path.endsWith('/'),
+                    openFlags and WasiOpenFlags.DIRECTORY != 0 || path.hasDirectorySuffix(),
                 read = rightsBase and WasiRights.FD_READ != 0uL,
                 write = rightsBase and FILE_MUTATION_RIGHTS != 0uL,
                 followSymlinks = lookupFlags and LOOKUP_FLAGS_SYMLINK_FOLLOW != 0,

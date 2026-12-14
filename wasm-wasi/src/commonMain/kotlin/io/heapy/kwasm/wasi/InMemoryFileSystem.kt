@@ -135,7 +135,7 @@ public class InMemoryDirectory internal constructor(
     override suspend fun open(
         path: String,
         options: WasiPathOpenOptions,
-    ): WasiOpenedResource = openInMemory(path, options)
+    ): WasiOpenedResource = openInMemory(path, options.forPath(path))
 
     override suspend fun statSelf(): WasiFileStat =
         pathStat(node).attributes
@@ -250,6 +250,9 @@ public class InMemoryDirectory internal constructor(
         val source = sourceParent.children[sourceName]
             ?: throw WasiFileSystemException(WasiErrno.NOENT)
         val (targetParent, targetName) = target.resolveParent(targetPath)
+        if (source !is DirectoryNode && (sourcePath.endsWith('/') || targetPath.endsWith('/'))) {
+            throw WasiFileSystemException(WasiErrno.NOTDIR)
+        }
         if (sourceParent === targetParent && sourceName == targetName) return
         if (source is DirectoryNode && source.containsDirectory(targetParent)) {
             throw WasiFileSystemException(WasiErrno.INVAL)
@@ -407,29 +410,23 @@ private fun guestComponents(path: String): List<String> {
 }
 
 private fun InMemoryDirectory.resolveParent(rawPath: String): Pair<DirectoryNode, String> {
-    val components = guestComponents(rawPath)
+    val components = guestEntryComponents(rawPath)
     if (components.isEmpty()) throw WasiFileSystemException(WasiErrno.NOENT)
     return resolveDirectory(components.dropLast(1)) to components.last()
 }
 
 private fun InMemoryDirectory.rejectTrailingCreationTarget(rawPath: String) {
-    val components = guestPathComponents(rawPath)
     if (!rawPath.endsWith('/')) return
-    val existing =
-        try {
-            resolveComponents(node, components, followFinalSymlink = true)
-        } catch (failure: WasiFileSystemException) {
-            if (failure.errno == WasiErrno.NOENT) throw failure
-            throw failure
-        }
+    val components = guestEntryComponents(rawPath)
+    val existing = resolveComponents(node, components, followFinalSymlink = true)
     throw WasiFileSystemException(
         if (existing is DirectoryNode) WasiErrno.EXIST else WasiErrno.NOTDIR,
     )
 }
 
 private fun InMemoryDirectory.rejectTrailingUnlinkTarget(rawPath: String) {
-    val components = guestPathComponents(rawPath)
     if (!rawPath.endsWith('/')) return
+    val components = guestEntryComponents(rawPath)
     val existing = resolveComponents(node, components, followFinalSymlink = true)
     throw WasiFileSystemException(
         if (existing is DirectoryNode) WasiErrno.ISDIR else WasiErrno.NOTDIR,
@@ -449,9 +446,14 @@ private fun InMemoryDirectory.resolvePath(
     rawPath: String,
     followFinalSymlink: Boolean,
 ): FsNode {
+    if (rawPath.isCurrentDirectoryPath()) return node
     val components = guestComponents(rawPath)
     if (components.isEmpty()) throw WasiFileSystemException(WasiErrno.NOENT)
-    return resolveComponents(node, components, followFinalSymlink)
+    val resolved = resolveComponents(node, components, followFinalSymlink)
+    if (rawPath.hasDirectorySuffix() && resolved !is DirectoryNode) {
+        throw WasiFileSystemException(WasiErrno.NOTDIR)
+    }
+    return resolved
 }
 
 private fun resolveComponents(
