@@ -69,10 +69,14 @@ public data class ExecutionLimits(
     /** Maximum length of one guest GC array, measured in elements regardless of storage type. */
     @IntroducedAt("0.1.0")
     public val maxGcArrayElements: Int = 10_000_000,
+    /** Live parameters and declared locals across all guest frames, separate from the operand stack. */
+    @IntroducedAt("0.1.1")
+    public val maxLocalStackSlots: Int = 1_048_576,
 ) {
     init {
         require(maxFrames > 0) { "maxFrames must be positive" }
         require(maxValueStackSlots > 0) { "maxValueStackSlots must be positive" }
+        require(maxLocalStackSlots >= 0) { "maxLocalStackSlots must be non-negative" }
         require(maxGcArrayElements >= 0) { "maxGcArrayElements must be non-negative" }
     }
 }
@@ -1010,6 +1014,23 @@ public class Store(
         }
     }
 
+    internal fun ensureGuestCallCapacity(parameters: Int, declaredLocals: Int) {
+        val limits = config.limits
+        if (frames.size >= limits.maxFrames) {
+            throw ExecutionTrap(
+                TrapKind.CALL_STACK_EXHAUSTED,
+                "frame count ${frames.size.toLong() + 1} exceeds ${limits.maxFrames}",
+            )
+        }
+        val slots = localStack.size.toLong() + parameters + declaredLocals
+        if (slots > limits.maxLocalStackSlots) {
+            throw ExecutionTrap(
+                TrapKind.CALL_STACK_EXHAUSTED,
+                "local stack needs $slots slots; maximum is ${limits.maxLocalStackSlots}",
+            )
+        }
+    }
+
     internal fun ensureValueStackLimit() {
         if (valueStack.size > config.limits.maxValueStackSlots) {
             stackExhausted(valueStack.size.toLong())
@@ -1549,7 +1570,12 @@ public class Store(
             )
         }
         val controls = ArrayList<RuntimeObjectStack<GuestControlFrame>>(snapshot.frames.size)
+        var remainingLocals = config.limits.maxLocalStackSlots
         snapshot.frames.forEachIndexed { frameIndex, frame ->
+            if (frame.localCount > remainingLocals) {
+                throw SnapshotStateException("local stack exceeds limit ${config.limits.maxLocalStackSlots}")
+            }
+            remainingLocals -= frame.localCount
             val localFunctionIndex = frame.functionIndex - instance.imports.functions.size
             val function = instance.module.functions.getOrNull(localFunctionIndex)
                 ?: throw SnapshotStateException(

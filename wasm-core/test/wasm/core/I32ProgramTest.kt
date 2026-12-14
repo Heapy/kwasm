@@ -493,6 +493,58 @@ class I32ProgramTest {
     }
 
     @Test
+    fun recursiveParametersShareOneLocalBudgetAcrossPlannedAndOrdinaryFrames(): Unit = runBlocking {
+        val module = recursive()
+        for (limit in listOf(6, 7)) {
+            val limits = ExecutionLimits(maxLocalStackSlots = limit)
+            val reference = instance(module, observed.copy(limits = limits))
+            val expected = assertFailsWith<ExecutionTrap> { reference.run(3, 1) }
+            assertEquals(TrapKind.CALL_STACK_EXHAUSTED, expected.kind)
+            assertEquals(3, expected.guestStack.size)
+            for (mode in CheckpointMode.entries) {
+                val fast = instance(module, StoreConfig(checkpointMode = mode, limits = limits))
+                val actual = assertFailsWith<ExecutionTrap> { fast.run(3, 1) }
+                assertEquals(expected.kind, actual.kind)
+                assertEquals(expected.guestStack, actual.guestStack)
+                assertTrue(fast.store.i32Plans.usedWords > 0)
+                assertEquals(0, fast.store.localStack.size)
+                assertEquals(listOf(Value.I32(6)), fast.run(2, 1))
+            }
+        }
+    }
+
+    @Test
+    fun localBudgetIncludesDeclaredLocalsAndReleasesTailCalls(): Unit = runBlocking {
+        assertFailsWith<IllegalArgumentException> { ExecutionLimits(maxLocalStackSlots = -1) }
+        fun guest(limit: Int, call: Instr): Instance = instance(
+            module(
+                parameters = 1, locals = 2,
+                body = listOf(
+                    get(0),
+                    If(
+                        BlockType.Single(ValType.I32),
+                        listOf(get(0), I32Const(1), Simple(0x6b), call),
+                        listOf(get(2)),
+                    ),
+                ),
+            ),
+            StoreConfig(limits = ExecutionLimits(maxLocalStackSlots = limit)),
+        )
+        val tooSmall = guest(2, Call(0))
+        assertEquals(TrapKind.CALL_STACK_EXHAUSTED, assertFailsWith<ExecutionTrap> { tooSmall.run(0) }.kind)
+        assertEquals(0, tooSmall.store.localStack.size)
+        val ordinary = guest(5, Call(0))
+        assertEquals(TrapKind.CALL_STACK_EXHAUSTED, assertFailsWith<ExecutionTrap> { ordinary.run(1) }.kind)
+        assertEquals(listOf(Value.I32(0)), guest(6, Call(0)).run(1))
+        assertEquals(listOf(Value.I32(0)), guest(3, Instr.ReturnCall(0)).run(500))
+        val none = instance(
+            module(body = listOf(I32Const(42))),
+            StoreConfig(limits = ExecutionLimits(maxLocalStackSlots = 0)),
+        )
+        assertEquals(listOf(Value.I32(42)), none.run())
+    }
+
+    @Test
     fun plansAreBoundedAndNeverAliasDifferentInstancesInOneStore(): Unit = runBlocking {
         val store = Store()
         val guests = List(132) { n ->

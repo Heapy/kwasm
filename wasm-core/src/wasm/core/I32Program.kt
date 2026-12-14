@@ -32,8 +32,13 @@ internal class I32Program(
 
     fun execute(store: Store, frame: GuestCallFrame): Boolean {
         val limits = store.config.limits
+        // The root's locals are already live. Every planned self-call must
+        // fit in the remaining budget even when its frame stays in scratch.
+        val localDepth = if (recursive && locals != 0) {
+            minOf(callers.size, 1 + (limits.maxLocalStackSlots - store.localStack.size) / locals)
+        } else callers.size
         val depthLimit = minOf(
-            callers.size,
+            localDepth,
             limits.maxFrames - store.frames.size + 1,
             (limits.maxValueStackSlots - store.valueStack.size) / (stride - locals),
         )

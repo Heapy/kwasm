@@ -62,12 +62,13 @@ internal object SnapshotBinary {
     private val FLAG_EXTERNALIZED_GUEST_REFS: ULong = 1uL shl 9
     private val FLAG_ELEMENT_VALUES: ULong = 1uL shl 10
     private val FLAG_GC_ARRAY_LIMIT: ULong = 1uL shl 11
-    private val defaultArrayLimit = ExecutionLimits().maxGcArrayElements
+    private val FLAG_LOCAL_STACK_LIMIT: ULong = 1uL shl 12
+    private val defaultLimits = ExecutionLimits()
     private val KNOWN_FLAGS: ULong =
         FLAG_CANONICAL_NANS or FLAG_PENDING_IMPORT or FLAG_EXECUTION_STACKS or
             FLAG_EXTERN_REFS or FLAG_HEAP_GRAPH or FLAG_HOST_EXTERN_REFS or
             FLAG_CONVERTED_REFS or FLAG_CAUGHT_EXCEPTIONS or FLAG_HOST_STATE or
-            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES or FLAG_GC_ARRAY_LIMIT
+            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES or FLAG_GC_ARRAY_LIMIT or FLAG_LOCAL_STACK_LIMIT
 
     private const val SECTION_CONFIGURATION = 1
     private const val SECTION_MEMORIES = 2
@@ -91,7 +92,7 @@ internal object SnapshotBinary {
         preCapturedHostStates: List<RuntimeHostSnapshot>? = null,
         directMemories: List<MemoryInstance>? = null,
     ): ByteArray {
-        validateEncodeLimits(state, directMemories, limits)
+        validateEncodeLimits(state, directMemories, limits, store.config.limits)
         val externs = ExternEncoder(hooks, limits)
         val graph = SnapshotGraphEncoder(instance, externs, limits)
         graph.scan(state)
@@ -112,7 +113,9 @@ internal object SnapshotBinary {
         if (graph.nodeCount > 0) flags = flags or FLAG_HEAP_GRAPH
         if (externs.hasHostExternRefs) flags = flags or FLAG_HOST_EXTERN_REFS
         if (graph.hasConvertedRefs) flags = flags or FLAG_CONVERTED_REFS
-        if (store.config.limits.maxGcArrayElements != defaultArrayLimit) flags = flags or FLAG_GC_ARRAY_LIMIT
+        val policy = store.config.limits
+        if (policy.maxGcArrayElements != defaultLimits.maxGcArrayElements) flags = flags or FLAG_GC_ARRAY_LIMIT
+        if (policy.maxLocalStackSlots != defaultLimits.maxLocalStackSlots) flags = flags or FLAG_LOCAL_STACK_LIMIT
         if (state.instance.elementValues.isNotEmpty()) flags = flags or FLAG_ELEMENT_VALUES
         if (graph.hasExternalizedGuestRefs) flags = flags or FLAG_EXTERNALIZED_GUEST_REFS
         val hasCaughtExceptions = state.frames.any { frame ->
@@ -135,9 +138,10 @@ internal object SnapshotBinary {
         writer.u16(sectionCount)
 
         writer.section(SECTION_CONFIGURATION) {
-            u32(store.config.limits.maxFrames)
-            u32(store.config.limits.maxValueStackSlots)
-            if (flags and FLAG_GC_ARRAY_LIMIT != 0uL) u32(store.config.limits.maxGcArrayElements)
+            u32(policy.maxFrames)
+            u32(policy.maxValueStackSlots)
+            if (flags and FLAG_GC_ARRAY_LIMIT != 0uL) u32(policy.maxGcArrayElements)
+            if (flags and FLAG_LOCAL_STACK_LIMIT != 0uL) u32(policy.maxLocalStackSlots)
             u32(store.config.checkpointInterval)
             u8(if (store.config.fuelEnabled) 1 else 0)
             u8(
@@ -306,7 +310,7 @@ internal object SnapshotBinary {
         bytes: ByteArray,
         hooks: SnapshotHooks?,
         limits: SnapshotLimits,
-        targetArrayLimit: Int? = null,
+        targetLimits: ExecutionLimits? = null,
     ): DecodedSnapshot {
         val parsed = parseHeader(bytes, limits)
         val header = parsed.header
@@ -399,12 +403,23 @@ internal object SnapshotBinary {
         }
 
         val configReader = configurationPayload!!
-        val configuration = SnapshotConfiguration(
-            maxFrames = configReader.int("maximum frames"),
-            maxValueStackSlots = configReader.int("maximum value stack slots"),
+        val maxFrames = configReader.int("maximum frames")
+        val maxValues = configReader.int("maximum value stack slots")
+        if (maxFrames == 0 || maxValues == 0) {
+            throw SnapshotFormatException("frame and value stack limits must be positive")
+        }
+        val policy = ExecutionLimits(
+            maxFrames = maxFrames,
+            maxValueStackSlots = maxValues,
             maxGcArrayElements = if (header.featureFlags and FLAG_GC_ARRAY_LIMIT != 0uL) {
                 configReader.int("maximum GC array elements")
-            } else defaultArrayLimit,
+            } else defaultLimits.maxGcArrayElements,
+            maxLocalStackSlots = if (header.featureFlags and FLAG_LOCAL_STACK_LIMIT != 0uL) {
+                configReader.int("maximum local stack slots")
+            } else defaultLimits.maxLocalStackSlots,
+        )
+        val configuration = SnapshotConfiguration(
+            limits = policy,
             checkpointInterval = configReader.int("checkpoint interval"),
             fuelEnabled = configReader.boolean("fuel enabled"),
             fuelExhaustionPolicy = when (configReader.u8("fuel policy")) {
@@ -420,11 +435,11 @@ internal object SnapshotBinary {
         val checkpointCountdown = configReader.int("checkpoint countdown")
         configReader.requireEof("configuration section")
 
-        if (targetArrayLimit != null && targetArrayLimit != configuration.maxGcArrayElements) {
-            throw SnapshotStateException("store configuration differs from snapshot: GC array limits must match")
+        if (targetLimits != null && targetLimits != policy) {
+            throw SnapshotStateException("store configuration differs from snapshot: execution limits must match")
         }
         val externs = ExternDecoder(hooks)
-        val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, configuration.maxGcArrayElements) }
+        val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy.maxGcArrayElements) }
             ?: DecodedGraph.empty()
         val memories = decodeMemories(memoriesPayload!!, limits)
         val tables = decodeTables(tablesPayload!!, externs, graph, limits)
@@ -439,12 +454,12 @@ internal object SnapshotBinary {
         val valueStack = decodeValues(
             stackPayload!!,
             "value stack slot",
-            limits.maxValues,
+            minOf(limits.maxValues, policy.maxValueStackSlots),
             externs,
             graph,
             limits,
         )
-        val baseFrames = decodeFrames(framesPayload!!, externs, graph, limits)
+        val baseFrames = decodeFrames(framesPayload!!, externs, graph, limits, policy)
         val frames = caughtPayload?.let {
             decodeCaughtExceptions(it, baseFrames, externs, graph, limits)
         } ?: baseFrames
@@ -597,17 +612,20 @@ internal object SnapshotBinary {
         externs: ExternDecoder,
         graph: DecodedGraph,
         limits: SnapshotLimits,
+        policy: ExecutionLimits,
     ): List<RuntimeFrameSnapshot> {
-        val count = reader.count("frame", limits.maxFrames, 16)
+        val count = reader.count("frame", minOf(limits.maxFrames, policy.maxFrames), 16)
+        var remainingLocals = policy.maxLocalStackSlots
         val frames = ArrayList<RuntimeFrameSnapshot>(count)
         repeat(count) { frameIndex ->
             val functionIndex = reader.int("frame $frameIndex function index")
             val stackBase = reader.int("frame $frameIndex stack base")
             val localCount = reader.count(
                 "frame $frameIndex local",
-                limits.maxLocalsPerFrame,
+                minOf(limits.maxLocalsPerFrame, remainingLocals),
                 1,
             )
+            remainingLocals -= localCount
             val locals = ArrayList<Value>(localCount)
             repeat(localCount) { localIndex ->
                 locals += reader.value(
@@ -1035,6 +1053,7 @@ internal object SnapshotBinary {
         state: RuntimeStoreSnapshot,
         directMemories: List<MemoryInstance>?,
         limits: SnapshotLimits,
+        policy: ExecutionLimits,
     ) {
         checkStorageLimits(
             directMemories?.size ?: state.instance.memories.size,
@@ -1047,16 +1066,21 @@ internal object SnapshotBinary {
                 "global count exceeds limit ${limits.maxGlobals}",
             )
         }
-        if (state.valueStack().size > limits.maxValues) {
-            throw SnapshotStateException(
-                "value stack size exceeds limit ${limits.maxValues}",
-            )
+        val maxValues = minOf(limits.maxValues, policy.maxValueStackSlots)
+        if (state.valueStack().size > maxValues) {
+            throw SnapshotStateException("value stack size exceeds limit $maxValues")
         }
-        if (state.frames.size > limits.maxFrames) {
-            throw SnapshotStateException("frame count exceeds limit ${limits.maxFrames}")
+        val maxFrames = minOf(limits.maxFrames, policy.maxFrames)
+        if (state.frames.size > maxFrames) {
+            throw SnapshotStateException("frame count exceeds limit $maxFrames")
         }
+        var remainingLocals = policy.maxLocalStackSlots
         state.frames.forEachIndexed { index, frame ->
-            if (frame.locals().size > limits.maxLocalsPerFrame) {
+            if (frame.localCount > remainingLocals) {
+                throw SnapshotStateException("local stack exceeds limit ${policy.maxLocalStackSlots}")
+            }
+            remainingLocals -= frame.localCount
+            if (frame.localCount > limits.maxLocalsPerFrame) {
                 throw SnapshotStateException(
                     "frame $index local count exceeds limit ${limits.maxLocalsPerFrame}",
                 )

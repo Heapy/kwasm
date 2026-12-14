@@ -279,6 +279,7 @@ public class RuntimeFrameSnapshot(
     private val localValues: List<Value> = locals.map(::copySnapshotValue)
     public val controls: List<RuntimeControlSnapshot> = controls.frozen()
 
+    public val localCount: Int get() = localValues.size
     public fun locals(): List<Value> = localValues.map(::copySnapshotValue)
     internal fun locals(owner: Instance): List<Value> = localValues.map { copySnapshotValue(it, owner) }
 }

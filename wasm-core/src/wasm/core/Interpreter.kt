@@ -2222,13 +2222,8 @@ public class Interpreter : ResumableMachine {
             } else {
                 store.valueStack.size
             }
-        if (store.frames.size >= store.config.limits.maxFrames) {
-            throw ExecutionTrap(
-                TrapKind.CALL_STACK_EXHAUSTED,
-                "frame count ${store.frames.size + 1} exceeds ${store.config.limits.maxFrames}",
-            )
-        }
         val function = instance.module.functions[functionIndex - instance.imports.functions.size]
+        store.ensureGuestCallCapacity(arguments.size, function.locals.size)
         val localsBase = store.localStack.size
         arguments.forEach(store.localStack::addLast)
         store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
@@ -2250,15 +2245,10 @@ public class Interpreter : ResumableMachine {
         parameterCount: Int,
     ) {
         val store = instance.store
-        if (store.frames.size >= store.config.limits.maxFrames) {
-            throw ExecutionTrap(
-                TrapKind.CALL_STACK_EXHAUSTED,
-                "frame count ${store.frames.size + 1} exceeds ${store.config.limits.maxFrames}",
-            )
-        }
         val type = instance.functionType(functionIndex)
         val function = instance.module.functions[functionIndex - instance.imports.functions.size]
         val inheritedBase = store.valueStack.size - parameterCount
+        store.ensureGuestCallCapacity(parameterCount, function.locals.size)
         val localsBase = store.localStack.size
         store.valueStack.moveTopTo(store.localStack, parameterCount)
         store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
@@ -2283,17 +2273,12 @@ public class Interpreter : ResumableMachine {
         directCalls: FlatDirectCallTable,
     ) {
         val store = instance.store
-        if (store.frames.size >= store.config.limits.maxFrames) {
-            throw ExecutionTrap(
-                TrapKind.CALL_STACK_EXHAUSTED,
-                "frame count ${store.frames.size + 1} exceeds ${store.config.limits.maxFrames}",
-            )
-        }
         val localIndex = functionIndex - directCalls.importedFunctionCount
         val function = directCalls.functions[localIndex]
         val type = directCalls.types[localIndex]
         val parameterCount = directCalls.parameterCounts[localIndex]
         val inheritedBase = store.valueStack.size - parameterCount
+        store.ensureGuestCallCapacity(parameterCount, function.locals.size)
         val localsBase = store.localStack.size
         store.valueStack.moveTopTo(store.localStack, parameterCount)
         store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
