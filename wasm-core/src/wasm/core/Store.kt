@@ -342,19 +342,21 @@ public class Store(
     public val poisoned: Boolean get() = statusState.value == StoreStatus.Poisoned
     public val status: StateFlow<StoreStatus> get() = statusState.asStateFlow()
     public val pendingImport: PendingImport? get() = currentPendingImport
-    public val hasRestoredExecution: Boolean get() = restoredExecution
+    public val hasRestoredExecution: Boolean get() = restoredInstance != null
 
     private val statusState = MutableStateFlow(StoreStatus.Idle)
     private val ownedInstances = mutableListOf<Instance>()
     private val hostSnapshotParticipants = mutableListOf<RegisteredHostSnapshotParticipant>()
     private val executionGate = StoreExecutionGate()
     private var currentPendingImport: PendingImport? = null
+    // Root and tail calls to a host function can park with no guest frames.
+    private var pendingImportOwner: Instance? = null
     private var running: Boolean = false
     internal var invocationJob: Job? = null
     private var invocationCancellationHandle: DisposableHandle? = null
     internal val storeCancellationPending: Boolean get() = controller.signals.storeCancelled
     internal val invocationCancellationPending: Boolean get() = controller.signals.invocationCancelled
-    private var restoredExecution: Boolean = false
+    private var restoredInstance: Instance? = null
     private var snapshotCaptureActive: Boolean = false
     private var stateRevision: Long = 0
 
@@ -673,11 +675,14 @@ public class Store(
     internal fun beginInvocation(callerJob: Job?) {
         if (poisoned) throw PoisonedStoreException()
         check(!running) { "store is already executing and is confined to one coroutine at a time" }
+        if (hasRestoredExecution && (frames.isNotEmpty() || currentPendingImport != null)) {
+            throw SnapshotStateException("resume the restored execution before starting a new invocation")
+        }
         running = true
         observeInvocationCancellation(callerJob)
-        restoredExecution = false
+        restoredInstance = null
         statusState.value = StoreStatus.Running
-        currentPendingImport = null
+        takePendingImport()
         clearGuestFrames()
         valueStack.clear()
         localStack.clear()
@@ -690,29 +695,32 @@ public class Store(
         stateRevision++
     }
 
-    internal fun beginRestoredInvocation(callerJob: Job?): PendingImport? {
+    internal fun beginRestoredInvocation(instance: Instance, callerJob: Job?): PendingImport? {
         if (poisoned) throw PoisonedStoreException()
         check(!running) { "store is already executing and is confined to one coroutine at a time" }
-        if (!restoredExecution) {
+        if (!hasRestoredExecution) {
             throw SnapshotStateException("store has no restored execution to resume")
+        }
+        if (restoredInstance !== instance) {
+            throw SnapshotStateException("the restored execution belongs to another instance")
         }
         running = true
         observeInvocationCancellation(callerJob)
-        restoredExecution = false
+        restoredInstance = null
         statusState.value = StoreStatus.Running
         stateRevision++
-        return currentPendingImport.also { currentPendingImport = null }
+        return takePendingImport()
     }
 
     internal fun finishInvocation() {
         if (budgetFuelEnabled) flushFuelBurn()
-        currentPendingImport = null
+        takePendingImport()
         clearGuestFrames()
         valueStack.clear()
         localStack.clear()
         running = false
         clearInvocationCancellation()
-        restoredExecution = false
+        restoredInstance = null
         if (!poisoned) statusState.value = StoreStatus.Idle
         stateRevision++
     }
@@ -721,22 +729,30 @@ public class Store(
         if (budgetFuelEnabled) flushFuelBurn()
         statusState.value = StoreStatus.Poisoned
         running = false
-        currentPendingImport = null
+        takePendingImport()
         clearGuestFrames()
         valueStack.clear()
         localStack.clear()
         clearInvocationCancellation()
-        restoredExecution = false
+        restoredInstance = null
         stateRevision++
     }
 
-    internal fun enterHostImport(functionIndex: Int, arguments: List<Value>) {
+    private fun takePendingImport(): PendingImport? {
+        val pending = currentPendingImport
+        pendingImportOwner = null
+        currentPendingImport = null
+        return pending
+    }
+
+    internal fun enterHostImport(instance: Instance, functionIndex: Int, arguments: List<Value>) {
         currentPendingImport = PendingImport(functionIndex, arguments.toList())
+        pendingImportOwner = instance
         statusState.value = StoreStatus.InHostImport
     }
 
     internal fun leaveHostImport() {
-        currentPendingImport = null
+        takePendingImport()
         if (!poisoned) statusState.value = StoreStatus.Running
     }
 
@@ -925,12 +941,20 @@ public class Store(
 
     internal fun ensureValueStackLimit() {
         if (valueStack.size > config.limits.maxValueStackSlots) {
-            throw ExecutionTrap(
-                TrapKind.STACK_EXHAUSTED,
-                "value stack has ${valueStack.size} slots; maximum is ${config.limits.maxValueStackSlots}",
-            )
+            stackExhausted(valueStack.size.toLong())
         }
     }
+
+    internal fun ensureHostResultCapacity(count: Int) {
+        if (count > config.limits.maxValueStackSlots - valueStack.size) {
+            stackExhausted(valueStack.size.toLong() + count)
+        }
+    }
+
+    private fun stackExhausted(size: Long): Nothing = throw ExecutionTrap(
+        TrapKind.STACK_EXHAUSTED,
+        "value stack has $size slots; maximum is ${config.limits.maxValueStackSlots}",
+    )
 
     internal fun acquireGuestControl(
         kind: ControlKind,
@@ -1179,6 +1203,12 @@ public class Store(
                         "snapshot requires Paused, WaitingForFuel, or a parked host import",
                 )
             }
+            if (pendingImportOwner != null && pendingImportOwner !== instance) {
+                throw SnapshotStateException("the pending host import belongs to another instance")
+            }
+            if (restoredInstance != null && restoredInstance !== instance) {
+                throw SnapshotStateException("the restored execution belongs to another instance")
+            }
             beforeCopy()
             snapshotCaptureActive = true
             return capture()
@@ -1393,6 +1423,7 @@ public class Store(
                 ),
             )
         }
+        pendingImportOwner = if (snapshot.pendingImport == null) null else instance
         currentPendingImport = snapshot.pendingImport?.let {
             PendingImport(it.functionIndex, it.arguments(instance))
         }
@@ -1406,7 +1437,7 @@ public class Store(
             }
         fuelSliceSize = instructionsUntilCheckpoint
         running = false
-        restoredExecution = true
+        restoredInstance = instance
         statusState.value = StoreStatus.Paused
         stateRevision++
     }
@@ -1473,10 +1504,13 @@ public class Store(
             controls.add(instance.prepareSnapshotControls(frame, frameIndex, function.body, type.results.size, values.size))
         }
         snapshot.pendingImport?.let { pending ->
-            if (!instance.isImportedFunction(pending.functionIndex)) {
+            if (pending.functionIndex !in instance.imports.functions.indices) {
                 throw SnapshotStateException(
                     "pending import function ${pending.functionIndex} is not an imported function",
                 )
+            }
+            if (instance.guestTarget(pending.functionIndex) != null) {
+                throw SnapshotStateException("pending import function ${pending.functionIndex} is a guest alias")
             }
             val arguments = pending.arguments(instance)
             val type = instance.functionType(pending.functionIndex)
