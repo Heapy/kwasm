@@ -33,7 +33,7 @@ jobs:
             tasks: ":tck:jvmTest :tck:linuxX64Test"
           - name: macOS arm64 + iOS simulator
             id: macos-arm64-ios-simulator
-            runner: macos-15
+            runner: macos-26
             tasks: ":tck:macosArm64Test :tck:iosSimulatorArm64Test"
     steps:
       - name: Check out kwasm

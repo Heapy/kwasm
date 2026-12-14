@@ -139,7 +139,7 @@ jobs:
               :tck:compileTestKotlinLinuxArm64
 
           - name: macOS arm64 tests
-            runner: macos-15
+            runner: macos-26
             tasks: >-
               :core:macosArm64Test
               :snapshot:macosArm64Test
@@ -149,7 +149,7 @@ jobs:
               :tck:macosArm64Test
 
           - name: iOS simulator arm64 tests
-            runner: macos-15
+            runner: macos-26
             tasks: >-
               :core:iosSimulatorArm64Test
               :snapshot:iosSimulatorArm64Test
@@ -159,7 +159,7 @@ jobs:
               :tck:iosSimulatorArm64Test
 
           - name: iOS device arm64 compile
-            runner: macos-15
+            runner: macos-26
             tasks: >-
               :core:compileKotlinIosArm64
               :snapshot:compileKotlinIosArm64

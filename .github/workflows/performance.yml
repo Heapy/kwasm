@@ -18,7 +18,7 @@ concurrency:
 jobs:
   ios-footprint:
     name: iOS incremental footprint
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
 
     steps:
@@ -145,7 +145,7 @@ jobs:
           - target: linuxX64
             runner: ubuntu-24.04
           - target: macosArm64
-            runner: macos-15
+            runner: macos-26
 
     steps:
       - name: Check out repository
@@ -223,7 +223,7 @@ jobs:
           - target: linuxX64
             runner: ubuntu-24.04
           - target: macosArm64
-            runner: macos-15
+            runner: macos-26
 
     steps:
       - name: Check out repository
