@@ -3171,14 +3171,7 @@ public class Interpreter : ResumableMachine {
         ) {
             throw ExecutionTrap.oobTable(destination.saturatedInt(), dst.size)
         }
-        val d = destination.toInt()
-        val s = source.toInt()
-        val n = count.toInt()
-        if (n == 0) return
-        // Copy with overlap awareness.
-        val tmp = ArrayList<Value.Ref>(n)
-        for (k in 0 until n) tmp.add(src.get(s + k))
-        for (k in 0 until n) dst.set(d + k, tmp[k])
+        dst.copyRange(src, source.toInt(), destination.toInt(), count.toInt())
     }
 
     private fun tableFill(
@@ -3195,8 +3188,7 @@ public class Interpreter : ResumableMachine {
         ) {
             throw ExecutionTrap.oobTable(destination.saturatedInt(), table.size)
         }
-        val d = destination.toInt()
-        repeat(count.toInt()) { table.set(d + it, value) }
+        table.fillRange(destination.toInt(), value, count.toInt())
     }
 
     private fun dataDrop(instance: Instance, segIdx: Int) {

@@ -3,12 +3,14 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.GlobalType
 import io.heapy.kwasm.binary.HeapType
+import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.TableType
+import io.heapy.kwasm.binary.valueTypeSubtypeAcross
 import io.heapy.kwasm.binary.valueTypesEquivalent
 
 /**
@@ -138,21 +140,35 @@ public class TableInstance(
     private val minimum: Int = checkedTableSize(initial.limits.min)
     public val indexType: IndexType = initial.limits.indexType
     public val elementType: RefType = initial.element
+    private var uninitialized: Int = if (elementType.nullable) 0 else minimum
+
+    init {
+        val heap = elementType.heap
+        require(heap !is HeapType.Index || typeContext?.types?.getOrNull(heap.value) != null) {
+            "a table with concrete element type $elementType requires its defining module and type"
+        }
+    }
+
     private var entries: Array<Value.Ref> =
         try {
-            Array(minimum) { initialNullReference(elementType, typeContext) }
+            val empty = initialNullReference(elementType, typeContext)
+            Array(minimum) { empty }
         } catch (failure: Error) {
             throw InstantiationFailure(
                 "table minimum $minimum elements cannot be allocated by this backend",
                 failure,
             )
         }
+
     /**
-     * A defensive view retained for callers that need to inspect a whole table.
+     * A defensive copy of all live slots. Non-null tables must be fully initialized.
      * Mutating the returned array cannot bypass [set]'s element-type check.
      */
     public val refs: Array<Value.Ref>
-        get() = entries.copyOf()
+        get() {
+            check(uninitialized == 0) { "table has $uninitialized uninitialized elements" }
+            return entries.copyOfRange(0, size)
+        }
     public var size: Int = minimum
         private set
     private val declaredMaximum: ULong? = initial.limits.max
@@ -162,28 +178,35 @@ public class TableInstance(
         minOf(maximum, Int.MAX_VALUE.toULong()).toInt()
     }
 
-    init {
-        require(elementType.heap !is HeapType.Index || typeContext != null) {
-            "a table with concrete element type $elementType requires its defining module"
+    internal fun checkImport(import: Import, expected: TableType, module: Module) {
+        if (uninitialized != 0) {
+            throw LinkException("table has $uninitialized uninitialized elements", import.module, import.field)
         }
-    }
-
-    internal fun matchesImport(expected: TableType, module: Module): Boolean {
         val limits = expected.limits
-        return indexType == limits.indexType &&
-            size.toULong() >= limits.min &&
-            (limits.max == null || declaredMaximum != null && declaredMaximum <= limits.max) &&
-            valueTypesEquivalent(module, expected.element, typeContext, elementType)
+        if (
+            indexType != limits.indexType || size.toULong() < limits.min ||
+            (limits.max != null && (declaredMaximum == null || declaredMaximum > limits.max)) ||
+            !valueTypesEquivalent(module, expected.element, typeContext, elementType)
+        ) {
+            throw LinkException(
+                "incompatible import: expected table type $expected, found runtime table",
+                import.module,
+                import.field,
+            )
+        }
     }
 
     public fun get(i: Int): Value.Ref {
         if (i < 0 || i >= size) throw ExecutionTrap.oobTable(i, size)
-        return entries[i]
+        val value = entries[i]
+        check(uninitialized == 0 || !value.isNullRef()) { "table index $i has not been initialized" }
+        return value
     }
 
     public fun set(i: Int, v: Value.Ref) {
         if (i < 0 || i >= size) throw ExecutionTrap.oobTable(i, size)
         requireReferenceType(v)
+        if (uninitialized != 0 && entries[i].isNullRef()) uninitialized--
         entries[i] = v
     }
 
@@ -192,29 +215,58 @@ public class TableInstance(
         source.copyInto(entries, destination, offset, offset + count)
     }
 
+    /** The validator checked subtyping. Both tables are initialized and both ranges checked. */
+    internal fun copyRange(source: TableInstance, offset: Int, destination: Int, count: Int) {
+        // copyInto supports overlap even when two imported indices alias the same table.
+        source.entries.copyInto(entries, destination, offset, offset + count)
+    }
+
+    /** Used by table initialization and by table.fill after the range check. */
+    internal fun fillRange(destination: Int, value: Value.Ref, count: Int) {
+        if (count == 0) return
+        requireReferenceType(value)
+        if (uninitialized != 0) {
+            // Before linking, only the declaration initializer can take this path.
+            check(destination == 0 && count == size)
+            uninitialized = 0
+        }
+        entries.fill(value, destination, destination + count)
+    }
+
     /** Grow by [delta], filling new slots with [value]. Returns old size or -1. */
     public fun grow(delta: Int, value: Value.Ref): Int {
-        if (delta < 0 || delta > Int.MAX_VALUE - size) return -1
+        val oldSize = size
+        if (delta < 0 || delta > Int.MAX_VALUE - oldSize) return -1
         requireReferenceType(value)
-        if (delta == 0) return size
-        val newSize = size + delta
-        val max = max
-        if (max != null && newSize > max) return -1
-        val newRefs =
-            try {
-                arrayOfNulls<Value.Ref>(newSize)
-            } catch (_: Error) {
-                // Like memory.grow, table.grow returns -1 on allocation
-                // failure and leaves the existing table unchanged.
-                return -1
-            }
-        entries.copyInto(newRefs)
-        newRefs.fill(value, size, newSize)
-        @Suppress("UNCHECKED_CAST")
-        entries = newRefs as Array<Value.Ref>
+        if (delta == 0) return oldSize
+        val newSize = oldSize + delta
+        val limit = max ?: Int.MAX_VALUE
+        if (newSize > limit) return -1
+        if (newSize > entries.size) {
+            // Amortize repeated small grows. Retry without speculative capacity if necessary.
+            val extra = minOf(maxOf(oldSize / 2, 8), limit - oldSize)
+            val capacity = maxOf(newSize, oldSize + extra)
+            val grown = allocate(capacity) ?: if (capacity > newSize) allocate(newSize) else null
+            if (grown == null) return -1
+            entries.copyInto(grown, endIndex = oldSize)
+            grown.fill(value, oldSize, newSize)
+            // Spare slots must never retain a guest object.
+            grown.fill(Value.NULL_GC, newSize, grown.size)
+            @Suppress("UNCHECKED_CAST")
+            entries = grown as Array<Value.Ref>
+        } else {
+            entries.fill(value, oldSize, newSize)
+        }
         size = newSize
-        return size - delta
+        return oldSize
     }
+
+    private fun allocate(capacity: Int): Array<Value.Ref?>? =
+        try {
+            arrayOfNulls<Value.Ref>(capacity)
+        } catch (_: Error) {
+            null
+        }
 
     internal fun validateSnapshotRefs(snapshotRefs: List<Value.Ref>) {
         if (snapshotRefs.size < minimum || (max != null && snapshotRefs.size > max)) {
@@ -236,6 +288,7 @@ public class TableInstance(
         validateSnapshotRefs(snapshotRefs)
         entries = snapshotRefs.map(::copySnapshotRef).toTypedArray()
         size = entries.size
+        uninitialized = 0
     }
 
     private fun accepts(value: Value.Ref): Boolean =
@@ -248,21 +301,72 @@ public class TableInstance(
     }
 }
 
-/** A global instance with mutable/immutable value storage. */
+/**
+ * A typed global. Numeric and nullable globals start at their Wasm default.
+ * A non-nullable reference needs an explicit value before it can be read or imported.
+ */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class GlobalInstance(
     public val type: GlobalType,
     internal val typeContext: Module? = null,
 ) {
-    public var value: Value = Value.I32(0)
-        private set
+    private var stored: Value? =
+        if ((type.type as? RefType)?.nullable == false) null else zeroOf(type.type, typeContext)
+    private var initialized = false
+
+    init {
+        val heap = (type.type as? RefType)?.heap
+        require(heap !is HeapType.Index || typeContext?.types?.getOrNull(heap.value) != null) {
+            "a global with concrete type ${type.type} requires its defining module and type"
+        }
+    }
+
+    public val value: Value
+        get() = checkNotNull(stored) { "global ${type.type} has not been initialized" }
 
     public fun set(v: Value) {
         require(type.mutability == Mutability.VAR) { "global is immutable" }
-        value = v
+        assign(v)
     }
 
-    public fun init(v: Value) { value = v }
+    /** An immutable global can be initialized once, before an instance imports it. */
+    public fun init(v: Value) {
+        require(type.mutability == Mutability.VAR || !initialized) { "global is immutable" }
+        assign(v)
+    }
+
+    private fun assign(v: Value) {
+        require(accepts(v)) { "global expects ${type.type}, received ${v.valueType()}" }
+        stored = v
+        initialized = true
+    }
+
+    internal fun accepts(v: Value): Boolean =
+        v.matches(type.type, typeContext) && (v !is Value.V128 || v.bytes.size == 16)
+
+    internal fun checkImport(import: Import, expected: GlobalType, module: Module) {
+        if (stored == null) {
+            throw LinkException("uninitialized global of type ${type.type}", import.module, import.field)
+        }
+        val compatible = type.mutability == expected.mutability && if (expected.mutability == Mutability.VAR) {
+            valueTypesEquivalent(module, expected.type, typeContext, type.type)
+        } else {
+            valueTypeSubtypeAcross(typeContext, type.type, module, expected.type)
+        }
+        if (!compatible) {
+            throw LinkException(
+                "incompatible import: expected global type $expected, found $type",
+                import.module,
+                import.field,
+            )
+        }
+    }
+
+    internal fun markImported() {
+        initialized = true
+    }
+
+    internal fun restoreSnapshotValue(v: Value) = assign(v)
 }
 
 private fun copySnapshotRef(value: Value.Ref): Value.Ref = when (value) {

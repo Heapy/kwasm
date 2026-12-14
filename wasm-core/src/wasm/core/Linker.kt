@@ -6,12 +6,8 @@ import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.Mutability
-import io.heapy.kwasm.binary.TableType
 import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.binary.functionTypesEquivalent
-import io.heapy.kwasm.binary.valueTypeSubtypeAcross
-import io.heapy.kwasm.binary.valueTypesEquivalent
 
 /**
  * A runtime external value that can satisfy an import or be registered from an
@@ -159,34 +155,13 @@ public class Linker {
                 is ImportDesc.Table -> {
                     val table = (value as? ExternalValue.Table)?.table
                         ?: wrongKind(import, "table")
-                    checkTableImport(module, import, desc.type, table)
+                    table.checkImport(import, desc.type, module)
                     tables += table
                 }
                 is ImportDesc.Global -> {
                     val global = (value as? ExternalValue.Global)?.global
                         ?: wrongKind(import, "global")
-                    val valueTypeMatches =
-                        if (desc.type.mutability == Mutability.VAR) {
-                            valueTypesEquivalent(
-                                module,
-                                desc.type.type,
-                                global.typeContext,
-                                global.type.type,
-                            )
-                        } else {
-                            valueTypeSubtypeAcross(
-                                global.typeContext,
-                                global.type.type,
-                                module,
-                                desc.type.type,
-                            )
-                        }
-                    if (
-                        global.type.mutability != desc.type.mutability ||
-                        !valueTypeMatches
-                    ) {
-                        incompatible(import, "global type ${desc.type}", global.type.toString())
-                    }
+                    global.checkImport(import, desc.type, module)
                     globals += global
                 }
                 is ImportDesc.Tag -> {
@@ -218,17 +193,6 @@ public class Linker {
             !maximumMatches
         ) {
             incompatible(import, "memory type $expected", "runtime memory")
-        }
-    }
-
-    private fun checkTableImport(
-        module: Module,
-        import: Import,
-        expected: TableType,
-        actual: TableInstance,
-    ) {
-        if (!actual.matchesImport(expected, module)) {
-            incompatible(import, "table type $expected", "runtime table")
         }
     }
 

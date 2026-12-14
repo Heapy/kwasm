@@ -15,7 +15,6 @@ import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
@@ -24,8 +23,6 @@ import io.heapy.kwasm.binary.frozen
 import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.binary.functionTypesEquivalent
 import io.heapy.kwasm.binary.normalizeRefType
-import io.heapy.kwasm.binary.valueTypeSubtypeAcross
-import io.heapy.kwasm.binary.valueTypesEquivalent
 
 internal class FlatDirectCallTable(
     val importedFunctionCount: Int,
@@ -117,6 +114,7 @@ public class Instance(
         } catch (failure: RuntimeException) {
             throw InstantiationFailure(failure.message ?: "runtime initialization failed", failure)
         }
+        imports.globals.forEach { it.markImported() }
         store.register(this)
     }
 
@@ -160,36 +158,10 @@ public class Instance(
                     }
                 }
                 is ImportDesc.Table -> {
-                    val actual = imports.tables[tableIndex++]
-                    val expected = desc.type
-                    if (!actual.matchesImport(expected, module)) {
-                        incompatibleImport(import, expected, "runtime table")
-                    }
+                    imports.tables[tableIndex++].checkImport(import, desc.type, module)
                 }
                 is ImportDesc.Global -> {
-                    val actual = imports.globals[globalIndex++]
-                    val valueTypeMatches =
-                        if (desc.type.mutability == Mutability.VAR) {
-                            valueTypesEquivalent(
-                                module,
-                                desc.type.type,
-                                actual.typeContext,
-                                actual.type.type,
-                            )
-                        } else {
-                            valueTypeSubtypeAcross(
-                                actual.typeContext,
-                                actual.type.type,
-                                module,
-                                desc.type.type,
-                            )
-                        }
-                    if (
-                        actual.type.mutability != desc.type.mutability ||
-                        !valueTypeMatches
-                    ) {
-                        incompatibleImport(import, desc.type, actual.type)
-                    }
+                    imports.globals[globalIndex++].checkImport(import, desc.type, module)
                 }
                 is ImportDesc.Tag -> {
                     val expected = module.functionTypeByTypeIndex(desc.typeIndex)
@@ -251,7 +223,7 @@ public class Instance(
         module.tables.forEachIndexed { index, declaration ->
             val table = tables[imports.tables.size + index]
             val initial = evaluator.evalRef(declaration.init, declaration.type.element)
-            repeat(table.size) { table.set(it, initial) }
+            table.fillRange(0, initial, table.size)
         }
         module.elementSegments.forEachIndexed { segmentIndex, seg ->
             when (val mode = seg.mode) {
@@ -494,7 +466,7 @@ public class Instance(
             }
         }
         snapshotGlobals.forEachIndexed { index, value ->
-            if (!value.matches(globals[index].type.type, module)) {
+            if (!globals[index].accepts(value)) {
                 throw SnapshotStateException(
                     "global $index has ${value.valueType()}, expected ${globals[index].type.type}",
                 )
@@ -519,7 +491,7 @@ public class Instance(
             tables[index].restoreSnapshotRefs(table.values(this))
         }
         snapshot.globals(this).forEachIndexed { index, value ->
-            globals[index].init(copySnapshotValue(value))
+            globals[index].restoreSnapshotValue(copySnapshotValue(value))
         }
         snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
             val original = module.elementSegments[index]

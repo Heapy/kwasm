@@ -236,6 +236,20 @@ Cancellation deliberately poisons a store. After a timeout or cancelled
 invocation, discard the instance/store pair or restore a compatible snapshot;
 do not retry the same store.
 
+### Host globals and tables
+
+`GlobalInstance` supplies the declared numeric zero or nullable reference
+by default. Initialize non-null references with `init` before reading or
+importing them. Indexed references need their defining module as the type
+context. A constant can be initialized once before import. Use `set` for
+subsequent updates to mutable globals. A rejected update leaves the original
+value intact.
+
+For a `TableInstance` with a non-nullable element type, use `set` to initialize
+each initial slot before importing the table or reading its `refs` array.
+A read of an uninitialized slot fails. Growth always initializes the new
+slots with the supplied reference.
+
 ### Suspendable host imports
 
 Imports are supplied in WebAssembly function-index order. Each import carries
