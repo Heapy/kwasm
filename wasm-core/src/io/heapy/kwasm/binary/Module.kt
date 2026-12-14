@@ -26,6 +26,7 @@ public class Module internal constructor(
     public val dataCount: Int?,
     customSections: List<CustomSection>,
     public val encodedSizeBytes: Int,
+    // The builder owns this exact encoded range. No public method exposes its backing array.
     originalBytes: ByteArray,
 ) {
     // Publish a complete layout atomically. Concurrent restores can only
@@ -69,10 +70,8 @@ public class Module internal constructor(
         elementSegments.map(::freezeElementSegment).frozen()
     public val dataSegments: List<DataSegment> =
         dataSegments.map(::freezeDataSegment).frozen()
-    public val customSections: List<CustomSection> = customSections.map {
-        CustomSection(it.name, it.rawBytes)
-    }.frozen()
-    private val encodedModule: ByteArray = originalBytes.copyOf()
+    public val customSections: List<CustomSection> = customSections.frozen()
+    private val encodedModule: ByteArray = originalBytes
 
     // Encoded bytes never change. Avoid hashing them for modules that never use snapshots.
     private val snapshotDigest: ByteArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -91,7 +90,7 @@ public class Module internal constructor(
      * payloads are ignored because custom-section contents are non-normative.
      */
     public val nameSection: NameSection? by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        customSections.firstOrNull { it.name == "name" }?.decodeNameSectionOrNull()
+        this.customSections.firstOrNull { it.name == "name" }?.decodeNameSectionOrNull()
     }
 
     /** Number of imported functions (prepending the local function index space). */
@@ -153,22 +152,25 @@ internal class ModuleBuilder {
     var dataCount: Int? = null
     val customSections: MutableList<CustomSection> = mutableListOf()
 
-    fun build(bytes: ByteArray): Module =
+    fun build(bytes: ByteArray): Module = buildOwned(bytes.copyOf())
+
+    /** The decoder already holds a private copy. Never pass a caller-owned array here. */
+    fun buildOwned(bytes: ByteArray): Module =
         Module(
-            types = types.toList(),
-            recursionGroups = recursionGroups.toList(),
-            imports = imports.toList(),
-            functions = functions.toList(),
-            tables = tables.toList(),
-            memories = memories.toList(),
-            globals = globals.toList(),
-            tags = tags.toList(),
-            exports = exports.toList(),
+            types = types,
+            recursionGroups = recursionGroups,
+            imports = imports,
+            functions = functions,
+            tables = tables,
+            memories = memories,
+            globals = globals,
+            tags = tags,
+            exports = exports,
             startFunction = startFunction,
-            elementSegments = elementSegments.toList(),
-            dataSegments = dataSegments.toList(),
+            elementSegments = elementSegments,
+            dataSegments = dataSegments,
             dataCount = dataCount,
-            customSections = customSections.toList(),
+            customSections = customSections,
             encodedSizeBytes = bytes.size,
             originalBytes = bytes,
         )
@@ -178,37 +180,40 @@ private fun CustomSection.decodeNameSectionOrNull(): NameSection? {
     return try {
         val reader = ByteReader(rawBytes)
         var moduleName: String? = null
-        val functionNames = mutableMapOf<Int, String>()
-        val localNames = mutableMapOf<Int, MutableMap<Int, String>>()
+        var functionNames = emptyMap<Int, String>()
+        var localNames = emptyMap<Int, Map<Int, String>>()
+        var lastKind = -1
         while (!reader.isEof()) {
             val kind = reader.readByte().toInt() and 0xFF
+            if (kind <= lastKind) return null
+            lastKind = kind
             val size = reader.readSize("name subsection size", reader.remaining)
             val subsection = reader.readReader(size)
             when (kind) {
                 0 -> moduleName = subsection.readName()
-                1 -> {
-                    val count = subsection.readSize("function name count", subsection.remaining)
-                    repeat(count) {
-                        functionNames[subsection.readU32().toInt()] = subsection.readName()
-                    }
-                }
-                2 -> {
-                    val functionCount = subsection.readSize("local-name function count", subsection.remaining)
-                    repeat(functionCount) {
-                        val functionIndex = subsection.readU32().toInt()
-                        val localCount = subsection.readSize("local name count", subsection.remaining)
-                        val names = localNames.getOrPut(functionIndex) { mutableMapOf() }
-                        repeat(localCount) {
-                            names[subsection.readU32().toInt()] = subsection.readName()
-                        }
-                    }
-                }
+                1 -> functionNames = subsection.readNameMap { readName() }
+                2 -> localNames = subsection.readNameMap { readNameMap { readName() } }
+                else -> continue // Future subsections are opaque, but still size-bounded.
             }
-            if (!subsection.isEof()) subsection.readBytes(subsection.remaining)
+            if (!subsection.isEof()) return null
         }
-        NameSection(moduleName, functionNames.toMap(), localNames.mapValues { it.value.toMap() })
+        NameSection(moduleName, functionNames, localNames)
     } catch (_: WasmDecodeException) {
         null
+    }
+}
+
+/** Each level of a direct or indirect name map has its own increasing u32 index space. */
+private inline fun <T> ByteReader.readNameMap(readValue: ByteReader.() -> T): Map<Int, T> {
+    val count = readSize("name map count", remaining)
+    return buildMap {
+        var previous = 0u
+        repeat(count) { entry ->
+            val index = readU32()
+            if (entry > 0 && index <= previous) fail("name map indices must be strictly increasing")
+            previous = index
+            put(index.toInt(), readValue())
+        }
     }
 }
 
@@ -294,11 +299,13 @@ public sealed class ElementMode {
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
-public class DataSegment(
+public class DataSegment private constructor(
+    internal val rawInit: ByteArray,
     public val mode: DataMode,
-    init: ByteArray,
 ) {
-    internal val rawInit: ByteArray = init.copyOf()
+    public constructor(mode: DataMode, init: ByteArray) : this(init.copyOf(), mode)
+    internal constructor(mode: DataMode, reader: ByteReader, size: Int) : this(reader.readBytes(size), mode)
+
     public val init: ByteArray get() = rawInit.copyOf()
 
     override fun equals(other: Any?): Boolean =
@@ -306,7 +313,10 @@ public class DataSegment(
 
     override fun hashCode(): Int = 31 * mode.hashCode() + rawInit.contentHashCode()
 
-    internal fun dropped(): DataSegment = DataSegment(mode, ByteArray(0))
+    internal fun withFrozenMode(mode: DataMode): DataSegment =
+        if (mode === this.mode) this else DataSegment(rawInit, mode)
+
+    internal fun dropped(): DataSegment = DataSegment(ByteArray(0), mode)
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -316,8 +326,10 @@ public sealed class DataMode {
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
-public class CustomSection(public val name: String, bytes: ByteArray) {
-    internal val rawBytes: ByteArray = bytes.copyOf()
+public class CustomSection private constructor(internal val rawBytes: ByteArray, public val name: String) {
+    public constructor(name: String, bytes: ByteArray) : this(bytes.copyOf(), name)
+    internal constructor(name: String, reader: ByteReader) : this(reader.readBytes(reader.remaining), name)
+
     public val bytes: ByteArray get() = rawBytes.copyOf()
 
     override fun equals(other: Any?): Boolean =
