@@ -140,7 +140,7 @@ private class JvmDirectory(
         path: String,
         options: WasiPathOpenOptions,
     ): WasiOpenedResource = withContext(Dispatchers.IO) {
-        openBlocking(path, options)
+        openBlocking(path, options.forPath(path))
     }
 
     override suspend fun statSelf(): WasiFileStat = withContext(Dispatchers.IO) {
@@ -189,10 +189,9 @@ private class JvmDirectory(
         path: String,
         followSymlinks: Boolean,
     ): WasiPathStat = withContext(Dispatchers.IO) {
-        val entry = resolveEntry(path)
-        val inspected =
-            if (followSymlinks) confinedRealPath(entry) else entry
-        readWasiPathStat(inspected)
+        val stat = readWasiPathStat(metadataPath(path, followSymlinks))
+        if (path.hasDirectorySuffix() && stat.fileType != WasiFileType.DIRECTORY) fail(WasiErrno.NOTDIR)
+        stat
     }
 
     override suspend fun setTimes(
@@ -203,9 +202,8 @@ private class JvmDirectory(
     ) {
         if (accessTimeNanos == null && modificationTimeNanos == null) return
         withContext(Dispatchers.IO) {
-            val entry = resolveEntry(path)
-            val inspected =
-                if (followSymlinks) confinedRealPath(entry) else entry
+            val inspected = metadataPath(path, followSymlinks)
+            if (path.hasDirectorySuffix() && !readAttributes(inspected).isDirectory) fail(WasiErrno.NOTDIR)
             val linkOptions =
                 if (followSymlinks) emptyArray()
                 else arrayOf(LinkOption.NOFOLLOW_LINKS)
@@ -252,8 +250,9 @@ private class JvmDirectory(
             val sourceEntry = resolveEntry(sourcePath)
             val source =
                 if (followSourceSymlink) confinedRealPath(sourceEntry)
-                else sourceEntry.also(::readAttributes)
+                else sourceEntry
             if (readAttributes(source).isDirectory) fail(WasiErrno.PERM)
+            if (sourcePath.endsWith('/')) fail(WasiErrno.NOTDIR)
             nio { Files.createLink(target.resolveEntry(targetPath), source) }
         }
     }
@@ -261,7 +260,9 @@ private class JvmDirectory(
     override suspend fun readLink(path: String): ByteArray =
         withContext(Dispatchers.IO) {
             val entry = resolveEntry(path)
-            if (!readAttributes(entry).isSymbolicLink) fail(WasiErrno.INVAL)
+            val attributes = readAttributes(entry)
+            if (path.endsWith('/') && !attributes.isDirectory) fail(WasiErrno.NOTDIR)
+            if (!attributes.isSymbolicLink) fail(WasiErrno.INVAL)
             nio { Files.readSymbolicLink(entry).toString().encodeToByteArray() }
         }
 
@@ -280,8 +281,12 @@ private class JvmDirectory(
     ) {
         withContext(Dispatchers.IO) {
             val target = targetDirectory.jvmDirectory()
-            val sourceEntry = resolveEntry(sourcePath).also(::readAttributes)
+            val sourceEntry = resolveEntry(sourcePath)
+            val source = readAttributes(sourceEntry)
             val targetEntry = target.resolveEntry(targetPath)
+            if (!source.isDirectory && (sourcePath.endsWith('/') || targetPath.endsWith('/'))) {
+                fail(WasiErrno.NOTDIR)
+            }
             nio {
                 Files.move(
                     sourceEntry,
@@ -320,14 +325,12 @@ private class JvmDirectory(
     }
 
     private fun rejectTrailingCreationTarget(path: String) {
-        guestPathComponents(path)
         if (!path.endsWith('/')) return
         val attributes = attributesOrNull(resolveEntry(path)) ?: fail(WasiErrno.NOENT)
         fail(if (attributes.isDirectory) WasiErrno.EXIST else WasiErrno.NOTDIR)
     }
 
     private fun rejectTrailingUnlinkTarget(path: String) {
-        guestPathComponents(path)
         if (!path.endsWith('/')) return
         val attributes = readAttributes(resolveEntry(path))
         fail(if (attributes.isDirectory) WasiErrno.ISDIR else WasiErrno.NOTDIR)
@@ -471,8 +474,15 @@ private class JvmDirectory(
         return real
     }
 
-    private fun resolveEntry(path: String): Path {
-        val components = guestPathComponents(path)
+    private fun metadataPath(path: String, followSymlinks: Boolean): Path {
+        if (path.isCurrentDirectoryPath()) return confinedRealDirectory(directory)
+        val entry = resolveEntry(guestPathComponents(path))
+        return if (followSymlinks) confinedRealPath(entry) else entry
+    }
+
+    private fun resolveEntry(path: String): Path = resolveEntry(guestEntryComponents(path))
+
+    private fun resolveEntry(components: List<String>): Path {
         if (components.isEmpty()) fail(WasiErrno.NOENT)
         var parent = confinedRealDirectory(directory)
         for (component in components.dropLast(1)) {
