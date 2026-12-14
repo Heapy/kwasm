@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.BlockType
+import io.heapy.kwasm.binary.CatchClause
 import io.heapy.kwasm.binary.DataMode
 import io.heapy.kwasm.binary.DataSegment
 import io.heapy.kwasm.binary.ElementMode
@@ -884,6 +885,48 @@ class ValidatorTest {
     }
 
     @Test
+    fun nonNullLocalReadsNeedAnAssignmentEvenAfterUnreachableInstructions() {
+        val read = listOf(FcIndex(0x20, 0), Drop())
+        for (prefix in listOf(
+            Unreachable,
+            Return,
+            Block(BlockType.Empty, listOf(Unreachable)),
+            Loop(BlockType.Empty, listOf(Br(0))),
+        )) {
+            assertFailsWith<InvalidModule> { ModuleValidator.validate(withNonNullLocal(listOf(prefix) + read)) }
+        }
+        assertFailsWith<InvalidModule> {
+            ModuleValidator.validate(withNonNullLocal(listOf(Block(BlockType.Empty, listOf(Br(0)) + read))))
+        }
+        // Unreachable code can still assign the local. The polymorphic
+        // operand stack supplies the value consumed by local.set.
+        ModuleValidator.validate(withNonNullLocal(listOf(Unreachable, FcIndex(0x21, 0)) + read))
+        ModuleValidator.validate(withNonNullLocal(listOf(Unreachable, FcIndex(0x22, 0), Drop()) + read))
+    }
+
+    @Test
+    fun catchTargetsCannotMakeAnUninitializedReadValid() {
+        val read = listOf(FcIndex(0x20, 0), Drop())
+        val write = listOf(RefFunc(0), FcIndex(0x21, 0))
+        for (clause in listOf(CatchClause.All(0, false), CatchClause.Tagged(0, 0, false))) {
+            val handler = TryTable(BlockType.Empty, listOf(clause), listOf(Throw(0)))
+            val caught = Block(BlockType.Empty, listOf(handler))
+            assertFailsWith<InvalidModule> {
+                ModuleValidator.validate(withNonNullLocal(listOf(caught) + read))
+            }
+            ModuleValidator.validate(withNonNullLocal(write + caught + read))
+            ModuleValidator.validate(withNonNullLocal(listOf(caught) + write + read))
+        }
+    }
+
+    private fun withNonNullLocal(body: List<Instr>): Module = module {
+        types += FuncType(emptyList(), emptyList())
+        tags += Tag(typeIndex = 0)
+        functions += Function(0, listOf(RefType(HeapType.Func, nullable = false)), body)
+        exports += Export("self", ExportDesc.Function(0))
+    }
+
+    @Test
     fun nestedControlOnlyRollsBackNewLocalInitializations() {
         val ref = RefType(HeapType.Func, nullable = false)
         val readOuter = listOf(FcIndex(0x20, 1), Drop())
@@ -1034,7 +1077,7 @@ class ValidatorTest {
     }
 
     @Test
-    fun nestedNonFallthroughStillSuppressesDeadLocalInitializationChecks() {
+    fun aNestedReturnDoesNotInitializeAnUnreadableLocal() {
         val nonNullFuncRef = RefType(HeapType.Func, nullable = false)
         val module = module {
             types += FuncType(emptyList(), emptyList())
@@ -1049,7 +1092,7 @@ class ValidatorTest {
             )
         }
 
-        ModuleValidator.validate(module)
+        assertFailsWith<InvalidModule> { ModuleValidator.validate(module) }
     }
 
     @Test

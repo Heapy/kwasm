@@ -57,6 +57,74 @@ public object ModuleValidator {
     }
 }
 
+/** Stack information is borrowed from the validator for the duration of a point's callback. */
+internal class InstructionState(
+    val operands: List<ValType?>,
+    val locals: List<ValType>,
+    val initializedLocals: BooleanArray,
+    val controlHeights: IntArray,
+    val reachable: Boolean,
+)
+
+internal class InstructionPoint(
+    val functionIndex: Int,
+    val body: List<Instr>,
+    val pc: Int,
+    val inspect: (InstructionState) -> Unit,
+) {
+    val bodyIndex = (body as FrozenInstructions).bodyIndex
+}
+
+// A snapshot can be restored repeatedly into independent stores sharing a
+// module. Retain at most one small, detached type layout. Never retain the
+// inspection callback, live locals, operands, host objects or an instance.
+internal class InspectedSite(
+    private val functionIndex: Int,
+    private val bodyIndex: Int,
+    private val pc: Int,
+    private val state: InstructionState,
+) {
+    fun visit(point: InstructionPoint): Boolean {
+        if (functionIndex != point.functionIndex || bodyIndex != point.bodyIndex || pc != point.pc) return false
+        point.inspect(state)
+        return true
+    }
+}
+
+private fun InstructionPoint.detach(state: InstructionState): InspectedSite? {
+    if (state.locals.size + state.operands.size.toLong() + state.controlHeights.size > 1_024) return null
+    // Function-local types and control heights are already stable. The
+    // traversal mutates both the operand list and the initialization flags.
+    val snapshot = InstructionState(
+        state.operands.toList(), state.locals, state.initializedLocals.copyOf(),
+        state.controlHeights, state.reachable,
+    )
+    return InspectedSite(functionIndex, bodyIndex, pc, snapshot)
+}
+
+/**
+ * Inspect an already validated module without imposing new decoding limits.
+ * Only functions with live frames are visited, each at most once.
+ */
+internal fun Module.inspectInstructionStates(points: List<InstructionPoint>) {
+    if (points.isEmpty()) return
+    val only = points.singleOrNull()
+    if (only != null && inspectedSite?.visit(only) == true) return
+    val limits = ModuleValidationLimits(maxControlNesting = Long.MAX_VALUE, allowInertV128Types = true)
+    val validator = Validator(this, limits, ULong.MAX_VALUE)
+    if (only != null) {
+        val request = InstructionPoint(only.functionIndex, only.body, only.pc) { state ->
+            only.inspect(state)
+            only.detach(state)?.let { inspectedSite = it }
+        }
+        validator.inspect(only.functionIndex, listOf(request))
+        return
+    }
+    for ((index, requests) in points.groupBy { it.functionIndex }) {
+        validator.inspect(index, requests)
+    }
+}
+
 private class ValidatorArms(
     val instruction: Instr,
     val signature: ValidatorBlockSignature,
@@ -472,16 +540,24 @@ private class Validator(
 
     private fun validateFunctions() {
         module.functions.forEachIndexed { localIndex, function ->
-            val absoluteIndex = module.importedFunctionCount + localIndex
-            val type = requireTypeIndex(function.typeIndex, "function $absoluteIndex")
-            FunctionValidator(
-                owner = this,
-                functionIndex = absoluteIndex,
-                functionType = type,
-                locals = type.params + function.locals,
-                parameterCount = type.params.size,
-            ).validate(function.body)
+            functionValidator(module.importedFunctionCount + localIndex, function).validate(function.body)
         }
+    }
+
+    fun inspect(index: Int, points: List<InstructionPoint>) {
+        val function = module.functions[index - module.importedFunctionCount]
+        functionValidator(index, function).inspect(function.body, points)
+    }
+
+    private fun functionValidator(index: Int, function: Function): FunctionValidator {
+        val type = requireTypeIndex(function.typeIndex, "function $index")
+        return FunctionValidator(
+            owner = this,
+            functionIndex = index,
+            functionType = type,
+            locals = type.params + function.locals,
+            parameterCount = type.params.size,
+        )
     }
 
     private fun validateConstantExpression(
@@ -846,6 +922,38 @@ private class Validator(
         private var currentInstructionIndex = 0
 
         fun validate(body: List<Instr>) {
+            walk(body) { false }
+        }
+
+        fun inspect(body: List<Instr>, points: List<InstructionPoint>) {
+            val requests = points.groupBy { it.bodyIndex }.mapValues { (_, entries) ->
+                entries.sortedByDescending { it.pc }.toMutableList()
+            }
+            var remaining = points.size
+            var current: List<Instr>? = null
+            var pending: MutableList<InstructionPoint>? = null
+            walk(body) { frame ->
+                if (frame.body !== current) {
+                    current = frame.body
+                    pending = requests[(frame.body as FrozenInstructions).bodyIndex]
+                }
+                val sites = pending
+                if (sites != null && sites.lastOrNull()?.pc == frame.pc) {
+                    val state = InstructionState(
+                        operands, locals, initializedLocals, IntArray(controls.size) { controls[it].height },
+                        isCurrentPathReachable(),
+                    )
+                    do {
+                        sites.removeAt(sites.lastIndex).inspect(state)
+                        remaining--
+                    } while (sites.lastOrNull()?.pc == frame.pc)
+                }
+                remaining == 0
+            }
+            check(remaining == 0) { "requested instruction outside validated function" }
+        }
+
+        private inline fun walk(body: List<Instr>, stopBefore: (ValidatorControlFrame) -> Boolean) {
             enterControl(
                 body = body,
                 labelTypes = functionType.results,
@@ -857,6 +965,7 @@ private class Validator(
             // instructions never consume the host call stack.
             while (true) {
                 val frame = controls.last()
+                if (stopBefore(frame)) return
                 if (frame.pc < frame.body.size) {
                     currentInstructionIndex = nextInstructionIndex++
                     validateInstruction(frame.body[frame.pc++], currentInstructionIndex)
@@ -1028,6 +1137,7 @@ private class Validator(
                         }
                 }
                 val target = controlAtDepth(clause.depth, instructionIndex)
+                recordBranchExit(target)
                 if (!resultTypesSubtype(payload, target.labelTypes)) {
                     invalidInstruction(
                         "catch payload $payload does not match label ${target.labelTypes}",
@@ -1940,14 +2050,16 @@ private class Validator(
             if (index < 0 || index >= locals.size) {
                 invalidInstruction("unknown local index $index (size ${locals.size})", instructionIndex)
             }
-            if (requireInitialized && !initializedLocals[index] && isCurrentPathReachable()) {
+            // Stack polymorphism in dead code only affects operands. A local
+            // still needs a prior assignment in the current lexical scope.
+            if (requireInitialized && !initializedLocals[index]) {
                 invalidInstruction("local.get reads uninitialized non-null local $index", instructionIndex)
             }
             return locals[index]
         }
 
         private fun initializeLocal(index: Int) {
-            if (initializedLocals[index] || !isCurrentPathReachable()) return
+            if (initializedLocals[index]) return
             initializedLocals[index] = true
             initializations.addLast(index)
         }
