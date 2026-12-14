@@ -20,7 +20,7 @@ val validatedStackChecks: Provider<Boolean> =
         .map(String::toBooleanStrict)
         .orElse(false)
 
-val generateValidatedStackChecks by tasks.registering {
+val generateValidatedStackChecks = tasks.register("generateValidatedStackChecks") {
     val enabled = validatedStackChecks
     val outputDirectory = layout.buildDirectory.dir("generated/validatedStackChecks/kotlin")
     inputs.property("enabled", enabled)
