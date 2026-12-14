@@ -75,6 +75,130 @@ class I32ProgramTest {
     }
 
     @Test
+    fun pureRightOperandsCanUseTheOriginalLocalWithoutShrinkingTheStackPeak(): Unit = runBlocking {
+        fun product(body: List<Instr>) = module(
+            parameters = 3,
+            body = listOf(Loop(BlockType.Single(ValType.I32), body)),
+        )
+        val nested = product(listOf(get(0), get(1), get(2), Simple(0x6a), Simple(0x6c)))
+        val reordered = product(listOf(get(1), get(2), Simple(0x6a), get(0), Simple(0x6c)))
+        val expected = listOf(Value.I32(35))
+        for (mode in CheckpointMode.entries) {
+            val left = instance(nested, StoreConfig(checkpointMode = mode))
+            val right = instance(reordered, StoreConfig(checkpointMode = mode))
+            assertEquals(expected, left.run(5, 3, 4))
+            assertEquals(expected, right.run(5, 3, 4))
+            // Both plans have the same instruction count. Only the original
+            // peak of three operands instead of two needs one extra word.
+            val shorter = right.store.i32Plans.usedWords
+            assertTrue(shorter > 0)
+            assertEquals(shorter + 1, left.store.i32Plans.usedWords)
+
+            val limits = ExecutionLimits(maxValueStackSlots = 2)
+            val reference = instance(nested, observed.copy(limits = limits))
+            val restricted = instance(nested, StoreConfig(limits = limits, checkpointMode = mode))
+            val trap = assertFailsWith<ExecutionTrap> { reference.run(5, 3, 4) }
+            val actual = assertFailsWith<ExecutionTrap> { restricted.run(5, 3, 4) }
+            assertEquals(trap.kind, actual.kind)
+            assertEquals(trap.guestStack, actual.guestStack)
+        }
+    }
+
+    @Test
+    fun nestedExpressionsKeepBranchCostsAndReadBeforeReassignment(): Unit = runBlocking {
+        for (write in listOf(emptyList(), listOf(get(1), set(0)))) {
+            val module = module(
+                parameters = 3,
+                body = listOf(
+                    Block(BlockType.Empty, listOf(get(1), BrIf(0), I32Const(8), set(2))),
+                    Loop(BlockType.Single(ValType.I32),
+                        listOf(get(0)) + write +
+                            listOf(get(1), get(2), I32Const(3), Simple(0x6c), Simple(0x6a), Simple(0x6b)),
+                    ),
+                ),
+            )
+            for (interval in listOf(1, 8, 15, 16, 33, 16384)) {
+                val reference = instance(module, observed.copy(checkpointInterval = interval))
+                val fast = instance(module, StoreConfig(checkpointInterval = interval))
+                for (condition in listOf(0, -3)) {
+                    assertEquals(reference.run(71, condition, 12), fast.run(71, condition, 12))
+                    assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                }
+                assertTrue(fast.store.i32Plans.usedWords > 0)
+            }
+        }
+    }
+
+    @Test
+    fun aFaultingLoadPublishesTheEarlierOperand(): Unit = runBlocking {
+        val module = module(
+            parameters = 2,
+            pages = 1u,
+            body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
+                get(0), get(1), Instr.Load(0x28, 0, 0u), Simple(0x6b),
+            ))),
+        )
+        val guest = instance(module)
+        val store = guest.store
+        val root = store.acquireGuestControl(
+            ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
+        )
+        val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 2, 0, root)
+        store.frames.addLast(frame)
+        store.localStack.addLastI32(73)
+        store.localStack.addLastI32(-1)
+        val program = checkNotNull(store.i32Plans.plan(frame, root))
+        assertEquals(false, program.execute(store, frame))
+        assertEquals(listOf(Value.I32(73)), store.valueStack.toList())
+        assertEquals(1, frame.controls.last().pc)
+    }
+
+    @Test
+    fun aRecursiveBinaryReturnUsesOneRowAndKeepsItsInstructionCost(): Unit = runBlocking {
+        val recurse = listOf(get(0), I32Const(1), Simple(0x6b), Call(0))
+        fun recursiveResult(ending: List<Instr>) = module(
+            parameters = 1,
+            locals = 1,
+            body = listOf(
+                get(0), Simple(0x45),
+                If(BlockType.Single(ValType.I32), listOf(I32Const(9)), recurse + ending),
+            ),
+        )
+        for (calculation in listOf(
+            listOf(I32Const(5), Simple(0x6a)),
+            listOf(get(0), Simple(0x6b)),
+            listOf(set(1), get(0), get(1), Simple(0x6c)),
+            listOf(get(0), I32Const(4), Simple(0x6a), Simple(0x73)),
+            listOf(set(1), get(0), get(1), I32Const(1), Simple(0x76), Simple(0x49)),
+        )) {
+            val module = recursiveResult(calculation + Instr.Return)
+            val implicit = instance(recursiveResult(calculation))
+            val explicit = instance(module)
+            assertEquals(implicit.run(7), explicit.run(7))
+            assertTrue(explicit.store.i32Plans.usedWords > 0)
+            assertEquals(implicit.store.i32Plans.usedWords, explicit.store.i32Plans.usedWords)
+            for (interval in listOf(1, 13, 37, 127, 16384)) {
+                val reference = instance(module, observed.copy(checkpointInterval = interval))
+                val fast = instance(module, StoreConfig(checkpointInterval = interval))
+                for (n in listOf(0, 1, 7, 151)) {
+                    assertEquals(reference.run(n), fast.run(n))
+                    assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                }
+            }
+            val limits = ExecutionLimits(maxFrames = 5)
+            val reference = instance(module, observed.copy(limits = limits))
+            val trap = assertFailsWith<ExecutionTrap> { reference.run(6) }
+            for (mode in CheckpointMode.entries) {
+                val guest = instance(module, StoreConfig(checkpointMode = mode, limits = limits))
+                assertEquals(reference.run(4), guest.run(4))
+                val actual = assertFailsWith<ExecutionTrap> { guest.run(6) }
+                assertEquals(trap.kind, actual.kind)
+                assertEquals(trap.guestStack, actual.guestStack)
+            }
+        }
+    }
+
+    @Test
     fun callsPreserveLocalsAndParkedOperandsAtEveryCountdownBoundary(): Unit = runBlocking {
         val module = recursive()
         // Sum 5 .. 12, retaining the left operand in each suspended caller.
@@ -684,6 +808,114 @@ class I32ProgramTest {
     }
 
     @Test
+    fun ifConditionsPreserveBothArmsAndTheInitialOperandPeak(): Unit = runBlocking {
+        fun select(condition: List<Instr>) = module(
+            parameters = 2,
+            body = listOf(Loop(
+                BlockType.Single(ValType.I32),
+                listOf(I32Const(8)) + condition + listOf(
+                    If(BlockType.Single(ValType.I32), listOf(I32Const(13)), listOf(I32Const(23))),
+                    Simple(0x6a),
+                ),
+            )),
+        )
+        val operands = listOf(Int.MIN_VALUE, -1, 0, 1, Int.MAX_VALUE)
+        for (opcode in 0x46..0x4f) {
+            for (right in listOf(get(1), I32Const(-1))) {
+                val module = select(listOf(get(0), right, Simple(opcode)))
+                for (interval in listOf(1, 10, 11, 12, 16_384)) {
+                    val fast = instance(module, StoreConfig(checkpointInterval = interval))
+                    val ordinary = instance(module, observed.copy(checkpointInterval = interval))
+                    for (a in operands) for (b in operands) {
+                        assertEquals(ordinary.run(a, b), fast.run(a, b))
+                        assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                    }
+                    // Eight rows, two locals, three operands and a return address.
+                    if (interval == 16_384) assertEquals(8 * I32Op.WIDTH + 6, fast.store.i32Plans.usedWords)
+                }
+                val limit = StoreConfig(limits = ExecutionLimits(maxValueStackSlots = 2))
+                val trap = assertFailsWith<ExecutionTrap> { instance(module, limit).run(3, 5) }
+                assertEquals(TrapKind.STACK_EXHAUSTED, trap.kind)
+            }
+        }
+        for (condition in listOf(
+            listOf(get(0)),
+            listOf(get(0), Simple(0x45)),
+            listOf(get(0), get(1), Simple(0x73), Simple(0x45)),
+            // The value from the then arm must not bypass the next if.
+            listOf(get(1), If(BlockType.Single(ValType.I32), listOf(get(0)), listOf(get(1)))),
+        )) {
+            val module = select(condition)
+            val fast = instance(module)
+            val ordinary = instance(module, observed)
+            for (a in operands) for (b in operands) {
+                assertEquals(ordinary.run(a, b), fast.run(a, b))
+                assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+            }
+            assertTrue(fast.store.i32Plans.usedWords > 0)
+        }
+    }
+
+    @Test
+    fun aLocalBranchUsesTheSlotForEitherPolarity(): Unit = runBlocking {
+        fun countdown(suffix: List<Instr>) = module(
+            parameters = 1,
+            body = listOf(
+                Loop(BlockType.Empty, listOf(get(0), I32Const(1), Simple(0x6b)) + suffix),
+                get(0),
+            ),
+        )
+        val tee = instance(countdown(listOf(FcIndex(0x22, 0), BrIf(0))))
+        val direct = countdown(listOf(set(0), get(0), BrIf(0)))
+        val inverted = countdown(listOf(set(0), get(0), Simple(0x45), BrIf(0)))
+        assertEquals(listOf(Value.I32(0)), tee.run(7))
+        assertTrue(tee.store.i32Plans.usedWords > 0)
+        for ((module, inputs) in listOf(direct to listOf(1, 7, 400), inverted to listOf(1, 7, -1))) {
+            for (interval in listOf(1, 7, 12, 31, 16384)) {
+                val ordinary = instance(module, observed.copy(checkpointInterval = interval))
+                val fast = instance(module, StoreConfig(checkpointInterval = interval))
+                for (n in inputs) {
+                    assertEquals(ordinary.run(n), fast.run(n))
+                    assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                }
+                if (interval == 16384) assertEquals(tee.store.i32Plans.usedWords, fast.store.i32Plans.usedWords)
+            }
+        }
+    }
+
+    @Test
+    fun localBranchSlowExitsRestartBeforeReadingTheCondition(): Unit = runBlocking {
+        for (input in listOf(0, 7)) {
+            val condition = if (input == 0) listOf(get(0), Simple(0x45)) else listOf(get(0))
+            val module = module(
+                parameters = 1,
+                body = listOf(I32Const(42), Loop(BlockType.Empty, condition + BrIf(0))),
+            )
+            val restricted = instance(module, StoreConfig(limits = ExecutionLimits(maxValueStackSlots = 1)))
+            val fallthrough = if (input == 0) 7 else 0
+            assertEquals(TrapKind.STACK_EXHAUSTED, assertFailsWith<ExecutionTrap> { restricted.run(fallthrough) }.kind)
+
+            val guest = instance(module)
+            val store = guest.store
+            val root = store.acquireGuestControl(
+                ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
+            )
+            val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            store.frames.addLast(frame)
+            store.localStack.addLastI32(input)
+            val program = checkNotNull(store.i32Plans.plan(frame, root))
+            val pause = store.requestPause()
+            val before = store.instructionsUntilCheckpoint
+            assertEquals(false, program.execute(store, frame))
+            assertEquals(ControlKind.Loop, frame.controls.last().kind)
+            assertEquals(0, frame.controls.last().pc)
+            assertEquals(listOf(Value.I32(42)), store.valueStack.toList())
+            assertEquals(before - 2, store.instructionsUntilCheckpoint)
+            pause.resume()
+        }
+    }
+
+    @Test
     fun aSlowTeeBranchRestoresItsConditionAboveEarlierOperands() {
         val producers = listOf(
             listOf(I32Const(-2)) to -2,
@@ -753,6 +985,7 @@ class I32ProgramTest {
         // a result, and there is a second, unrelated operand below the block.
         for (condition in listOf(
             listOf(get(0)),
+            listOf(get(0), Simple(0x45)),
             listOf(get(0), I32Const(0), Simple(0x47)),
             listOf(get(0), I32Const(1), Simple(0x6a), FcIndex(0x22, 1)),
         )) {
