@@ -1,4 +1,5 @@
 import groovy.json.JsonSlurper
+import kotlinx.benchmark.gradle.NativeBenchmarkExec
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
 import org.gradle.api.tasks.Exec
@@ -204,31 +205,42 @@ benchmark {
     }
 }
 
-// JMH takes a machine-wide lock. Separate profiles in the same Gradle
-// invocation must wait for one another, even with parallel workers enabled.
-abstract class JmhRunner : BuildService<BuildServiceParameters.None>
+// Serialize measurements within a build. JMH takes a machine-wide lock,
+// and overlapping Native runs would compete for the same CPU.
+abstract class BenchmarkRunner : BuildService<BuildServiceParameters.None>
 
-val jmhRunner = gradle.sharedServices.registerIfAbsent("kwasmJmhRunner", JmhRunner::class) {
+val benchmarkRunner = gradle.sharedServices.registerIfAbsent("kwasmBenchmarkRunner", BenchmarkRunner::class) {
     maxParallelUsages.set(1)
 }
 
-tasks.withType<JavaExec>().configureEach {
-    if (!name.startsWith("jvm") || !name.endsWith("Benchmark")) return@configureEach
-    usesService(jmhRunner)
+tasks.matching {
+    it is NativeBenchmarkExec || (it is JavaExec && it.name.startsWith("jvm") && it.name.endsWith("Benchmark"))
+}.configureEach {
+    usesService(benchmarkRunner)
+    // Configuration cache reuse can point a Native task at an existing report.
+    doNotTrackState("Benchmark results must be measured on each invocation")
     doFirst {
         temporaryDir.resolve("started").writeText("")
     }
     doLast {
         // kotlinx-benchmark 0.5.0 can return exit code zero on a JMH failure.
-        // Use the report requested for this run, even when older reports exist.
-        val parameters = File(requireNotNull((this as JavaExec).args).single())
-        val report = File(parameters.readLines().single { it.startsWith("reportFile:") }.substringAfter(':'))
+        // Check the requested report even when other runs wrote valid files.
+        val engine: String
+        val report: File
+        if (this is NativeBenchmarkExec) {
+            engine = "Native"
+            report = reportFile
+        } else {
+            engine = "JMH"
+            val parameters = File(requireNotNull((this as JavaExec).args).single())
+            report = File(parameters.readLines().single { it.startsWith("reportFile:") }.substringAfter(':'))
+        }
         val start = temporaryDir.resolve("started").lastModified()
         check(report.isFile && report.length() > 0 && report.lastModified() >= start) {
-            "JMH produced no new report at $report"
+            "$engine produced no new report at $report"
         }
         val rows = JsonSlurper().parse(report) as? List<*>
-        check(!rows.isNullOrEmpty()) { "JMH reported no measurements in $report" }
+        check(!rows.isNullOrEmpty()) { "$engine reported no measurements in $report" }
     }
 }
 

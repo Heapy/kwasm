@@ -2,11 +2,11 @@
 
 This module supplies the evidence and gates for `TCK-9`, `SUSP-5`, `SNAP-6`,
 and the measurable parts of `NFR-1`. It uses
-`org.jetbrains.kotlinx.benchmark` 0.4.17 on JVM and the host Kotlin/Native
+`org.jetbrains.kotlinx.benchmark` 0.5.0 on JVM and the host Kotlin/Native
 target. Reports use average wall time in `ms/op`.
 
 No performance number is claimed from a checked-in placeholder. CI creates
-the external-comparison report from both runtimes in one benchmark process
+the external-comparison report from both runtimes in the same benchmark run
 and preserves the raw and normalized evidence.
 
 ## Workloads
@@ -36,13 +36,14 @@ fuel depend on checkpoints.
 
 ## Measurement methodology
 
-Every measured profile runs 5 forks. One fork is not enough to gate on: the JIT
-can settle into either of two stable states per JVM, so a single fork samples a
-mode rather than the distribution. Measured across byte-identical jars on an
+Measured JVM profiles run five forks. The JIT can settle into either of two
+stable states per JVM, so a single fork samples only one of them.
+Measured across byte-identical jars on an
 Apple-silicon laptop, the run-to-run spread was 7.1% on the SHA workload and
 5.7% on JSON — wider than the 5% `SUSP-5` budget and comparable to the 10%
 self-history threshold. At one fork neither gate could resolve its own limit.
-Smoke profiles stay at fork 0 because they assert wiring, not timing.
+JVM smoke profiles use zero forks to check wiring. Measured Native profiles
+use a separate process per benchmark.
 
 The gate therefore records what the measurement can actually support. Each
 `SUSP-5` pair and each self-history comparison carries the half-width of its
@@ -84,17 +85,22 @@ task selects the report produced by the latest benchmark run. Normalized
 history records and gate reports are written below
 `benchmarks/build/performance/`.
 
-The JVM smoke profiles run together in CI. Gradle serializes profiles that
-share JMH's lock and verifies that each run wrote a fresh JSON report with
-measurements. A lock conflict from another process fails the task.
+Gradle runs one measurement task at a time within a build across JVM and
+Native profiles. Every invocation must write a fresh, nonempty JSON report,
+including when Gradle reuses a configuration and its timestamped directory.
+A JMH lock conflict with another process fails the task.
 
-The gate enforces:
+The local gate enforces the following limits.
 
 - `SUSP-5`: geomean(enabled / compiled-out-equivalent) ≤ 1.05 across fib,
   SHA, JSON, and host-to-guest workloads;
 - `NFR-1` JVM startup: 5 MiB decode + validate + instantiate ≤ 150 ms;
 - self-history: no row regresses by more than 10% by default (override with
   `kwasm.benchmark.maxRegressionPercent`).
+
+The hosted Performance workflow reports checkpoint overhead as advisory
+on shared runners. Locally the same setting is available with
+`-Pkwasm.benchmark.enforceCheckpointOverhead=false`.
 
 For a same-runner comparison on GitHub, dispatch the Performance workflow on
 the candidate branch with `compare_with_main` selected. Every target measures

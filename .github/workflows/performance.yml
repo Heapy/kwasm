@@ -164,6 +164,25 @@ jobs:
             "-Pkwasm.benchmark.baseline=$baseline" \
             -Pkwasm.benchmark.enforceCheckpointOverhead=false
 
+      - name: Confirm repeat Native runs produce fresh measurements
+        shell: bash
+        env:
+          KWASM_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # The first execution can also generate Native benchmark metadata.
+          # Repeat with that metadata already present and unchanged.
+          for attempt in 1 2 3; do
+            marker="$RUNNER_TEMP/kwasm-smoke-$attempt"
+            touch "$marker"
+            ./gradlew --configuration-cache --stacktrace ":benchmarks:${KWASM_TARGET}HotSmokeBenchmark"
+            reports=benchmarks/build/reports/benchmarks/hotSmoke
+            if ! find "$reports" -name "$KWASM_TARGET.json" -newer "$marker" -print -quit | grep -q .; then
+              echo "No fresh $KWASM_TARGET smoke report on run $attempt" >&2
+              exit 1
+            fi
+          done
+
       - name: Upload Native evidence
         if: always()
         uses: actions/upload-artifact@v7
