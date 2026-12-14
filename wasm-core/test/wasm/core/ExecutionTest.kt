@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.DataMode
 import io.heapy.kwasm.binary.DataSegment
@@ -7,6 +8,7 @@ import io.heapy.kwasm.binary.ElementMode
 import io.heapy.kwasm.binary.ElementSegment
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
+import io.heapy.kwasm.binary.FieldType
 import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
@@ -26,6 +28,7 @@ import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.RefType
+import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.Table
 import io.heapy.kwasm.binary.TableType
@@ -429,6 +432,79 @@ class ExecutionTest {
         )
         assertFalse(store.poisoned)
         assertEquals(StoreStatus.Idle, store.status.value)
+    }
+
+    @Test
+    fun constantExpressionsCanonicalizeFloatsBeforeStoringThemInObjects() {
+        val f32 = 0xffc1_2345u.toInt()
+        val f64 = 0xfff8_0000_0000_1234uL.toLong()
+        val module = validatedModule {
+            types += StructType(
+                listOf(
+                    FieldType(StorageType.Value(ValType.F32), Mutability.CONST),
+                    FieldType(StorageType.Value(ValType.F64), Mutability.CONST),
+                ),
+            )
+            types += ArrayType(FieldType(StorageType.Value(ValType.F32), Mutability.CONST))
+            globals += Global(
+                GlobalType(RefType(HeapType.Index(0), nullable = false), Mutability.CONST),
+                listOf(
+                    F32Const(Float.fromBits(f32)),
+                    F64Const(Double.fromBits(f64)),
+                    Gc(0, firstIndex = 0),
+                ),
+            )
+            globals += Global(
+                GlobalType(RefType(HeapType.Index(1), nullable = false), Mutability.CONST),
+                listOf(F32Const(Float.fromBits(f32)), I32Const(2), Gc(6, firstIndex = 1)),
+            )
+        }
+        for (deterministic in listOf(false, true)) {
+            val store = Store(StoreConfig(canonicalizeNaNs = deterministic))
+            val globals = Instance(store, module, ResolvedImports()).globals
+            val struct = assertIs<StructObject>(assertIs<Value.Ref.Gc>(globals[0].value).value)
+            val array = assertIs<ArrayObject>(assertIs<Value.Ref.Gc>(globals[1].value).value)
+            val expected32 = if (deterministic) 0x7fc0_0000 else f32
+            val expected64 = if (deterministic) 0x7ff8_0000_0000_0000L else f64
+            assertEquals(expected32, assertIs<Value.F32>(struct.fields[0]).v.toRawBits())
+            assertEquals(expected64, assertIs<Value.F64>(struct.fields[1]).v.toRawBits())
+            for (element in array.elements) {
+                assertEquals(expected32, assertIs<Value.F32>(element).v.toRawBits())
+            }
+        }
+    }
+
+    @Test
+    fun canonicalNaNBitsAreVisibleBeforeReinterpretInEachInterpreterLoop(): Unit = runBlocking {
+        val f32 = 0xffc1_2345u.toInt()
+        val f64 = 0xfff8_0000_0000_1234uL.toLong()
+        val module = validatedModule {
+            types += FuncType(emptyList(), listOf(ValType.I32, ValType.I64))
+            functions += Function(
+                0,
+                emptyList(),
+                listOf(
+                    F32Const(Float.fromBits(f32)), Simple(0xBC),
+                    F64Const(Double.fromBits(f64)), Simple(0xBD),
+                ),
+            )
+            exports += Export("bits", ExportDesc.Function(0))
+        }
+        for (config in listOf(
+            StoreConfig(),
+            StoreConfig(canonicalizeNaNs = true),
+            StoreConfig(canonicalizeNaNs = true, checkpointMode = CheckpointMode.CompiledOutEquivalent),
+            StoreConfig(canonicalizeNaNs = true, instructionCosts = InstructionCostTable { 1L }),
+        )) {
+            val instance = Instance(Store(config), module, ResolvedImports())
+            val result = instance.invoke("bits")
+            val expected = if (config.canonicalizeNaNs) {
+                listOf(Value.I32(0x7fc0_0000), Value.I64(0x7ff8_0000_0000_0000L))
+            } else {
+                listOf(Value.I32(f32), Value.I64(f64))
+            }
+            assertEquals(expected, result)
+        }
     }
 
     @Test

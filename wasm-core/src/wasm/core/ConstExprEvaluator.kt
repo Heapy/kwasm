@@ -23,16 +23,17 @@ public class ConstExprEvaluator(private val instance: Instance) {
 
     public fun eval(expr: List<Instr>, expected: ValType): Value {
         val stack = ArrayDeque<Value>()
+        val canonicalize = instance.store.config.canonicalizeNaNs
         for (ins in expr) {
             when (ins) {
                 is I32Const -> stack.addLast(Value.I32(ins.value))
                 is I64Const -> stack.addLast(Value.I64(ins.value))
-                is F32Const -> stack.addLast(Value.F32(ins.value))
-                is F64Const -> stack.addLast(Value.F64(ins.value))
+                is F32Const -> stack.addLast(Value.F32(ins.value).canonicalizeNaN(canonicalize))
+                is F64Const -> stack.addLast(Value.F64(ins.value).canonicalizeNaN(canonicalize))
                 is RefNull -> stack.addLast(nullRefFor(ins.heap))
                 is RefFunc -> stack.addLast(Value.Ref.Func(ins.funcIndex, instance))
                 is FcIndex -> when (ins.opcode) {
-                    0x23 -> stack.addLast(instance.globals[ins.index].value) // global.get
+                    0x23 -> stack.addLast(instance.globals[ins.index].value.canonicalizeNaN(canonicalize))
                     else -> throw IllegalArgumentException("const expr opcode ${ins.opcode}")
                 }
                 is Simple -> when (ins.opcode) {
@@ -49,15 +50,7 @@ public class ConstExprEvaluator(private val instance: Instance) {
             }
         }
         if (stack.size != 1) throw IllegalArgumentException("const expr produced ${stack.size} values")
-        val result = stack.last()
-        if (!instance.store.config.canonicalizeNaNs) return result
-        return when (result) {
-            is Value.F32 ->
-                if (result.v.isNaN()) Value.F32(Float.fromBits(0x7FC00000)) else result
-            is Value.F64 ->
-                if (result.v.isNaN()) Value.F64(Double.fromBits(0x7FF8000000000000L)) else result
-            else -> result
-        }
+        return stack.last()
     }
 
     public fun evalRef(expr: List<Instr>, @Suppress("UNUSED_PARAMETER") type: RefType): Value.Ref =
