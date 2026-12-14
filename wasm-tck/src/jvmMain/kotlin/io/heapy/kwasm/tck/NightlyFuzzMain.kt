@@ -57,6 +57,7 @@ public fun main(arguments: Array<String>): Unit = runBlocking {
 internal data class NightlyFuzzConfiguration(
     val rawSeed: ULong = DEFAULT_RAW_SEED,
     val rawIterations: Int = 10_000,
+    val moduleMutationsPerInput: Int = 0,
     val rawMaximumInputBytes: Int = 4_096,
     val snapshotSeed: ULong = DEFAULT_SNAPSHOT_SEED,
     val snapshotMutationIterations: Int = 1_000,
@@ -88,6 +89,9 @@ internal data class NightlyFuzzConfiguration(
 ) {
     init {
         require(rawIterations >= 0) { "raw iterations must not be negative" }
+        require(moduleMutationsPerInput in 0..1_024) {
+            "module mutations per input must be in 0..1024"
+        }
         require(rawMaximumInputBytes in 0 until Int.MAX_VALUE) {
             "raw maximum input bytes must be in 0..<Int.MAX_VALUE"
         }
@@ -165,6 +169,9 @@ internal data class NightlyFuzzConfiguration(
                 "--expected-wasm3-secondary-version must be the x.y.z version reported by wasm3 --version"
             }
         }
+        require(moduleMutationsPerInput == 0 || corpusDirectory != null) {
+            "--module-mutations-per-input requires --corpus"
+        }
         require(!requireDifferential || corpusDirectory != null) {
             "--require-differential requires --corpus"
         }
@@ -201,6 +208,8 @@ internal data class NightlyFuzzConfiguration(
                             configuration.copy(rawSeed = parseUnsigned(value(option), option))
                         "--raw-iterations" ->
                             configuration.copy(rawIterations = value(option).toInt())
+                        "--module-mutations-per-input" ->
+                            configuration.copy(moduleMutationsPerInput = value(option).toInt())
                         "--raw-max-bytes" ->
                             configuration.copy(rawMaximumInputBytes = value(option).toInt())
                         "--snapshot-seed" ->
@@ -368,6 +377,8 @@ internal class BoundedProcessRunner(
 
 internal object WasmtimeOutputParser {
     private val version = Regex("""^wasmtime\s+([0-9]+\.[0-9]+\.[0-9]+)(?:\s.*)?$""")
+    private val trapLine = Regex("""(?:\d+:\s*|error:\s*)?wasm trap:.*""")
+    private val instantiationLine = Regex("""(?:\d+:\s*|error:\s*)?failed to instantiate\b.*""")
     private val allowedSuccessWarning = Regex(
         """^warning: using `--invoke` with a function that (?:takes arguments|returns values) .*$""",
     )
@@ -420,7 +431,16 @@ internal object WasmtimeOutputParser {
         }
 
         val diagnostic = (output.stderr + "\n" + output.stdout).lowercase()
-        canonicalTrap(diagnostic)?.let { return DifferentialResult.Trapped(it) }
+        // Restrict trap recognition to the cause. Paths, export names and
+        // backtrace symbols can themselves contain phrases like "integer overflow".
+        val lines = diagnostic.lineSequence().map(String::trim)
+        val trap = lines.lastOrNull(trapLine::matches)
+        if (trap != null) {
+            val kind = canonicalTrap(trap)
+                ?: throw FuzzInfrastructureException("unrecognized wasmtime trap: ${trap.take(512)}")
+            return if (lines.any(instantiationLine::matches)) instantiationTrap(kind)
+            else DifferentialResult.Trapped(kind)
+        }
         val phase =
             when {
                 "failed to parse webassembly" in diagnostic ||
@@ -491,7 +511,10 @@ internal class KwasmDifferentialEngine(
                     maxValueStackSlots = 65_536,
                 ),
                 checkpointInterval = 256,
-                canonicalizeNaNs = true,
+                // wasm-smith instruments nondeterministic arithmetic. Run the
+                // default engine so explicit NaN constants, loads and integer
+                // reinterpretations see the same payload as the other engines.
+                canonicalizeNaNs = false,
                 fuelEnabled = true,
                 initialFuel = configuration.executionFuel,
                 fuelExhaustionPolicy = FuelExhaustionPolicy.Trap,
@@ -499,14 +522,18 @@ internal class KwasmDifferentialEngine(
         )
         val instance =
             try {
-                Instance(store, module, ResolvedImports())
+                Instance(store, module, ResolvedImports()).also { it.runStart() }
             } catch (_: LinkException) {
                 return DifferentialResult.Rejected("link")
-            } catch (_: WasmInstantiationException) {
-                return DifferentialResult.Rejected("instantiation")
+            } catch (failure: WasmInstantiationException) {
+                val trap = failure.cause as? WasmTrap ?: return DifferentialResult.Rejected("instantiation")
+                return instantiationTrap(canonicalTrap(trap.kind))
+            } catch (trap: WasmTrap) {
+                return instantiationTrap(canonicalTrap(trap.kind))
+            } catch (_: UncaughtWasmException) {
+                return instantiationTrap("uncaught_exception")
             }
         return try {
-            instance.runStart()
             val function = instance.exportedFunction(invocation.export)
                 ?: return DifferentialResult.Rejected("export")
             if (function.type.results.map(::scalarTypeName) != invocation.resultTypes) {
@@ -738,6 +765,10 @@ internal object Wasm3OutputParser {
                 .map(String::trim)
                 .filter { it.startsWith("Result:") }
                 .toList()
+            if (resultLines == listOf("Result: <Empty Stack>")) {
+                if (resultTypes.isNotEmpty()) throw FuzzInfrastructureException("wasm3 returned no values")
+                return DifferentialResult.Returned(emptyList())
+            }
             // Each emitted result line may carry multiple comma-separated
             // values; flatten them preserving order.
             val values = resultLines.flatMap { line ->
@@ -762,6 +793,9 @@ internal object Wasm3OutputParser {
         val diagnostic = (output.stderr + "\n" + output.stdout).lowercase()
         unsupportedFeatures.firstOrNull { (message) -> message in diagnostic }
             ?.let { (_, reason) -> return DifferentialResult.Abstained(reason) }
+        if ("repl_load: data segment out of bounds" in diagnostic) {
+            return instantiationTrap("out_of_bounds_memory")
+        }
         canonicalWasm3Trap(diagnostic)?.let { return DifferentialResult.Trapped(it) }
         val phase =
             when {
@@ -812,7 +846,7 @@ internal fun canonicalWasm3Trap(diagnostic: String): String? {
         rest.startsWith("integer overflow") -> "integer_overflow"
         rest.startsWith("invalid conversion to integer") -> "invalid_conversion_to_integer"
         rest.startsWith("indirect call type mismatch") -> "indirect_call_type_mismatch"
-        rest.startsWith("undefined element") -> "undefined_element"
+        rest.startsWith("undefined element") -> "out_of_bounds_table"
         rest.startsWith("null table element") -> "uninitialized_element"
         rest.startsWith("unreachable executed") -> "unreachable"
         rest.startsWith("stack overflow") -> "call_stack_exhausted"
@@ -822,6 +856,74 @@ internal fun canonicalWasm3Trap(diagnostic: String): String? {
         rest.startsWith("program called exit") -> "program_exit"
         rest.startsWith("program called abort") -> "program_abort"
         else -> null
+    }
+}
+
+internal data class ModuleMutationReport(
+    val decoded: Long,
+    val decodeRejected: Long,
+    val validationRejected: Long,
+) {
+    val iterations: Long get() = decoded + decodeRejected + validationRejected
+
+    fun describe(): String =
+        "kwasm decoder mutations: iterations=$iterations, decoded=$decoded, " +
+            "decodeRejected=$decodeRejected, validationRejected=$validationRejected"
+}
+
+/** Mutate one validated input at a time. Mutants are only decoded and validated. */
+internal class ModuleMutationRunner(
+    private val configuration: NightlyFuzzConfiguration,
+    private val evidence: FuzzEvidenceStore,
+) {
+    private val limits = configuration.validationLimits
+    private var decoded = 0L
+    private var decodeRejected = 0L
+    private var validationRejected = 0L
+
+    fun report(): ModuleMutationReport =
+        ModuleMutationReport(decoded, decodeRejected, validationRejected)
+
+    fun run(
+        moduleIndex: Int,
+        corpusPath: String,
+        bytes: ByteArray,
+        decode: (ByteArray) -> Unit = { Module.decode(it, limits) },
+    ) {
+        if (configuration.moduleMutationsPerInput == 0) return
+        val seed = configuration.rawSeed xor moduleIndex.toULong()
+        var iteration = 0
+        DecoderFuzzDriver.mutate(
+            corpus = listOf(bytes),
+            seed = seed,
+            iterations = configuration.moduleMutationsPerInput,
+            maximumMutations = 3,
+        ) { mutant ->
+            try {
+                decode(mutant)
+                decoded++
+            } catch (_: WasmDecodeException) {
+                decodeRejected++
+            } catch (_: ValidationException) {
+                validationRejected++
+            } catch (failure: Exception) {
+                evidence.writeFinding(
+                    kind = "module-mutation",
+                    case = iteration,
+                    extension = "wasm",
+                    input = mutant,
+                    metadata = linkedMapOf(
+                        "corpusPath" to corpusPath,
+                        "moduleIndex" to moduleIndex.toString(),
+                        "seed" to seed.toString(),
+                        "iteration" to iteration.toString(),
+                        "failure" to stableFailure(failure),
+                    ),
+                )
+                throw failure
+            }
+            iteration++
+        }
     }
 }
 
@@ -910,6 +1012,7 @@ internal class NightlyFuzzGate(
         }
 
         val temporaryDirectory = Files.createTempDirectory("kwasm-reference-")
+        val mutations = ModuleMutationRunner(configuration, evidence)
         var moduleCount = 0
         var invocationCount = 0
         var divergenceCount = 0
@@ -1084,6 +1187,7 @@ internal class NightlyFuzzGate(
                     )
                     throw failure
                 }
+                mutations.run(moduleIndex, relative, bytes)
             }
         } finally {
             temporaryDirectory.toFile().deleteRecursively()
@@ -1092,6 +1196,7 @@ internal class NightlyFuzzGate(
         val summary = NightlyFuzzSummary(
             raw = rawReport,
             snapshots = snapshotReport,
+            mutations = mutations.report(),
             differentialModules = moduleCount,
             differentialInvocations = invocationCount,
             differentialDivergences = divergenceCount,
@@ -1119,6 +1224,7 @@ internal data class NightlyFuzzSummary(
     val wasmtimeVersion: String?,
     val wasm3Versions: List<String> = emptyList(),
     val corpusTruncated: Boolean,
+    val mutations: ModuleMutationReport? = null,
 ) {
     fun describe(): String =
         buildString {
@@ -1127,6 +1233,7 @@ internal data class NightlyFuzzSummary(
                     "decoded=${raw.decoded}, decodeRejected=${raw.rejectedAtDecode}, " +
                     "validationRejected=${raw.rejectedAtValidation}",
             )
+            mutations?.takeIf { it.iterations > 0 }?.let { appendLine(it.describe()) }
             appendLine(snapshots.describe())
             if (wasmtimeVersion == null) {
                 append("kwasm differential fuzz: not configured")
@@ -1415,6 +1522,9 @@ internal fun parseF64(source: String): Double =
         else -> source.toDouble()
     }
 
+private fun instantiationTrap(kind: String): DifferentialResult.Trapped =
+    DifferentialResult.Trapped("instantiation:$kind")
+
 internal fun canonicalTrap(kind: TrapKind): String =
     when (kind) {
         TrapKind.UNREACHABLE -> "unreachable"
@@ -1422,7 +1532,6 @@ internal fun canonicalTrap(kind: TrapKind): String =
         TrapKind.INTEGER_OVERFLOW -> "integer_overflow"
         TrapKind.INVALID_CONVERSION_TO_INTEGER -> "invalid_conversion_to_integer"
         TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS -> "out_of_bounds_memory"
-        TrapKind.UNDEFINED_ELEMENT -> "undefined_element"
         TrapKind.UNINITIALIZED_ELEMENT,
         TrapKind.INDIRECT_CALL_NULL,
         -> "uninitialized_element"
@@ -1432,6 +1541,9 @@ internal fun canonicalTrap(kind: TrapKind): String =
         TrapKind.CAST_FAILURE -> "cast_failure"
         TrapKind.ARRAY_OUT_OF_BOUNDS -> "array_out_of_bounds"
         TrapKind.ARRAY_TOO_LARGE -> "array_too_large"
+        // Wasmtime reports "undefined element: out of bounds table access"
+        // for both call_indirect and table.get. A null slot is a distinct trap.
+        TrapKind.UNDEFINED_ELEMENT,
         TrapKind.TABLE_OUT_OF_BOUNDS,
         TrapKind.OUT_OF_BOUNDS_TABLE_ACCESS,
         -> "out_of_bounds_table"

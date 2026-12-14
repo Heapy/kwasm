@@ -21,7 +21,7 @@ on:
         default: "512"
         type: string
       smith_modules:
-        description: Deterministic wasm-smith modules
+        description: Deterministic wasm-smith modules per corpus
         required: true
         default: "128"
         type: string
@@ -53,6 +53,7 @@ env:
   WASM3_MAIN_VERSION: 0.5.2
   WASM3_MAIN_SHA256: c053196f4076b0649ead668c37f55673350aa2b6437afcf5c2acf43248dbf3c8
   RAW_SEED: "0x4B5741534D"
+  MODULE_MUTATIONS_PER_INPUT: "128"
   SNAPSHOT_SEED: "0x534E415053484F54"
   SMITH_SEED: "kwasm-wasm-smith-v1"
 
@@ -168,37 +169,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p upstream/fuzz-seeds upstream/fuzz-corpus artifacts
-          for ((case_index = 0; case_index < SMITH_MODULES; case_index++)); do
-            seed_file="upstream/fuzz-seeds/$(printf '%04d' "$case_index").bin"
-            module_file="upstream/fuzz-corpus/$(printf '%04d' "$case_index").wasm"
-            : > "$seed_file"
-            for seed_round in 0 1 2 3 4 5 6 7; do
-              printf '%s:%s:%s\n' "$SMITH_SEED" "$case_index" "$seed_round" |
-                sha256sum |
-                cut -d ' ' -f 1 |
-                xxd -r -p >> "$seed_file"
-            done
-            .tools/wasm-tools/wasm-tools smith \
-              --config wasm-tck/fuzz/wasm-smith.json \
-              --exports wasm-tck/fuzz/scalar-exports.wat \
-              --ensure-termination \
-              --fuel 64 \
-              "$seed_file" \
-              --output "$module_file"
-            .tools/wasm-tools/wasm-tools validate "$module_file"
-          done
-          actual_modules="$(find upstream/fuzz-corpus -type f -name '*.wasm' | wc -l | tr -d '[:space:]')"
-          test "$actual_modules" = "$SMITH_MODULES"
+          mkdir -p artifacts
+          python3 scripts/generate_smith_corpus.py \
+            --tool .tools/wasm-tools/wasm-tools \
+            --output upstream \
+            --seed "$SMITH_SEED" --count "$SMITH_MODULES"
           sha256sum upstream/fuzz-corpus/*.wasm > artifacts/wasm-smith-corpus.sha256
+          sha256sum upstream/extended-corpus/*.wasm > artifacts/wasm-smith-extended.sha256
           {
             echo "wasm-tools $WASM_TOOLS_VERSION"
             echo "wasmtime $WASMTIME_VERSION"
             echo "wasm3-stable $WASM3_STABLE_VERSION (ref $WASM3_STABLE_REF, source SHA-256 pinned)"
             echo "wasm3-main $WASM3_MAIN_VERSION (ref $WASM3_MAIN_REF, source SHA-256 pinned)"
             echo "smith-seed $SMITH_SEED"
-            echo "smith-modules $SMITH_MODULES"
+            echo "smith-modules-per-corpus $SMITH_MODULES"
+            echo "smith-seed-bytes original=256 extended=4096"
             echo "raw-seed $RAW_SEED"
+            echo "module-mutations-per-input $MODULE_MUTATIONS_PER_INPUT"
             echo "raw-iterations $RAW_ITERATIONS"
             echo "snapshot-seed $SNAPSHOT_SEED"
             echo "snapshot-mutations $SNAPSHOT_MUTATIONS"
@@ -219,34 +206,50 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew --stacktrace --console=plain \
-            :core:jvmTest \
-            :tck:jvmTest \
-            :tck:nightlyFuzz \
-            -Pkwasm.fuzz.rawSeed="$RAW_SEED" \
+          common=(
+            --stacktrace --console=plain :tck:nightlyFuzz
+            -Pkwasm.fuzz.requireDifferential=true
+            -Pkwasm.fuzz.wasmtime="$GITHUB_WORKSPACE/.tools/wasmtime/wasmtime"
+            -Pkwasm.fuzz.wasmtimeVersion="$WASMTIME_VERSION"
+            -Pkwasm.fuzz.rawSeed="$RAW_SEED"
+            -Pkwasm.fuzz.moduleMutationsPerInput="$MODULE_MUTATIONS_PER_INPUT"
+            -Pkwasm.fuzz.maxModules="$SMITH_MODULES"
+            -Pkwasm.fuzz.maxInvocationsPerModule=4
+            -Pkwasm.fuzz.maxModuleBytes=1048576
+            -Pkwasm.fuzz.processTimeoutMillis=5000
+            -Pkwasm.fuzz.executionFuel=5000000
+            -Pkwasm.fuzz.maxRuntimeMemoryBytes=4194304
+            -Pkwasm.fuzz.maxTableElements=1024
+            -Pkwasm.fuzz.minimizationAttempts=32
+          )
+          ./gradlew :core:jvmTest :tck:jvmTest "${common[@]}" \
             -Pkwasm.fuzz.rawIterations="$RAW_ITERATIONS" \
             -Pkwasm.fuzz.rawMaxBytes=4096 \
             -Pkwasm.fuzz.snapshotSeed="$SNAPSHOT_SEED" \
             -Pkwasm.fuzz.snapshotMutationIterations="$SNAPSHOT_MUTATIONS" \
             -Pkwasm.fuzz.snapshotPropertyIterations="$SNAPSHOT_PROPERTIES" \
             -Pkwasm.fuzz.corpusDir="$GITHUB_WORKSPACE/upstream/fuzz-corpus" \
-            -Pkwasm.fuzz.requireDifferential=true \
-            -Pkwasm.fuzz.wasmtime="$GITHUB_WORKSPACE/.tools/wasmtime/wasmtime" \
-            -Pkwasm.fuzz.wasmtimeVersion="$WASMTIME_VERSION" \
             -Pkwasm.fuzz.wasm3="$GITHUB_WORKSPACE/.tools/wasm3-stable/wasm3" \
             -Pkwasm.fuzz.wasm3Version="$WASM3_STABLE_VERSION" \
             -Pkwasm.fuzz.wasm3Secondary="$GITHUB_WORKSPACE/.tools/wasm3-main/wasm3" \
             -Pkwasm.fuzz.wasm3SecondaryVersion="$WASM3_MAIN_VERSION" \
             -Pkwasm.fuzz.artifactsDir="$GITHUB_WORKSPACE/artifacts/fuzz-evidence" \
-            -Pkwasm.fuzz.maxModules="$SMITH_MODULES" \
-            -Pkwasm.fuzz.maxInvocationsPerModule=4 \
-            -Pkwasm.fuzz.maxModuleBytes=1048576 \
-            -Pkwasm.fuzz.processTimeoutMillis=5000 \
-            -Pkwasm.fuzz.executionFuel=5000000 \
-            -Pkwasm.fuzz.maxRuntimeMemoryBytes=4194304 \
-            -Pkwasm.fuzz.maxTableElements=1024 \
-            -Pkwasm.fuzz.minimizationAttempts=32 \
             2>&1 | tee artifacts/nightly-fuzz.log
+
+          # The original corpus above keeps both wasm3 builds. The longer
+          # inputs exercise additional instructions unsupported by wasm3.
+          ./gradlew "${common[@]}" \
+            -Pkwasm.fuzz.rawIterations=0 \
+            -Pkwasm.fuzz.snapshotMutationIterations=0 \
+            -Pkwasm.fuzz.snapshotPropertyIterations=0 \
+            -Pkwasm.fuzz.corpusDir="$GITHUB_WORKSPACE/upstream/extended-corpus" \
+            -Pkwasm.fuzz.artifactsDir="$GITHUB_WORKSPACE/artifacts/extended-evidence" \
+            2>&1 | tee artifacts/extended-fuzz.log
+
+          for report in artifacts/{fuzz,extended}-evidence/summary.txt; do
+            grep -F "kwasm decoder mutations: iterations=$((MODULE_MUTATIONS_PER_INPUT * SMITH_MODULES))," "$report"
+            grep -F "modules=$SMITH_MODULES, invocations=$((4 * SMITH_MODULES)), divergences=0, withoutCallableExports=0, corpusTruncated=false" "$report"
+          done
 
       - name: Write robustness summary
         if: always()
@@ -264,11 +267,19 @@ jobs:
             echo "- Snapshot mutations: \`$SNAPSHOT_MUTATIONS\` from seed \`$SNAPSHOT_SEED\`"
             echo "- Snapshot continuation properties: \`$SNAPSHOT_PROPERTIES\`"
             echo "- Optimized integer interpreter comparisons use bounded control programs from seeds 0 through 2047."
-            echo "- wasm-smith differential modules: \`$SMITH_MODULES\`"
+            echo "- Decoder mutations per module \`$MODULE_MUTATIONS_PER_INPUT\`"
+            echo "- wasm-smith modules per corpus (original and extended): \`$SMITH_MODULES\`"
             if test -f artifacts/fuzz-evidence/summary.txt; then
               echo
               echo '```text'
               cat artifacts/fuzz-evidence/summary.txt
+              echo '```'
+            fi
+            if test -f artifacts/extended-evidence/summary.txt; then
+              echo
+              echo 'Extended wasm-smith comparison with Wasmtime'
+              echo '```text'
+              grep -E '^kwasm (differential fuzz|decoder mutations):' artifacts/extended-evidence/summary.txt
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
