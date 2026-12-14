@@ -630,11 +630,8 @@ private fun readNativeDirectoryEntries(descriptor: Int): List<WasiDirectoryEntry
             if (nameLength > nameBytes - nameOffset) nativeFail(WasiErrno.IO)
             val name =
                 try {
-                    names.copyOfRange(
-                        nameOffset,
-                        nameOffset + nameLength,
-                    ).decodeToString(throwOnInvalidSequence = true)
-                } catch (_: IllegalArgumentException) {
+                    names.decodeToString(nameOffset, nameOffset + nameLength, throwOnInvalidSequence = true)
+                } catch (_: CharacterCodingException) {
                     nativeFail(WasiErrno.ILSEQ)
                 }
             if (name.isEmpty() || name == "." || name == ".." || '/' in name) {

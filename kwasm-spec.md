@@ -172,7 +172,7 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 ### 5.6 WASI Preview 1 `[WASI]`
 
-Spec: <https://github.com/WebAssembly/WASI/blob/main/legacy/preview1/docs.md>. Capability configuration follows the standard model: nothing is reachable unless preopened/granted.
+Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capability configuration follows the standard model: nothing is reachable unless preopened/granted.
 
 `[WASI-1]` MUST implement: `args_get`, `args_sizes_get`, `environ_get`, `environ_sizes_get`, `clock_res_get`, `clock_time_get`, `fd_close`, `fd_fdstat_get`, `fd_prestat_get`, `fd_prestat_dir_name`, `fd_read`, `fd_seek`, `fd_write`, `path_open`, `proc_exit`, `random_get`, `sched_yield` — the set sufficient for Kotlin/Wasm `wasm-wasi`, Rust `wasm32-wasip1`, and TinyGo hello-world class programs.
 
@@ -290,7 +290,7 @@ Flagship demo (post-M6): a durable Kotlin plugin — starts on a JVM server, is 
 - Core spec (live): <https://webassembly.github.io/spec/core/> · W3C CR: <https://www.w3.org/TR/wasm-core-2/>
 - Wasm 3.0: <https://webassembly.org/news/2025-09-17-wasm-3.0/> · Wasm 2.0: <https://webassembly.org/news/2025-03-20-wasm-2.0/> · Features matrix: <https://webassembly.org/features/>
 - GC: <https://github.com/WebAssembly/gc> · Function refs: <https://github.com/WebAssembly/function-references> · EH: <https://github.com/WebAssembly/exception-handling> · Tail call: <https://github.com/WebAssembly/tail-call> · Extended const: <https://github.com/WebAssembly/extended-const> · Multi-memory: <https://github.com/WebAssembly/multi-memory> · Memory64 (archived): <https://github.com/WebAssembly/memory64> · Threads: <https://github.com/WebAssembly/threads> · Relaxed SIMD: <https://github.com/WebAssembly/relaxed-simd> · Branch hinting: <https://github.com/WebAssembly/branch-hinting> · Stack switching: <https://github.com/WebAssembly/stack-switching>
-- WASI: <https://github.com/WebAssembly/WASI> · Preview 1: <https://github.com/WebAssembly/WASI/blob/main/legacy/preview1/docs.md> · Component Model: <https://github.com/WebAssembly/component-model> (WIT, Canonical ABI under `design/mvp/`)
+- WASI: <https://github.com/WebAssembly/WASI> · Preview 1: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md> · Component Model: <https://github.com/WebAssembly/component-model> (WIT, Canonical ABI under `design/mvp/`)
 
 **Test infrastructure**
 - Spec tests: <https://github.com/WebAssembly/spec/tree/main/test/core> · Aggregated: <https://github.com/WebAssembly/testsuite> · Reference interpreter: <https://github.com/WebAssembly/spec/tree/main/interpreter>

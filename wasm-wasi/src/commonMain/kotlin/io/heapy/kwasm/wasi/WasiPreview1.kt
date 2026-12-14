@@ -1228,12 +1228,7 @@ public class WasiPreview1(
         pathLength: Int,
     ): String {
         if (pathLength > config.maxPathBytes) fail(WasiErrno.NAMETOOLONG)
-        val pathBytes = memory.read(pathAddress, pathLength)
-        return try {
-            pathBytes.decodeToString(throwOnInvalidSequence = true)
-        } catch (_: IllegalArgumentException) {
-            fail(WasiErrno.INVAL)
-        }
+        return memory.readUtf8(pathAddress, pathLength)
     }
 
     private fun directoryDescriptor(fd: Int): DirectoryDescriptor =
@@ -1832,6 +1827,16 @@ private class GuestMemory(
     fun read(address: Long, length: Int): ByteArray {
         check(address, length)
         return memory.load(address, length)
+    }
+
+    fun readUtf8(address: Long, length: Int): String {
+        check(address, length)
+        val start = address.toInt()
+        return try {
+            memory.data().decodeToString(start, start + length, throwOnInvalidSequence = true)
+        } catch (_: CharacterCodingException) {
+            fail(WasiErrno.ILSEQ)
+        }
     }
 
     fun write(address: Long, bytes: ByteArray) {

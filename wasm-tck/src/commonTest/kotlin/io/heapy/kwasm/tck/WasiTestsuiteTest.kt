@@ -14,6 +14,30 @@ import kotlin.test.assertTrue
 
 class WasiTestsuiteTest {
     @Test
+    fun invalidOutputIsReportedAsAFixtureFailure(): Unit = runBlocking {
+        val case = WasiTestsuiteCase(
+            id = "fixtures/invalid-utf8.wasm",
+            moduleBytes = WatComposer.compose("""
+                (module
+                  (import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))
+                  (memory (export "memory") 1)
+                  (data (i32.const 0) "\08\00\00\00\01\00\00\00\ff")
+                  (func (export "_start")
+                    i32.const 1 i32.const 0 i32.const 1 i32.const 16 call 0 drop
+                    i32.const 2 i32.const 0 i32.const 1 i32.const 16 call 0 drop))
+            """.trimIndent()),
+            spec = WasiTestsuiteSpec(expectedStdout = "", expectedStderr = ""),
+        )
+        val result = WasiTestsuiteRunner().run(case)
+        assertEquals(WasiTestsuiteOutcome.Failed, result.outcome)
+        assertEquals(
+            listOf("stdout was not valid UTF-8 (1 byte(s))", "stderr was not valid UTF-8 (1 byte(s))"),
+            result.failures,
+        )
+        assertEquals(0u, result.execution?.exitCode)
+    }
+
+    @Test
     fun legacyOutputIsAssertedOnlyWhenDeclared() {
         val noMetadata = WasiTestsuiteSpec.parse(null)
         assertEquals(null, noMetadata.expectedStdout)

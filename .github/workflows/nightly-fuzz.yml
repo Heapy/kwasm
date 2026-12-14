@@ -13,12 +13,12 @@ on:
       snapshot_mutations:
         description: Mutations of a valid suspended-state snapshot
         required: true
-        default: "5000"
+        default: "25000"
         type: string
       snapshot_properties:
         description: Run-k/capture/restore/finish equivalence cases
         required: true
-        default: "64"
+        default: "512"
         type: string
       smith_modules:
         description: Deterministic wasm-smith modules
@@ -141,8 +141,8 @@ jobs:
         shell: bash
         env:
           REQUESTED_RAW_ITERATIONS: ${{ inputs.raw_iterations || '100000' }}
-          REQUESTED_SNAPSHOT_MUTATIONS: ${{ inputs.snapshot_mutations || '5000' }}
-          REQUESTED_SNAPSHOT_PROPERTIES: ${{ inputs.snapshot_properties || '64' }}
+          REQUESTED_SNAPSHOT_MUTATIONS: ${{ inputs.snapshot_mutations || '25000' }}
+          REQUESTED_SNAPSHOT_PROPERTIES: ${{ inputs.snapshot_properties || '512' }}
           REQUESTED_SMITH_MODULES: ${{ inputs.smith_modules || '128' }}
         run: |
           set -euo pipefail

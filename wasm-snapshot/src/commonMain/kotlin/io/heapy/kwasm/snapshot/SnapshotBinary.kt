@@ -32,6 +32,12 @@ import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.externalizeAny
 import io.heapy.kwasm.externalizedGuestOrNull
 
+private fun String.snapshotUtf8(label: String): ByteArray = try {
+    encodeToByteArray(throwOnInvalidSequence = true)
+} catch (_: CharacterCodingException) {
+    throw SnapshotStateException("$label cannot be encoded as UTF-8")
+}
+
 internal object SnapshotBinary {
     private val magic = byteArrayOf(
         'K'.code.toByte(),
@@ -1113,7 +1119,7 @@ internal object SnapshotBinary {
         }
         val seen = mutableSetOf<String>()
         snapshots.forEach { snapshot ->
-            val idBytes = snapshot.participantId.encodeToByteArray()
+            val idBytes = snapshot.participantId.snapshotUtf8("host participant id")
             if (
                 snapshot.participantId.isBlank() ||
                 '\u0000' in snapshot.participantId ||
@@ -1207,7 +1213,7 @@ private class SnapshotWriter(
     }
 
     fun utf8U16(value: String, maximumBytes: Int, label: String) {
-        val encoded = value.encodeToByteArray()
+        val encoded = value.snapshotUtf8(label)
         if (encoded.size > maximumBytes || encoded.size > 0xFFFF) {
             throw SnapshotStateException(
                 "$label has ${encoded.size} UTF-8 bytes; limit is ${minOf(maximumBytes, 0xFFFF)}",
@@ -1508,10 +1514,11 @@ private class SnapshotReader(
         if (length > maximumBytes) {
             throw SnapshotFormatException("$label length $length exceeds limit $maximumBytes")
         }
-        val raw = bytes(length, label)
+        requireBytes(length, label)
         return try {
-            raw.decodeToString(throwOnInvalidSequence = true)
-        } catch (failure: IllegalArgumentException) {
+            bytes.decodeToString(position, position + length, throwOnInvalidSequence = true)
+                .also { position += length }
+        } catch (failure: CharacterCodingException) {
             throw SnapshotFormatException("$label is not valid UTF-8", failure)
         }
     }
