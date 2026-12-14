@@ -161,25 +161,19 @@ public class ByteArrayWasiInput(bytes: ByteArray) : WasiInput {
 /** Output stream retaining all bytes in memory. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class BufferWasiOutput : WasiOutput {
-    private var contents: ByteArray = ByteArray(0)
+    private val contents = WasiByteBuffer()
 
     public val size: Int get() = contents.size
 
-    public fun bytes(): ByteArray = contents.copyOf()
+    public fun bytes(): ByteArray = contents.bytes()
 
-    public fun text(): String = contents.decodeToString(throwOnInvalidSequence = true)
+    public fun text(): String = contents.text()
 
     public fun clear() {
-        contents = ByteArray(0)
+        contents.resize(0)
     }
 
-    override suspend fun write(bytes: ByteArray): Int {
-        if (bytes.isEmpty()) return 0
-        val previousSize = contents.size
-        contents = contents.copyOf(previousSize + bytes.size)
-        bytes.copyInto(contents, previousSize)
-        return bytes.size
-    }
+    override suspend fun write(bytes: ByteArray): Int = contents.write(contents.size, bytes)
 }
 
 /** Clock source used by `clock_res_get` and `clock_time_get`. */
