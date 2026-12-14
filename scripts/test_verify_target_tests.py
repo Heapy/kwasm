@@ -1,0 +1,41 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from verify_target_tests import verify
+
+
+class TargetTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.task = ":bindgen-runtime:macosArm64Test"
+        self.directory = self.root / "wasm-bindgen-runtime/build/test-results/macosArm64Test"
+        self.directory.mkdir(parents=True)
+
+    def report(self, cases, name="first"):
+        (self.directory / f"TEST-{name}.xml").write_text(f"<testsuite>{cases}</testsuite>")
+
+    def test_require_executed_cases_for_every_target(self):
+        for cases in (None, "", "<testcase><skipped/></testcase>"):
+            with self.subTest(cases=cases):
+                if cases is not None:
+                    self.report(cases)
+                with self.assertRaisesRegex(SystemExit, "no executed tests"):
+                    verify([self.task], self.root)
+        self.report("<testcase/>")
+        with self.assertRaisesRegex(SystemExit, "iosSimulatorArm64Test"):
+            verify([self.task, ":bindgen-runtime:iosSimulatorArm64Test"], self.root)
+
+    def test_count_passing_cases_and_reject_failures(self):
+        self.report("<testcase/><testcase><skipped/></testcase>")
+        self.report("<testcase/>", "second")
+        self.assertEqual(verify(["--continue", self.task], self.root), {self.task: 2})
+        for result in ("error", "failure"):
+            self.report(f"<testcase><{result}/></testcase>", "third")
+            with self.assertRaisesRegex(SystemExit, "failed test"):
+                verify([self.task], self.root)
+
+    def test_compile_only_matrix_entries_need_no_reports(self):
+        self.assertEqual(verify([":core:compileAndroidMain", ":tck:compileTestKotlinLinuxArm64"], self.root), {})
