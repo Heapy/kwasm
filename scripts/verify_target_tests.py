@@ -1,4 +1,4 @@
-"""Check for real test cases in each Native test task from the CI target matrix."""
+"""Check for real test cases in each Android host or Native test task from the CI target matrix."""
 
 from pathlib import Path
 import sys

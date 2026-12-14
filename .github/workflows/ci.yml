@@ -108,15 +108,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Android API 26+ compile
+          - name: Android API 26+ compile and host tests
             runner: ubuntu-24.04
             tasks: >-
+              --continue
               :core:compileAndroidMain
               :snapshot:compileAndroidMain
               :wasi:compileAndroidMain
               :bindgen-api:compileAndroidMain
               :bindgen-runtime:compileAndroidMain
               :tck:compileAndroidMain
+              :core:testAndroidHostTest
+              :snapshot:testAndroidHostTest
+              :wasi:testAndroidHostTest
+              :bindgen-api:testAndroidHostTest
+              :bindgen-runtime:testAndroidHostTest
+              :tck:testAndroidHostTest
 
           - name: Linux x64 tests
             runner: ubuntu-24.04

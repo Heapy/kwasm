@@ -222,7 +222,8 @@ private class I32Planner(
         // with its first row. Keep loop headers and parked calls distinct.
         val mergeEntry = pc == 0 && scope.kind == ControlKind.Block &&
             op != I32Op.CALL && rows.lastOrNull()?.operation?.and(255) == I32Op.ENTER
-        val entry = if (mergeEntry) rows.removeLast() else null
+        // List.removeLast() would require Android API 35 with a recent compile SDK.
+        val entry = if (mergeEntry) rows.removeAt(rows.lastIndex) else null
         val site = entry?.site ?: I32Site(scope, pc, height)
         val total = cost + ((entry?.operation ?: 0) ushr I32Op.COST_SHIFT)
         rows += Row(site, op or (total shl I32Op.COST_SHIFT), dest, left, right, target)
