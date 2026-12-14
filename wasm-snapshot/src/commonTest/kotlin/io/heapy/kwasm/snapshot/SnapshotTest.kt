@@ -14,6 +14,7 @@ import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.PauseHandle
 import io.heapy.kwasm.ResolvedImports
 import io.heapy.kwasm.RuntimeControlKind
+import io.heapy.kwasm.RuntimeHostSnapshot
 import io.heapy.kwasm.RuntimeInstanceSnapshot
 import io.heapy.kwasm.RuntimeMemorySnapshot
 import io.heapy.kwasm.RuntimeStoreSnapshot
@@ -49,6 +50,55 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
 class SnapshotTest {
+    @Test
+    fun malformedUtf8InTheHeaderIsAFormatError() {
+        val target = Instance(snapshotStore(), Module.decode(WatComposer.compose("(module)")), ResolvedImports())
+        val bytes = SnapshotBinary.encode(
+            target, target.store, graphState(target, emptyList()), null, SnapshotLimits(), emptyList(),
+        )
+        // 8-byte magic, format u16, flags u64, length u16, then the runtime version.
+        for (invalid in listOf(0x80, 0xdf, 0xff)) {
+            val changed = bytes.copyOf().also { it[20] = invalid.toByte() }
+            val error = assertFailsWith<SnapshotFormatException> { KwasmSnapshot.inspect(changed) }
+            assertTrue(error.message.orEmpty().contains("runtime version"))
+            assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(changed, target) }
+            assertEquals(StoreStatus.Idle, target.store.status.value)
+        }
+    }
+
+    @Test
+    fun hostParticipantIdentifiersMustRoundTripAsStrictUtf8() {
+        val target = Instance(snapshotStore(), Module.decode(WatComposer.compose("(module)")), ResolvedImports())
+        fun encode(id: String) = SnapshotBinary.encode(
+            target, target.store, graphState(target, emptyList()), null, SnapshotLimits(),
+            listOf(RuntimeHostSnapshot(id, byteArrayOf())),
+        )
+        val id = "host.π.🌏"
+        val bytes = encode(id)
+        val decoded = SnapshotBinary.decode(bytes, null, SnapshotLimits())
+        assertEquals(id, decoded.hostStates.single().participantId)
+        val pattern = id.encodeToByteArray()
+        val offset = (0..bytes.size - pattern.size).first { start ->
+            pattern.indices.all { i -> bytes[start + i] == pattern[i] }
+        }
+        bytes[offset] = 0xff.toByte()
+        val failure = assertFailsWith<SnapshotFormatException> {
+            SnapshotBinary.decode(bytes, null, SnapshotLimits())
+        }
+        assertTrue(failure.message.orEmpty().contains("host participant 0 id"))
+    }
+
+    @Test
+    fun unpairedSurrogatesCannotSilentlyChangeAParticipantId() {
+        val target = Instance(snapshotStore(), Module.decode(WatComposer.compose("(module)")), ResolvedImports())
+        assertFailsWith<SnapshotStateException> {
+            SnapshotBinary.encode(
+                target, target.store, graphState(target, emptyList()), null, SnapshotLimits(),
+                listOf(RuntimeHostSnapshot("host." + 0xd800.toChar(), byteArrayOf())),
+            )
+        }
+    }
+
     @Test
     fun suspendedStateRoundTripsWithExactModuleHashAndExternHooks(): Unit = runBlocking {
         val module = Module.decode(suspendModuleBytes())

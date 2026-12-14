@@ -15,6 +15,33 @@ import kotlin.test.assertTrue
 
 class WasiPathOperationsTest {
     @Test
+    fun invalidGuestPathBytesReturnAnErrnoAndDoNotCreateAPath() {
+        val fs = InMemoryFileSystem()
+        val memory = memory()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/data", fs.root))))
+        wasi.attach(memory)
+        for (invalid in listOf(
+            byteArrayOf(0xff.toByte()),
+            byteArrayOf(0x61, 0xd0.toByte()),
+            byteArrayOf(0xc0.toByte(), 0x80.toByte()),
+            byteArrayOf(0xed.toByte(), 0xa0.toByte(), 0x80.toByte()),
+        )) {
+            memory.store(42, invalid)
+            assertEquals(
+                WasiErrno.ILSEQ.code,
+                call(wasi, "path_create_directory", i32(PREOPEN_FD), i32(42), i32(invalid.size)),
+            )
+        }
+        assertTrue(runPathImmediate { fs.root.readEntries() }.isEmpty())
+        val valid = memory.path(42, "資料.🌏")
+        assertEquals(
+            WasiErrno.SUCCESS.code,
+            call(wasi, "path_create_directory", i32(PREOPEN_FD), i32(42), i32(valid.length)),
+        )
+        assertTrue(fs.exists("資料.🌏"))
+    }
+
+    @Test
     fun preview1PathFamilyMutatesAndReportsInMemoryFilesystem() {
         val fileSystem = InMemoryFileSystem()
         fileSystem.writeFile("source.txt", "payload".encodeToByteArray())

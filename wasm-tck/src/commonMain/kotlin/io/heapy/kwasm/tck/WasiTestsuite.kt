@@ -460,7 +460,7 @@ private fun decodeOutput(
 ): String =
     try {
         bytes.decodeToString(throwOnInvalidSequence = true)
-    } catch (_: IllegalArgumentException) {
+    } catch (_: CharacterCodingException) {
         failures += "$name was not valid UTF-8 (${bytes.size} byte(s))"
         ""
     }
