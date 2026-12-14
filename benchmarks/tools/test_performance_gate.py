@@ -1,4 +1,5 @@
 import copy
+import os
 import pathlib
 import tempfile
 import unittest
@@ -71,6 +72,19 @@ def paired_external_normalized(target="jvm", kwasm_score=2.0, chasm_score=1.0):
 
 
 class PerformanceGateTest(unittest.TestCase):
+    def test_latest_report_uses_write_time_after_reusing_a_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            reused = root / "2026-01-01T10.00" / "jvm.json"
+            old = root / "2026-01-01T11.00" / "jvm.json"
+            other = root / "2026-01-01T12.00" / "linuxX64.json"
+            for file, modified in ((old, 100), (reused, 200), (other, 300)):
+                file.parent.mkdir()
+                file.write_text("[]", encoding="utf-8")
+                os.utime(file, (modified, modified))
+            self.assertEqual(reused, performance_gate._latest_target_report(root, "jvm"))
+            self.assertEqual(other, performance_gate._latest_target_report(root, "linuxX64"))
+
     def test_latest_target_report_uses_timestamp_directory_order(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
@@ -157,6 +171,43 @@ class PerformanceGateTest(unittest.TestCase):
         self.assertFalse(advisory["gates"][2]["encodeTargetMet"])
         self.assertTrue(strict_failed)
         self.assertEqual("fail", strict["gates"][2]["status"])
+
+    def test_explicit_baseline_requires_a_comparable_complete_run(self):
+        for error, change in (
+            ("runtime", lambda b: b.update(runtime="chasm")),
+            ("target", lambda b: b.update(target="linuxX64")),
+            ("missing", lambda b: b["measurements"].pop()),
+            ("missing", lambda b: b["measurements"][0].update(name="unrelated")),
+        ):
+            with self.subTest(error=error):
+                baseline = normalized()
+                change(baseline)
+                with self.assertRaisesRegex(performance_gate.GateInputError, error):
+                    performance_gate.verify_report(
+                        normalized(),
+                        baseline=baseline,
+                        external_comparisons=None,
+                        max_regression_percent=10.0,
+                        enforce_snapshot_target=False,
+                    )
+
+    def test_self_history_compares_every_row_and_flags_a_removed_workload(self):
+        current = normalized()
+        result, failed = performance_gate.verify_report(
+            current, baseline=copy.deepcopy(current), external_comparisons=None,
+            max_regression_percent=10.0, enforce_snapshot_target=False,
+        )
+        history = result["gates"][3]
+        self.assertFalse(failed)
+        self.assertTrue(history["enforced"])
+        self.assertEqual(len(current["measurements"]), len(history["comparisons"]))
+        baseline = copy.deepcopy(current)
+        baseline["measurements"].append(dict(current["measurements"][0], name="old-workload"))
+        with self.assertRaisesRegex(performance_gate.GateInputError, "old-workload"):
+            performance_gate.verify_report(
+                current, baseline=baseline, external_comparisons=None,
+                max_regression_percent=10.0, enforce_snapshot_target=False,
+            )
 
     def test_self_history_rejects_regressions(self):
         current = normalized()
