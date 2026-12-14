@@ -201,6 +201,51 @@ class SnapshotTest {
     }
 
     @Test
+    fun aStaleRestorePreservesNewFuelBeforeAndDuringHostCommit(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose(straightLineModuleWat()))
+        val source = Instance(snapshotStore(), module, ResolvedImports())
+        source.store.registerHostSnapshotParticipant(
+            source,
+            snapshotParticipant("test.refuel") { HostSnapshotRestore {} },
+        )
+        val pause = source.store.requestPause()
+        val invocation = async { source.invoke("run") }
+        val encoded = try {
+            pause.awaitPaused()
+            source.store.awaitSnapshotCapturable()
+            KwasmSnapshot.capture(source)
+        } finally {
+            invocation.cancelAndJoin()
+        }
+
+        for (refuelAtCommit in listOf(false, true)) {
+            val target = Instance(snapshotStore(), module, ResolvedImports())
+            val initialFuel = target.store.fuel
+            var committed = false
+            target.store.registerHostSnapshotParticipant(
+                target,
+                snapshotParticipant("test.refuel") {
+                    if (!refuelAtCommit) target.store.controller.addFuel(7)
+                    HostSnapshotRestore {
+                        committed = true
+                        if (refuelAtCommit) target.store.addFuel(7)
+                    }
+                },
+            )
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(encoded, target) }
+            assertEquals(refuelAtCommit, committed)
+            assertFalse(target.store.hasRestoredExecution)
+            assertEquals(initialFuel + 7, target.store.fuel)
+            if (refuelAtCommit) {
+                assertTrue(target.store.poisoned)
+            } else {
+                assertEquals(StoreStatus.Idle, target.store.status.value)
+                assertEquals(listOf(Value.I32(42)), target.invoke("run"))
+            }
+        }
+    }
+
+    @Test
     fun initialEntryPauseResumesTheUnexecutedRootInstruction(): Unit = runBlocking {
         assertPauseSnapshotMatchesUninterrupted(
             wat = straightLineModuleWat(),

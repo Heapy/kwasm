@@ -76,6 +76,7 @@ public class Interpreter : ResumableMachine {
                 entryCheckpoint = true,
             )
             run(store)
+            store.checkPendingCancellation()
             val results = store.valueStack.toList()
             if (results.size != type.results.size) {
                 throw ExecutionTrap(
@@ -114,8 +115,7 @@ public class Interpreter : ResumableMachine {
                 store.frames.firstOrNull()?.type?.results
                     ?: pending?.let { instance.functionType(it.functionIndex).results }
                     ?: emptyList()
-            store.job.ensureActive()
-            currentCoroutineContext().ensureActive()
+            store.ensureInvocationActive()
             if (pending != null) {
                 // The original call already paid its fuel and took its checkpoint.
                 // Honor a new pause before replaying any host side effects.
@@ -128,6 +128,7 @@ public class Interpreter : ResumableMachine {
                 )
             }
             run(store)
+            store.checkPendingCancellation()
             val results = store.valueStack.toList()
             if (results.size != rootResultTypes.size) {
                 throw ExecutionTrap(
@@ -2159,6 +2160,7 @@ public class Interpreter : ResumableMachine {
                 store.enterHostImport(instance, functionIndex, arguments)
             }
             store.config.listener?.onCallStarted(instance, functionIndex, arguments)
+            store.checkPendingCancellation()
             val results =
                 try {
                     instance.callHost(functionIndex, arguments)
@@ -2171,6 +2173,9 @@ public class Interpreter : ResumableMachine {
                 } finally {
                     store.leaveHostImport()
                 }
+            // A host can cancel and return synchronously. An exported host
+            // function or tail call might never reach another guest checkpoint.
+            store.checkPendingCancellation()
             requireResults(instance, type, results, functionIndex)
             store.ensureHostResultCapacity(results.size)
             for (result in results) {

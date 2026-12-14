@@ -29,12 +29,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 
 class SuspensionSemanticsTest {
     @Test
@@ -56,6 +63,120 @@ class SuspensionSemanticsTest {
         third.resume()
         signals.invocationCancelled = false
         assertTrue(signals.pending && !signals.pause && signals.storeCancelled)
+    }
+
+    @Test
+    fun aNewHandleCanObserveAnAlreadyParkedGuest(): Unit = runBlocking {
+        val store = Store()
+        val instance = Instance(store, constantModule(), ResolvedImports())
+        val first = store.requestPause()
+        val invocation = async { instance.invoke("value") }
+        try {
+            withTimeout(5_000) {
+                first.awaitPaused()
+                val newest = store.requestPause()
+                newest.awaitPaused()
+                first.resume()
+                assertEquals(StoreStatus.Paused, store.status.value)
+                assertTrue(store.controller.hasPauseRequest())
+                newest.resume()
+                assertEquals(listOf(Value.I32(7)), invocation.await())
+                assertTrue(!store.controller.hasPauseRequest())
+            }
+        } finally {
+            invocation.cancel()
+        }
+    }
+
+    @Test
+    fun resumingAnOlderPauseCannotLetAHostCallRunPastTheNewerPause(): Unit = runBlocking {
+        val store = Store()
+        val type = FuncType(emptyList(), listOf(ValType.I32))
+        var calls = 0
+        val instance = Instance(
+            store,
+            importedFunctionModule(type),
+            ResolvedImports(functions = listOf(HostImport(type) {
+                calls++
+                listOf(Value.I32(2))
+            })),
+        )
+        val first = store.requestPause()
+        val invocation = async { instance.invoke("host") }
+        try {
+            withTimeout(5_000) {
+                first.awaitPaused()
+                val second = store.controller.requestPause()
+                first.resume()
+                yield()
+                assertEquals(0, calls)
+                assertEquals(StoreStatus.Paused, store.status.value)
+                second.awaitPaused()
+                second.resume()
+                assertEquals(listOf(Value.I32(2)), invocation.await())
+                assertEquals(1, calls)
+            }
+        } finally {
+            invocation.cancel()
+        }
+    }
+
+    @Test
+    fun aWithdrawnPauseCannotWaitForAnUnrelatedFutureCheckpoint(): Unit = runBlocking {
+        val store = Store()
+        val first = store.requestPause()
+        first.resume()
+        withTimeout(5_000) {
+            val failure = assertFailsWith<IllegalStateException> { first.awaitPaused() }
+            assertTrue("resumed" in failure.message.orEmpty())
+        }
+        assertTrue(!store.controller.hasPauseRequest())
+    }
+
+    @Test
+    fun endingTheStoreLifetimeReleasesPendingPauseObservers(): Unit = runBlocking {
+        val store = Store()
+        val handle = store.requestPause()
+        val observer = async(start = CoroutineStart.UNDISPATCHED) {
+            assertFailsWith<IllegalStateException> { handle.awaitPaused() }
+        }
+        try {
+            store.cancel()
+            val failure = withTimeout(5_000) { observer.await() }
+            assertTrue("lifetime" in failure.message.orEmpty())
+            assertFailsWith<IllegalStateException> { store.requestPause() }
+            handle.resume()
+            assertTrue(!store.controller.hasPauseRequest())
+            assertTrue(store.controller.signals.storeCancelled)
+        } finally {
+            observer.cancel()
+        }
+    }
+
+    @Test
+    fun concurrentPauseUpdatesPreserveCancellationAndReleaseEveryGeneration(): Unit = runBlocking {
+        val controller = Store().controller
+        val signals = controller.signals
+        signals.invocationCancelled = true
+        val start = CompletableDeferred<Unit>()
+        val writers = List(8) {
+            async(Dispatchers.Default) {
+                start.await()
+                repeat(256) {
+                    val previous = controller.requestPause()
+                    val current = controller.requestPause()
+                    previous.resume()
+                    current.resume()
+                    previous.resume()
+                    assertTrue(signals.invocationCancelled)
+                }
+            }
+        }
+        start.complete(Unit)
+        writers.forEach { it.await() }
+        assertTrue(!controller.hasPauseRequest())
+        signals.invocationCancelled = false
+        assertTrue(!signals.pending)
     }
 
     @Test
@@ -175,6 +296,147 @@ class SuspensionSemanticsTest {
         )
         assertEquals(StoreStatus.Poisoned, store.status.value)
         assertFailsWith<PoisonedStoreException> { instance.invoke("host") }
+    }
+
+    @Test
+    fun cancellingTheStoreWakesDirectInvocationsWaitingForFuel(): Unit = runBlocking {
+        val store = Store(
+            StoreConfig(
+                fuelEnabled = true,
+                initialFuel = 0,
+                fuelExhaustionPolicy = FuelExhaustionPolicy.Suspend,
+            ),
+        )
+        val instance = Instance(store, constantModule(), ResolvedImports())
+        assertLifetimeCancellation(store, StoreStatus.WaitingForFuel, store::cancel) {
+            instance.invoke("value")
+        }
+    }
+
+    @Test
+    fun cancellingTheStoreParentWakesAnUnrelatedPausedCaller(): Unit = runBlocking {
+        val parent = Job()
+        val store = Store(parentContext = parent)
+        val instance = Instance(store, constantModule(), ResolvedImports())
+        store.requestPause()
+        assertLifetimeCancellation(store, StoreStatus.Paused, { parent.cancel() }) {
+            instance.invoke("value")
+        }
+    }
+
+    @Test
+    fun cancellingTheStoreStopsASuspendedHostImportAndRunsCleanup(): Unit = runBlocking {
+        val store = Store()
+        val type = FuncType(emptyList(), listOf(ValType.I32))
+        val cleanup = CompletableDeferred<Unit>()
+        val instance = Instance(
+            store,
+            importedFunctionModule(type),
+            ResolvedImports(
+                functions = listOf(
+                    HostImport(type) {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            cleanup.complete(Unit)
+                        }
+                    },
+                ),
+            ),
+        )
+        assertLifetimeCancellation(store, StoreStatus.InHostImport, store::cancel) {
+            instance.invoke("host")
+        }
+        assertTrue(cleanup.isCompleted)
+        assertEquals(null, store.pendingImport)
+    }
+
+    @Test
+    fun aHostThatCancelsBeforeReturningCannotCompleteTheInvocation(): Unit = runBlocking {
+        for (cancelStore in listOf(false, true)) {
+            val store = Store()
+            val type = FuncType(emptyList(), listOf(ValType.I32))
+            val instance = Instance(
+                store,
+                importedFunctionModule(type),
+                ResolvedImports(
+                    functions = listOf(
+                        HostImport(type) {
+                            if (cancelStore) store.cancel() else currentCoroutineContext()[Job]!!.cancel()
+                            listOf(Value.I32(1))
+                        },
+                    ),
+                ),
+            )
+            assertFailsWith<CancellationException> { instance.invoke("host") }
+            currentCoroutineContext().ensureActive()
+            assertTrue(store.poisoned)
+            assertEquals(null, store.pendingImport)
+        }
+    }
+
+    @Test
+    fun cancellationAtTheLastGuestReturnStillPoisonsTheStore(): Unit = runBlocking {
+        val listener = object : ExecutionListener {
+            override fun onCallFinished(instance: Instance, functionIndex: Int, results: List<Value>) {
+                instance.store.cancel()
+            }
+        }
+        val store = Store(StoreConfig(listener = listener))
+        val instance = Instance(store, constantModule(), ResolvedImports())
+        assertFailsWith<CancellationException> { instance.invoke("value") }
+        assertTrue(store.poisoned)
+        currentCoroutineContext().ensureActive()
+    }
+
+    @Test
+    fun cancellationAtHostEntryPreventsSynchronousSideEffects(): Unit = runBlocking {
+        val listener = object : ExecutionListener {
+            override fun onCallStarted(instance: Instance, functionIndex: Int, arguments: List<Value>) {
+                instance.store.cancel()
+            }
+        }
+        val store = Store(StoreConfig(listener = listener))
+        val type = FuncType(emptyList(), listOf(ValType.I32))
+        var calls = 0
+        val instance = Instance(
+            store,
+            importedFunctionModule(type),
+            ResolvedImports(functions = listOf(HostImport(type) {
+                calls++
+                listOf(Value.I32(1))
+            })),
+        )
+        assertFailsWith<CancellationException> { instance.invoke("host") }
+        assertEquals(0, calls)
+        assertTrue(store.poisoned)
+        currentCoroutineContext().ensureActive()
+    }
+
+    private suspend fun assertLifetimeCancellation(
+        store: Store,
+        parked: StoreStatus,
+        cancelLifetime: () -> Unit,
+        invoke: suspend () -> List<Value>,
+    ) = coroutineScope {
+        val caller = async {
+            assertFailsWith<CancellationException> { invoke() }
+            // The caller belongs to a different job and must be able to continue.
+            currentCoroutineContext().ensureActive()
+            42
+        }
+        try {
+            withTimeout(5_000) {
+                store.status.first { it == parked }
+                withContext(Dispatchers.Default) { cancelLifetime() }
+                assertEquals(42, caller.await())
+            }
+            assertEquals(StoreStatus.Poisoned, store.status.value)
+            assertFailsWith<PoisonedStoreException> { invoke() }
+        } finally {
+            caller.cancel()
+        }
+        Unit
     }
 
     @Test

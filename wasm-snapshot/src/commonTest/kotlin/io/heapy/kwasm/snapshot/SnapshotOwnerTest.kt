@@ -16,6 +16,8 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -138,6 +140,33 @@ class SnapshotOwnerTest {
             assertContentEquals(bytes, KwasmSnapshot.capture(target))
             assertEquals(listOf(Value.I32(if (action == "nested") 42 else 41)), target.resume())
             assertEquals(listOf(Value.I32(7)), other.invoke("other"))
+        }
+    }
+
+    @Test
+    fun cancellingTheStoreWakesAReplayedPendingImport(): Unit = runBlocking {
+        val bytes = snapshot("nested")
+        val entered = CompletableDeferred<Unit>()
+        val store = store()
+        val target = Instance(store, module, ResolvedImports(functions = listOf(
+            HostImport(module.functionType(0)) {
+                entered.complete(Unit)
+                awaitCancellation()
+            },
+        )))
+        KwasmSnapshot.restore(bytes, target)
+        val caller = async { target.resume() }
+        try {
+            withTimeout(5_000) {
+                entered.await()
+                store.cancel()
+                caller.join()
+                assertFailsWith<CancellationException> { caller.await() }
+                assertEquals(StoreStatus.Poisoned, store.status.value)
+                assertEquals(null, store.pendingImport)
+            }
+        } finally {
+            caller.cancelAndJoin()
         }
     }
 
