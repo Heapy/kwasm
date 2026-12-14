@@ -169,37 +169,21 @@ internal object SnapshotBinary {
         writer.section(SECTION_TABLES) {
             u32(state.instance.tables.size)
             state.instance.tables.forEachIndexed { tableIndex, table ->
-                val values = table.values()
-                u32(values.size)
-                values.forEachIndexed { index, value ->
-                    value(value, "table $tableIndex element $index", externs, graph)
-                }
+                values(table.values(), "table $tableIndex element", externs, graph)
             }
         }
         writer.section(SECTION_GLOBALS) {
-            val values = state.instance.globals()
-            u32(values.size)
-            values.forEachIndexed { index, value ->
-                value(value, "global $index", externs, graph)
-            }
+            values(state.instance.globals(), "global", externs, graph)
         }
         writer.section(SECTION_VALUE_STACK) {
-            val values = state.valueStack()
-            u32(values.size)
-            values.forEachIndexed { index, value ->
-                value(value, "value stack slot $index", externs, graph)
-            }
+            values(state.valueStack(), "value stack slot", externs, graph)
         }
         writer.section(SECTION_FRAMES) {
             u32(state.frames.size)
             state.frames.forEachIndexed { frameIndex, frame ->
                 u32(frame.functionIndex)
                 u32(frame.stackBase)
-                val locals = frame.locals()
-                u32(locals.size)
-                locals.forEachIndexed { localIndex, value ->
-                    value(value, "frame $frameIndex local $localIndex", externs, graph)
-                }
+                values(frame.locals(), "frame $frameIndex local", externs, graph)
                 u32(frame.controls.size)
                 frame.controls.forEach { control ->
                     u8(control.kind.ordinal)
@@ -226,11 +210,7 @@ internal object SnapshotBinary {
             u8(if (pending == null) 0 else 1)
             if (pending != null) {
                 u32(pending.functionIndex)
-                val arguments = pending.arguments()
-                u32(arguments.size)
-                arguments.forEachIndexed { index, value ->
-                    value(value, "pending import argument $index", externs, graph)
-                }
+                values(pending.arguments(), "pending import argument", externs, graph)
             }
         }
         writer.section(SECTION_SEGMENTS) {
@@ -249,10 +229,7 @@ internal object SnapshotBinary {
                 for (segmentIndex in elements.keys.sorted()) {
                     val segment = elements.getValue(segmentIndex)
                     u32(segmentIndex)
-                    u32(segment.size)
-                    segment.values().forEachIndexed { index, ref ->
-                        value(ref, "element segment $segmentIndex slot $index", externs, graph)
-                    }
+                    values(segment.values(), "element segment $segmentIndex slot", externs, graph)
                 }
             }
         }
@@ -571,14 +548,10 @@ internal object SnapshotBinary {
                     "total table elements $totalElements exceed limit ${limits.maxTableElements}",
                 )
             }
+            val prefix = "table $tableIndex element"
             val values = ArrayList<Value.Ref>(elementCount)
             repeat(elementCount) { elementIndex ->
-                val value = reader.value(
-                    "table $tableIndex element $elementIndex",
-                    externs,
-                    graph,
-                    limits,
-                )
+                val value = reader.value(prefix, externs, graph, limits, index = elementIndex)
                 values += value as? Value.Ref
                     ?: throw SnapshotFormatException(
                         "table $tableIndex element $elementIndex is not a reference",
@@ -601,7 +574,7 @@ internal object SnapshotBinary {
         val count = reader.count(label, maximum, 1)
         val values = ArrayList<Value>(count)
         repeat(count) { index ->
-            values += reader.value("$label $index", externs, graph, limits)
+            values += reader.value(label, externs, graph, limits, index = index)
         }
         reader.requireEof("$label section")
         return values
@@ -626,14 +599,10 @@ internal object SnapshotBinary {
                 1,
             )
             remainingLocals -= localCount
+            val prefix = "frame $frameIndex local"
             val locals = ArrayList<Value>(localCount)
             repeat(localCount) { localIndex ->
-                locals += reader.value(
-                    "frame $frameIndex local $localIndex",
-                    externs,
-                    graph,
-                    limits,
-                )
+                locals += reader.value(prefix, externs, graph, limits, index = localIndex)
             }
             val controlCount = reader.count(
                 "frame $frameIndex control",
@@ -742,12 +711,7 @@ internal object SnapshotBinary {
             val count = reader.count("pending import argument", limits.maxValues, 1)
             val arguments = ArrayList<Value>(count)
             repeat(count) { index ->
-                arguments += reader.value(
-                    "pending import argument $index",
-                    externs,
-                    graph,
-                    limits,
-                )
+                arguments += reader.value("pending import argument", externs, graph, limits, index = index)
             }
             RuntimePendingImportSnapshot(functionIndex, arguments)
         } else {
@@ -885,13 +849,9 @@ internal object SnapshotBinary {
 
         val graph = DecodedGraph(descriptors)
         descriptors.forEachIndexed { nodeIndex, node ->
+            val prefix = "heap node $nodeIndex value"
             repeat(valueCounts[nodeIndex]) { valueIndex ->
-                node.values += reader.value(
-                    "heap node $nodeIndex value $valueIndex",
-                    externs,
-                    graph,
-                    limits,
-                )
+                node.values += reader.value(prefix, externs, graph, limits, index = valueIndex)
             }
         }
         reader.requireEof("heap graph section")
@@ -937,10 +897,10 @@ internal object SnapshotBinary {
                 val size = reader.count("element segment $index value", remaining, 1)
                 if (size == 0) throw SnapshotFormatException("empty live element segment $index")
                 remaining -= size
+                val prefix = "element segment $index slot"
                 val refs = List(size) { slot ->
-                    val label = "element segment $index slot $slot"
-                    reader.value(label, externs, graph, limits) as? Value.Ref
-                        ?: throw SnapshotFormatException("$label is not a reference")
+                    reader.value(prefix, externs, graph, limits, index = slot) as? Value.Ref
+                        ?: throw SnapshotFormatException("$prefix $slot is not a reference")
                 }
                 values[index] = RuntimeTableSnapshot(refs)
             }
@@ -1175,6 +1135,11 @@ internal object SnapshotBinary {
     )
 }
 
+// Only materialize individual slot labels for diagnostics and reference hooks.
+// Non-indexed labels (e.g. nested conversions) already contain the complete path.
+private fun valuePath(prefix: String, index: Int): String =
+    if (index < 0) prefix else "$prefix $index"
+
 private class SnapshotWriter(
     private val maximumSize: Int,
     private val maximumSectionSize: Int,
@@ -1263,14 +1228,25 @@ private class SnapshotWriter(
         patchU64(lengthPosition, payloadSize.toULong())
     }
 
+    fun values(values: List<Value>, prefix: String, externs: ExternEncoder, graph: SnapshotGraphEncoder) {
+        u32(values.size)
+        valuePayload(values, prefix, externs, graph)
+    }
+
+    // Heap node counts are written together before any payloads.
+    fun valuePayload(values: List<Value>, prefix: String, externs: ExternEncoder, graph: SnapshotGraphEncoder) {
+        values.forEachIndexed { index, value -> value(value, prefix, externs, graph, index = index) }
+    }
+
     fun value(
         value: Value,
-        path: String,
+        prefix: String,
         externs: ExternEncoder,
         graph: SnapshotGraphEncoder,
         nesting: Int = 0,
+        index: Int = -1,
     ) {
-        graph.checkReferenceNesting(nesting, path)
+        if (nesting != 0) graph.checkReferenceNesting(nesting, prefix)
         when (value) {
             is Value.I32 -> {
                 u8(0)
@@ -1293,7 +1269,7 @@ private class SnapshotWriter(
             is Value.V128 -> {
                 if (value.bytes.size != 16) {
                     throw SnapshotStateException(
-                        "$path has a v128 payload of ${value.bytes.size} bytes; expected 16",
+                        "${valuePath(prefix, index)} has a v128 payload of ${value.bytes.size} bytes; expected 16",
                     )
                 }
                 u8(4)
@@ -1329,11 +1305,13 @@ private class SnapshotWriter(
                     }
                     is Value.Ref.Gc -> {
                         u8(13)
-                        u32(graph.idOf(checkNotNull(guest.value), path))
+                        u32(graph.idOf(checkNotNull(guest.value), valuePath(prefix, index)))
                         return
                     }
                     null -> Unit
-                    else -> throw SnapshotStateException("$path contains an invalid externalized guest reference")
+                    else -> throw SnapshotStateException(
+                        "${valuePath(prefix, index)} contains an invalid externalized guest reference",
+                    )
                 }
                 u8(8)
                 val hostValue = value.value
@@ -1353,7 +1331,7 @@ private class SnapshotWriter(
                     u8(0)
                 } else {
                     u8(1)
-                    u32(graph.idOf(objectValue, path))
+                    u32(graph.idOf(objectValue, valuePath(prefix, index)))
                 }
             }
             is Value.Ref.Exn -> {
@@ -1363,14 +1341,14 @@ private class SnapshotWriter(
                     u8(0)
                 } else {
                     u8(1)
-                    u32(graph.idOf(exception, path))
+                    u32(graph.idOf(exception, valuePath(prefix, index)))
                 }
             }
             is Value.Ref.AnyExtern -> {
                 u8(11)
                 value(
                     value.external,
-                    "$path converted externref",
+                    "${valuePath(prefix, index)} converted externref",
                     externs,
                     graph,
                     nesting + 1,
@@ -1435,7 +1413,9 @@ private class SnapshotReader(
     private var position: Int = start
     private val remaining: Int get() = end - position
 
-    fun u8(label: String): Int {
+    fun u8(label: String): Int = readU8 { label }
+
+    private inline fun readU8(label: () -> String): Int {
         requireBytes(1, label)
         return bytes[position++].toInt() and 0xFF
     }
@@ -1455,7 +1435,9 @@ private class SnapshotReader(
         return value
     }
 
-    fun u32(label: String): UInt {
+    fun u32(label: String): UInt = readU32 { label }
+
+    private inline fun readU32(label: () -> String): UInt {
         requireBytes(4, label)
         var value = 0u
         repeat(4) { shift ->
@@ -1482,7 +1464,9 @@ private class SnapshotReader(
         return Value.Ref.I31(integer)
     }
 
-    fun u64(label: String): ULong {
+    fun u64(label: String): ULong = readU64 { label }
+
+    private inline fun readU64(label: () -> String): ULong {
         requireBytes(8, label)
         var value = 0uL
         repeat(8) { shift ->
@@ -1568,104 +1552,112 @@ private class SnapshotReader(
     }
 
     fun value(
-        path: String,
+        prefix: String,
         externs: ExternDecoder,
         graph: DecodedGraph,
         limits: SnapshotLimits,
         nesting: Int = 0,
+        index: Int = -1,
     ): Value {
         if (nesting > limits.maxReferenceNesting) {
             throw SnapshotFormatException(
-                "$path reference nesting $nesting exceeds limit ${limits.maxReferenceNesting}",
+                "${valuePath(prefix, index)} reference nesting $nesting exceeds limit ${limits.maxReferenceNesting}",
             )
         }
-        return when (val tag = u8("$path value tag")) {
-        0 -> Value.I32(i32("$path i32"))
-        1 -> Value.I64(i64("$path i64"))
-        2 -> {
-            val value = Float.fromBits(i32("$path f32"))
-            Value.F32(if (value.isNaN()) Float.fromBits(0x7FC0_0000) else value)
+        val tag = readU8 { "${valuePath(prefix, index)} value tag" }
+        when (tag) {
+            0 -> return Value.I32(readU32 { "${valuePath(prefix, index)} i32" }.toInt())
+            1 -> return Value.I64(readU64 { "${valuePath(prefix, index)} i64" }.toLong())
+            2 -> {
+                val value = Float.fromBits(readU32 { "${valuePath(prefix, index)} f32" }.toInt())
+                return Value.F32(if (value.isNaN()) Float.fromBits(0x7FC0_0000) else value)
+            }
+            3 -> {
+                val value = Double.fromBits(readU64 { "${valuePath(prefix, index)} f64" }.toLong())
+                return Value.F64(if (value.isNaN()) Double.fromBits(0x7FF8_0000_0000_0000L) else value)
+            }
+            5 -> {
+                val functionIndex = readU32 { "${valuePath(prefix, index)} funcref" }.toInt()
+                return if (functionIndex == -1) Value.NULL_FUNC else Value.Ref.Func(functionIndex)
+            }
         }
-        3 -> {
-            val value = Double.fromBits(i64("$path f64"))
-            Value.F64(
-                if (value.isNaN()) Double.fromBits(0x7FF8_0000_0000_0000L) else value,
-            )
-        }
-        4 -> Value.V128(bytes(16, "$path v128"))
-        5 -> Value.Ref.Func(i32("$path funcref"))
-        6 -> {
-            if (!boolean("$path externref presence")) {
-                Value.NULL_EXTERN
-            } else {
-                val keyLength = int("$path externref key length")
-                if (keyLength > limits.maxExternKeyBytes) {
-                    throw SnapshotFormatException(
-                        "$path externref key length $keyLength exceeds limit ${limits.maxExternKeyBytes}",
-                    )
+        val path = valuePath(prefix, index)
+        return when (tag) {
+            4 -> Value.V128(bytes(16, "$path v128"))
+            6 -> {
+                if (!boolean("$path externref presence")) {
+                    Value.NULL_EXTERN
+                } else {
+                    val keyLength = int("$path externref key length")
+                    if (keyLength > limits.maxExternKeyBytes) {
+                        throw SnapshotFormatException(
+                            "$path externref key length $keyLength exceeds limit ${limits.maxExternKeyBytes}",
+                        )
+                    }
+                    val key = bytes(keyLength, "$path externref key")
+                    Value.Ref.Extern(externs.rehydrate(key, path))
                 }
-                val key = bytes(keyLength, "$path externref key")
-                Value.Ref.Extern(externs.rehydrate(key, path))
             }
-        }
-        7 -> i31("$path i31ref")
-        8 -> {
-            if (!boolean("$path host externref presence")) {
-                Value.Ref.Host(null)
-            } else {
-                val keyLength = int("$path host externref key length")
-                if (keyLength > limits.maxExternKeyBytes) {
-                    throw SnapshotFormatException(
-                        "$path host externref key length $keyLength exceeds limit " +
-                            limits.maxExternKeyBytes,
-                    )
+            7 -> i31("$path i31ref")
+            8 -> {
+                if (!boolean("$path host externref presence")) {
+                    Value.Ref.Host(null)
+                } else {
+                    val keyLength = int("$path host externref key length")
+                    if (keyLength > limits.maxExternKeyBytes) {
+                        throw SnapshotFormatException(
+                            "$path host externref key length $keyLength exceeds limit " +
+                                limits.maxExternKeyBytes,
+                        )
+                    }
+                    val key = bytes(keyLength, "$path host externref key")
+                    Value.Ref.Host(externs.rehydrateHost(key, path))
                 }
-                val key = bytes(keyLength, "$path host externref key")
-                Value.Ref.Host(externs.rehydrateHost(key, path))
             }
-        }
-        9 -> {
-            if (!boolean("$path GC reference presence")) {
-                Value.NULL_GC
-            } else {
-                Value.Ref.Gc(graph.gc(int("$path GC object id"), path))
+            9 -> {
+                if (!boolean("$path GC reference presence")) {
+                    Value.NULL_GC
+                } else {
+                    Value.Ref.Gc(graph.gc(int("$path GC object id"), path))
+                }
             }
-        }
-        10 -> {
-            if (!boolean("$path exception reference presence")) {
-                Value.NULL_EXN
-            } else {
-                Value.Ref.Exn(graph.exception(int("$path exception id"), path))
+            10 -> {
+                if (!boolean("$path exception reference presence")) {
+                    Value.NULL_EXN
+                } else {
+                    Value.Ref.Exn(graph.exception(int("$path exception id"), path))
+                }
             }
-        }
-        11 -> {
-            val external = value(
-                "$path converted externref",
-                externs,
-                graph,
-                limits,
-                nesting + 1,
-            ) as? Value.Ref ?: throw SnapshotFormatException(
-                "$path converted externref payload is not a reference",
-            )
-            Value.Ref.AnyExtern(external)
-        }
-        12 -> {
-            graph.hasExternalizedGuestRefs = true
-            i31("$path externalized i31").externalizeAny()
-        }
-        13 -> {
-            graph.hasExternalizedGuestRefs = true
-            Value.Ref.Gc(graph.gc(int("$path externalized GC object id"), path)).externalizeAny()
-        }
-        else -> throw SnapshotFormatException("$path has unknown value tag $tag")
+            11 -> {
+                val external = value(
+                    "$path converted externref",
+                    externs,
+                    graph,
+                    limits,
+                    nesting + 1,
+                ) as? Value.Ref ?: throw SnapshotFormatException(
+                    "$path converted externref payload is not a reference",
+                )
+                Value.Ref.AnyExtern(external)
+            }
+            12 -> {
+                graph.hasExternalizedGuestRefs = true
+                i31("$path externalized i31").externalizeAny()
+            }
+            13 -> {
+                graph.hasExternalizedGuestRefs = true
+                Value.Ref.Gc(graph.gc(int("$path externalized GC object id"), path)).externalizeAny()
+            }
+            else -> throw SnapshotFormatException("$path has unknown value tag $tag")
         }
     }
 
-    private fun requireBytes(length: Int, label: String) {
+    private fun requireBytes(length: Int, label: String) = requireBytes(length) { label }
+
+    private inline fun requireBytes(length: Int, label: () -> String) {
         if (length < 0 || length > remaining) {
             throw SnapshotFormatException(
-                "truncated $label at byte $position: need $length bytes, have $remaining",
+                "truncated ${label()} at byte $position: need $length bytes, have $remaining",
             )
         }
     }
@@ -1716,20 +1708,12 @@ private class SnapshotGraphEncoder(
 
     fun scan(state: RuntimeStoreSnapshot) {
         state.instance.tables.forEachIndexed { tableIndex, table ->
-            table.values().forEachIndexed { index, value ->
-                scanValue(value, "table $tableIndex element $index", 0)
-            }
+            scanValues(table.values(), "table $tableIndex element")
         }
-        state.instance.globals().forEachIndexed { index, value ->
-            scanValue(value, "global $index", 0)
-        }
-        state.valueStack().forEachIndexed { index, value ->
-            scanValue(value, "value stack slot $index", 0)
-        }
+        scanValues(state.instance.globals(), "global")
+        scanValues(state.valueStack(), "value stack slot")
         state.frames.forEachIndexed { frameIndex, frame ->
-            frame.locals().forEachIndexed { index, value ->
-                scanValue(value, "frame $frameIndex local $index", 0)
-            }
+            scanValues(frame.locals(), "frame $frameIndex local")
             frame.controls.forEachIndexed { controlIndex, control ->
                 control.caughtException?.let { exception ->
                     scanValue(
@@ -1740,22 +1724,16 @@ private class SnapshotGraphEncoder(
                 }
             }
         }
-        state.pendingImport?.arguments()?.forEachIndexed { index, value ->
-            scanValue(value, "pending import argument $index", 0)
-        }
+        state.pendingImport?.let { scanValues(it.arguments(), "pending import argument") }
 
         for ((segmentIndex, segment) in state.instance.elementValues) {
-            segment.values().forEachIndexed { index, value ->
-                scanValue(value, "element segment $segmentIndex slot $index", 0)
-            }
+            scanValues(segment.values(), "element segment $segmentIndex slot")
         }
 
         var nodeIndex = 0
         while (nodeIndex < nodes.size) {
             val node = nodes[nodeIndex]
-            node.values.forEachIndexed { valueIndex, value ->
-                scanValue(value, "heap node $nodeIndex value $valueIndex", 0)
-            }
+            scanValues(node.values, "heap node $nodeIndex value")
             nodeIndex++
         }
     }
@@ -1786,43 +1764,46 @@ private class SnapshotGraphEncoder(
             writer.u32(node.values.size)
         }
         nodes.forEachIndexed { nodeIndex, node ->
-            node.values.forEachIndexed { valueIndex, value ->
-                writer.value(
-                    value,
-                    "heap node $nodeIndex value $valueIndex",
-                    externs,
-                    this,
-                )
-            }
+            writer.valuePayload(node.values, "heap node $nodeIndex value", externs, this)
         }
     }
 
-    private fun scanValue(value: Value, path: String, nesting: Int) {
-        checkReferenceNesting(nesting, path)
+    private fun scanValues(values: List<Value>, prefix: String) {
+        values.forEachIndexed { index, value ->
+            if (value is Value.Ref) scanValue(value, prefix, 0, index)
+        }
+    }
+
+    private fun scanValue(value: Value, prefix: String, nesting: Int, index: Int = -1) {
+        if (nesting != 0) checkReferenceNesting(nesting, prefix)
         when (value) {
             is Value.Ref.Func -> {
                 if (value.owner != null && value.owner !== instance) {
-                    throw SnapshotStateException("$path refers to a function in a different instance")
+                    throw SnapshotStateException(
+                        "${valuePath(prefix, index)} refers to a function in a different instance",
+                    )
                 }
                 if (value.index < -1 || value.index >= instance.functionCount) {
-                    throw SnapshotStateException("$path refers to unknown function ${value.index}")
+                    throw SnapshotStateException(
+                        "${valuePath(prefix, index)} refers to unknown function ${value.index}",
+                    )
                 }
             }
-            is Value.Ref.Extern -> externs.scan(value, path)
+            is Value.Ref.Extern -> if (value.handle >= 0) externs.scan(value, valuePath(prefix, index))
             is Value.Ref.Host -> {
                 val guest = value.externalizedGuestOrNull()
                 if (guest == null) {
-                    externs.scan(value, path)
+                    if (value.value != null) externs.scan(value, valuePath(prefix, index))
                 } else {
                     hasExternalizedGuestRefs = true
-                    if (guest is Value.Ref.Gc) addGc(checkNotNull(guest.value), path)
+                    if (guest is Value.Ref.Gc) addGc(checkNotNull(guest.value), valuePath(prefix, index))
                 }
             }
-            is Value.Ref.Gc -> value.value?.let { addGc(it, path) }
-            is Value.Ref.Exn -> value.value?.let { addException(it, path) }
+            is Value.Ref.Gc -> value.value?.let { addGc(it, valuePath(prefix, index)) }
+            is Value.Ref.Exn -> value.value?.let { addException(it, valuePath(prefix, index)) }
             is Value.Ref.AnyExtern -> {
                 hasConvertedRefs = true
-                scanValue(value.external, "$path converted externref", nesting + 1)
+                scanValue(value.external, "${valuePath(prefix, index)} converted externref", nesting + 1)
             }
             else -> Unit
         }

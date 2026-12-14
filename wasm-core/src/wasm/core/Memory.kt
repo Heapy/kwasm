@@ -286,7 +286,7 @@ public class TableInstance(
 
     internal fun restoreSnapshotRefs(snapshotRefs: List<Value.Ref>) {
         validateSnapshotRefs(snapshotRefs)
-        entries = snapshotRefs.map(::copySnapshotRef).toTypedArray()
+        entries = snapshotRefs.toTypedArray()
         size = entries.size
         uninitialized = 0
     }
@@ -367,16 +367,6 @@ public class GlobalInstance(
     }
 
     internal fun restoreSnapshotValue(v: Value) = assign(v)
-}
-
-private fun copySnapshotRef(value: Value.Ref): Value.Ref = when (value) {
-    is Value.Ref.Func -> value.copy()
-    is Value.Ref.Extern -> value.copy()
-    is Value.Ref.Host -> Value.Ref.Host(value.value)
-    is Value.Ref.I31 -> value.copy()
-    is Value.Ref.Gc -> value.copy()
-    is Value.Ref.Exn -> value.copy()
-    is Value.Ref.AnyExtern -> value.copy()
 }
 
 private fun initialByteSize(pages: ULong): Int {
