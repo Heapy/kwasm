@@ -54,6 +54,75 @@ class StoreSnapshotParticipantTest {
     }
 
     @Test
+    fun directControllerChangesInvalidateAPreparedRestore() {
+        val changes = listOf<(Store) -> Unit>(
+            { it.controller.addFuel(1) },
+            { it.controller.requestPause() },
+            { it.controller.requestPause().resume() },
+            { it.cancel() },
+        )
+        for (change in changes) {
+            val store = Store()
+            store.registerHostSnapshotParticipant(participant("test.controls"))
+            val restore = store.prepareHostSnapshotRestore(
+                listOf(RuntimeHostSnapshot("test.controls", byteArrayOf(1))),
+                hooks = null,
+            )
+            change(store)
+            assertFailsWith<SnapshotStateException> { restore.commit() }
+            assertEquals(0, commits)
+            assertEquals(StoreStatus.Idle, store.status.value)
+        }
+    }
+
+    @Test
+    fun resumingAnExistingPauseInvalidatesAPreparedRestore() {
+        val store = Store()
+        val handle = store.requestPause()
+        store.registerHostSnapshotParticipant(participant("test.resume"))
+        val restore = store.prepareHostSnapshotRestore(
+            listOf(RuntimeHostSnapshot("test.resume", byteArrayOf(1))),
+            hooks = null,
+        )
+        handle.resume()
+        assertFailsWith<SnapshotStateException> { restore.commit() }
+        assertEquals(0, commits)
+    }
+
+    @Test
+    fun aPreparedRestoreIsConsumedBeforeItsFirstCallback() {
+        val store = Store()
+        lateinit var restore: HostSnapshotRestore
+        store.registerHostSnapshotParticipant(participant("test.reentry") {
+            if (++commits == 1) assertFailsWith<SnapshotStateException> { restore.commit() }
+        })
+        restore = store.prepareHostSnapshotRestore(
+            listOf(RuntimeHostSnapshot("test.reentry", byteArrayOf(1))),
+            hooks = null,
+        )
+        restore.commit()
+        assertEquals(1, commits)
+        assertFalse(store.poisoned)
+    }
+
+    @Test
+    fun aThrowingCommitCannotBeRetriedOrLeaveOlderRestoresUsable() {
+        val store = Store()
+        store.registerHostSnapshotParticipant(participant("test.failure") {
+            commits++
+            error("participant failed")
+        })
+        val snapshots = listOf(RuntimeHostSnapshot("test.failure", byteArrayOf(1)))
+        val first = store.prepareHostSnapshotRestore(snapshots, hooks = null)
+        val second = store.prepareHostSnapshotRestore(snapshots, hooks = null)
+        assertFailsWith<IllegalStateException> { first.commit() }
+        assertEquals(StoreStatus.Poisoned, store.status.value)
+        assertFailsWith<SnapshotStateException> { first.commit() }
+        assertFailsWith<SnapshotStateException> { second.commit() }
+        assertEquals(1, commits)
+    }
+
+    @Test
     fun equalParticipantIdsAreIsolatedByInstance() {
         val store = Store()
         val module = Module.decode(
@@ -81,7 +150,10 @@ class StoreSnapshotParticipantTest {
     private var captures: Int = 0
     private var commits: Int = 0
 
-    private fun participant(id: String): HostSnapshotParticipant =
+    private fun participant(
+        id: String,
+        commit: () -> Unit = { commits++ },
+    ): HostSnapshotParticipant =
         object : HostSnapshotParticipant {
             override val id: String = id
 
@@ -95,7 +167,7 @@ class StoreSnapshotParticipantTest {
                 hooks: HostSnapshotHooks?,
             ): HostSnapshotRestore {
                 assertEquals(listOf(1.toByte()), payload.toList())
-                return HostSnapshotRestore { commits++ }
+                return HostSnapshotRestore { commit() }
             }
         }
 

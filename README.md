@@ -232,6 +232,18 @@ reported as instantiation failures. Snapshot restore requires the same
 limit. This setting bounds each array individually. The guest can still
 allocate many arrays.
 
+If pause requests overlap, the guest stays parked until the newest handle
+resumes. A new handle can observe a guest that is already parked.
+`awaitPaused()` fails if the request was released or the store lifetime
+ended. Before capturing a snapshot, also call `store.awaitSnapshotCapturable()`
+to wait for the execution gate.
+
+Cancelling a store or its parent job also cancels the active interpreter
+invocation, even for direct callers outside `store.scope`. Cancellable host
+imports, fuel waits and pauses wake up. A blocking host operation must
+cooperate with cancellation to stop promptly. Once the store lifetime ends,
+use a fresh store to restore a snapshot.
+
 Cancellation deliberately poisons a store. After a timeout or cancelled
 invocation, discard the instance/store pair or restore a compatible snapshot;
 do not retry the same store.

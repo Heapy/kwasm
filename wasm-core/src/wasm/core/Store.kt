@@ -3,8 +3,10 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.minusAssign
+import kotlin.concurrent.atomics.plusAssign
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -146,20 +148,28 @@ public interface ExecutionListener {
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal class CheckpointSignals {
-    private val bits = AtomicInt(0)
+    // The low two bits are independent cancellation flags. Count unresolved
+    // pauses above them so one resume cannot clear a concurrent request.
+    private val bits = AtomicLong(0L)
 
-    val pending: Boolean get() = bits.load() != 0
-    var pause: Boolean
-        get() = bits.load() and PAUSE != 0
-        set(value) = setFlag(PAUSE, value)
+    val pending: Boolean get() = bits.load() != 0L
+    val pause: Boolean get() = bits.load() ushr 2 != 0L
     var invocationCancelled: Boolean
-        get() = bits.load() and INVOCATION != 0
+        get() = bits.load() and INVOCATION != 0L
         set(value) = setFlag(INVOCATION, value)
-    val storeCancelled: Boolean get() = bits.load() and STORE != 0
+    val storeCancelled: Boolean get() = bits.load() and STORE != 0L
 
     fun cancelStore() = setFlag(STORE, true)
 
-    private fun setFlag(mask: Int, value: Boolean) {
+    fun requestPause() {
+        bits += PAUSE
+    }
+
+    fun releasePauses(count: Long) {
+        bits -= count * PAUSE
+    }
+
+    private fun setFlag(mask: Long, value: Boolean) {
         while (true) {
             val current = bits.load()
             val next = if (value) current or mask else current and mask.inv()
@@ -168,11 +178,18 @@ internal class CheckpointSignals {
     }
 
     private companion object {
-        const val PAUSE = 1
-        const val INVOCATION = 2
-        const val STORE = 4
+        const val INVOCATION = 1L
+        const val STORE = 2L
+        const val PAUSE = 4L
     }
 }
+
+private data class PauseState(
+    val requested: Long = 0,
+    val resumed: Long = 0,
+    val parked: Boolean = false,
+    val closed: Boolean = false,
+)
 
 /**
  * Thread-safe control surface for a coroutine-confined [Store].
@@ -183,9 +200,7 @@ internal class CheckpointSignals {
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class StoreController internal constructor(initialFuel: Long) {
     private val fuelState = MutableStateFlow(initialFuel)
-    private val requestedPause = MutableStateFlow(0L)
-    private val observedPause = MutableStateFlow(0L)
-    private val resumedPause = MutableStateFlow(0L)
+    private val pauses = MutableStateFlow(PauseState())
     internal val signals = CheckpointSignals()
     internal val pausePending: Boolean get() = signals.pause
 
@@ -208,9 +223,20 @@ public class StoreController internal constructor(initialFuel: Long) {
     }
 
     public fun requestPause(): PauseHandle {
-        val generation = increment(requestedPause)
-        signals.pause = true
-        return PauseHandle(generation, observedPause, this)
+        // Publish the signal first. Once a handle is visible a concurrent
+        // resume can immediately release all generations through that handle.
+        signals.requestPause()
+        while (true) {
+            val current = pauses.value
+            if (current.closed) {
+                signals.releasePauses(1)
+                error("store lifetime has ended")
+            }
+            val generation = current.requested + 1
+            if (pauses.compareAndSet(current, current.copy(requested = generation))) {
+                return PauseHandle(generation, this)
+            }
+        }
     }
 
     internal fun tryConsumeFuel(cost: Long): Boolean {
@@ -246,44 +272,66 @@ public class StoreController internal constructor(initialFuel: Long) {
 
     internal fun hasPauseRequest(): Boolean = pausePending
 
+    internal suspend fun awaitPaused(generation: Long) {
+        val state = pauses.first { it.parked || it.resumed >= generation }
+        check(!state.closed) { "store lifetime has ended" }
+        check(state.resumed < generation) { "pause $generation has already been resumed" }
+    }
+
     internal suspend fun awaitResume() {
-        val generation = requestedPause.value
-        if (generation <= resumedPause.value) return
-        observedPause.value = generation
-        resumedPause.first { it >= generation }
+        while (true) {
+            val current = pauses.value
+            if (current.requested == current.resumed) return
+            if (pauses.compareAndSet(current, current.copy(parked = true))) break
+        }
+        try {
+            // Leaving the checkpoint and observing the latest generation must
+            // be one transition. A request can still arrive after first wakes.
+            while (true) {
+                val ready = pauses.first { it.requested == it.resumed }
+                if (pauses.compareAndSet(ready, ready.copy(parked = false))) return
+            }
+        } finally {
+            // Cancellation also ends the parked interval.
+            pauses.update { if (it.parked) it.copy(parked = false) else it }
+        }
     }
 
     internal fun resumePause(generation: Long) {
         while (true) {
-            val current = resumedPause.value
-            if (
-                current >= generation ||
-                resumedPause.compareAndSet(current, generation)
-            ) {
-                if (resumedPause.value >= requestedPause.value) {
-                    signals.pause = false
-                    // A concurrent request can publish its generation before
-                    // setting the fast hint. Recheck after clearing so an
-                    // older resume cannot erase that newer request.
-                    if (resumedPause.value < requestedPause.value) {
-                        signals.pause = true
-                    }
-                }
+            val current = pauses.value
+            if (current.resumed >= generation) return
+            if (pauses.compareAndSet(current, current.copy(resumed = generation))) {
+                signals.releasePauses(generation - current.resumed)
                 return
             }
         }
     }
 
-    internal fun restoreFuel(value: Long) {
-        require(value >= 0) { "restored fuel must not be negative" }
-        fuelState.value = value
+    internal fun endLifetime() {
+        signals.cancelStore()
+        while (true) {
+            val current = pauses.value
+            if (current.closed) return
+            val closed = current.copy(closed = true, resumed = current.requested)
+            if (pauses.compareAndSet(current, closed)) {
+                signals.releasePauses(current.requested - current.resumed)
+                return
+            }
+        }
     }
 
-    private fun increment(flow: MutableStateFlow<Long>): Long {
-        while (true) {
-            val current = flow.value
-            val next = if (current == Long.MAX_VALUE) 1L else current + 1L
-            if (flow.compareAndSet(current, next)) return next
+    /** Only controller operations can change these values outside the store owner. */
+    internal fun prepareRestoreGuard(): () -> Boolean {
+        val expectedFuel = fuelState.value
+        val expectedPauses = pauses.value
+        return { fuelState.value == expectedFuel && pauses.value === expectedPauses }
+    }
+
+    internal fun restoreFuel(expected: Long, value: Long) {
+        require(value >= 0) { "restored fuel must not be negative" }
+        if (!fuelState.compareAndSet(expected, value)) {
+            throw SnapshotStateException("fuel changed while restoring the snapshot")
         }
     }
 }
@@ -292,13 +340,12 @@ public class StoreController internal constructor(initialFuel: Long) {
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class PauseHandle internal constructor(
     private val generation: Long,
-    private val observedPause: StateFlow<Long>,
     private val controller: StoreController,
 ) {
-    public suspend fun awaitPaused() {
-        observedPause.first { it >= generation }
-    }
+    /** Wait for an active pause. Throws if the request was released or the store lifetime ended. */
+    public suspend fun awaitPaused(): Unit = controller.awaitPaused(generation)
 
+    /** Release this request and all earlier generations. Newer requests remain active. */
     public fun resume(): Unit = controller.resumePause(generation)
 }
 
@@ -352,7 +399,11 @@ public class Store(
     // Root and tail calls to a host function can park with no guest frames.
     private var pendingImportOwner: Instance? = null
     private var running: Boolean = false
+    // Interpreter runs each invocation in a child created by withContext. The
+    // store lifetime may end on another dispatcher while this child is parked.
+    @kotlin.concurrent.Volatile
     internal var invocationJob: Job? = null
+        private set
     private var invocationCancellationHandle: DisposableHandle? = null
     internal val storeCancellationPending: Boolean get() = controller.signals.storeCancelled
     internal val invocationCancellationPending: Boolean get() = controller.signals.invocationCancelled
@@ -403,18 +454,14 @@ public class Store(
         observeStoreCancellation()
     }
 
-    public fun addFuel(amount: Long) {
-        controller.addFuel(amount)
-        stateRevision++
-    }
+    public fun addFuel(amount: Long): Unit = controller.addFuel(amount)
 
-    public fun requestPause(): PauseHandle {
-        val handle = controller.requestPause()
-        stateRevision++
-        return handle
-    }
+    public fun requestPause(): PauseHandle = controller.requestPause()
 
-    /** Cancel the store lifetime and any invocation launched in [scope]. */
+    /**
+     * Cancel the store lifetime, its [scope], and the current interpreter invocation.
+     * This also wakes a direct caller parked in a cancellable suspension.
+     */
     public fun cancel() {
         controller.signals.cancelStore()
         scope.cancel("kwasm store lifetime ended")
@@ -563,7 +610,8 @@ public class Store(
 
     /**
      * Resolve and validate all decoded host state before any live state is
-     * mutated. The returned commit is invoked only after runtime restoration.
+     * mutated. Commit after runtime validation and before runtime installation.
+     * Each prepared result is single-use, including when a callback throws.
      */
     @io.heapy.kwasm.InternalKwasmApi
     public fun prepareHostSnapshotRestore(
@@ -605,6 +653,7 @@ public class Store(
             )
         }
         val preparedRevision = stateRevision
+        val controlsUnchanged = controller.prepareRestoreGuard()
         val snapshotIds = snapshots.map(RuntimeHostSnapshot::participantId)
         if (snapshotIds.size != snapshotIds.toSet().size) {
             throw SnapshotStateException("snapshot contains duplicate host participant identifiers")
@@ -658,7 +707,7 @@ public class Store(
                 )
             }
             if (
-                stateRevision != preparedRevision ||
+                stateRevision != preparedRevision || !controlsUnchanged() ||
                 running ||
                 statusState.value !in setOf(StoreStatus.Idle, StoreStatus.Poisoned)
             ) {
@@ -666,9 +715,16 @@ public class Store(
                     "prepared host snapshot restore is stale; Store state changed after preparation",
                 )
             }
-            prepared.forEach(HostSnapshotRestore::commit)
+            // Invalidate this transaction and its siblings before entering
+            // host code, which might re-enter or violate its no-throw contract.
             committed = true
             stateRevision++
+            try {
+                prepared.forEach(HostSnapshotRestore::commit)
+            } catch (failure: Throwable) {
+                poison()
+                throw failure
+            }
         }
     }
 
@@ -839,13 +895,29 @@ public class Store(
         return false
     }
 
+    internal fun checkPendingCancellation() {
+        if (controller.signals.pending && config.checkpointMode == CheckpointMode.Enabled) {
+            ensureInvocationActive()
+        }
+    }
+
+    internal fun ensureInvocationActive() {
+        job.ensureActive()
+        invocationJob?.ensureActive()
+    }
+
     @OptIn(InternalCoroutinesApi::class)
     private fun observeStoreCancellation() {
         job.invokeOnCompletion(
             onCancelling = true,
             invokeImmediately = true,
         ) { failure ->
-            if (failure != null) controller.signals.cancelStore()
+            if (failure != null) {
+                controller.endLifetime()
+                // A direct invoke/resume is a child of the embedder, outside
+                // store.scope. Wake just its execution job, never the caller.
+                invocationJob?.cancel(job.getCancellationException())
+            }
         }
     }
 
@@ -890,8 +962,7 @@ public class Store(
         listenerAlreadyNotified: Boolean = false,
         pendingInstruction: Boolean = false,
     ) {
-        job.ensureActive()
-        invocationJob?.ensureActive()
+        ensureInvocationActive()
         val frame = frames.lastOrNull()
         if (!listenerAlreadyNotified) {
             config.listener?.onCheckpoint(
@@ -913,7 +984,7 @@ public class Store(
         if (controller.hasPauseRequest()) {
             statusState.value = StoreStatus.Paused
             controller.awaitResume()
-            invocationJob?.ensureActive()
+            ensureInvocationActive()
             statusState.value = StoreStatus.Running
         }
         if (budgetFuelEnabled) {
@@ -933,7 +1004,7 @@ public class Store(
             FuelExhaustionPolicy.Suspend -> {
                 statusState.value = StoreStatus.WaitingForFuel
                 controller.awaitFuel(requiredFuel)
-                invocationJob?.ensureActive()
+                ensureInvocationActive()
                 statusState.value = StoreStatus.Running
             }
         }
@@ -1294,8 +1365,9 @@ public class Store(
      */
     @io.heapy.kwasm.InternalKwasmApi
     public fun restoreSnapshotState(instance: Instance, snapshot: RuntimeStoreSnapshot) {
+        val expectedFuel = controller.fuelValue()
         val controls = validateSnapshotForRestore(instance, snapshot)
-        installRuntimeSnapshot(instance, snapshot, controls)
+        installRuntimeSnapshot(instance, snapshot, controls, expectedFuel)
     }
 
     /**
@@ -1331,9 +1403,12 @@ public class Store(
             instance = instance,
             hooks = hooks,
         )
+        val expectedFuel = controller.fuelValue()
+        // Stale preparation has no live effects. A failing participant poisons
+        // the store inside commit, as does a failure after successful commit.
+        hostRestore.commit()
         try {
-            hostRestore.commit()
-            installRuntimeSnapshot(instance, snapshot, controls, freshInstance)
+            installRuntimeSnapshot(instance, snapshot, controls, expectedFuel, freshInstance)
         } catch (failure: Throwable) {
             poison()
             throw failure
@@ -1395,10 +1470,11 @@ public class Store(
         instance: Instance,
         snapshot: RuntimeStoreSnapshot,
         controls: List<RuntimeObjectStack<GuestControlFrame>>,
+        expectedFuel: Long,
         freshInstance: Boolean = false,
     ) {
+        controller.restoreFuel(expectedFuel, snapshot.fuel)
         instance.restoreRuntimeSnapshot(snapshot.instance, freshInstance)
-        controller.restoreFuel(snapshot.fuel)
         clearGuestFrames()
         valueStack.clear()
         snapshot.valueStack(instance).forEach(valueStack::addLast)
