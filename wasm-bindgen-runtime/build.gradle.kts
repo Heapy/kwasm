@@ -39,10 +39,10 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
-        }
-        jvmTest.dependencies {
             implementation(project(":snapshot"))
             implementation(project(":test-support-wat"))
+        }
+        jvmTest.dependencies {
             implementation(project(":wasi"))
         }
     }

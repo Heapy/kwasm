@@ -55,7 +55,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
 
-      - name: Test conformance evidence and performance baseline scripts
+      - name: Test CI verification scripts
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Run focused JVM checks
@@ -138,29 +138,24 @@ jobs:
               :bindgen-runtime:compileTestKotlinLinuxArm64
               :tck:compileTestKotlinLinuxArm64
 
-          - name: macOS arm64 tests
+          # Share one Apple runner and one Gradle build. Continue independent
+          # targets after a failure while still failing the job at the end.
+          - name: macOS arm64 tests, iOS simulator tests and iOS device compile
             runner: macos-26
             tasks: >-
+              --continue
               :core:macosArm64Test
               :snapshot:macosArm64Test
               :wasi:macosArm64Test
               :bindgen-api:macosArm64Test
               :bindgen-runtime:macosArm64Test
               :tck:macosArm64Test
-
-          - name: iOS simulator arm64 tests
-            runner: macos-26
-            tasks: >-
               :core:iosSimulatorArm64Test
               :snapshot:iosSimulatorArm64Test
               :wasi:iosSimulatorArm64Test
               :bindgen-api:iosSimulatorArm64Test
               :bindgen-runtime:iosSimulatorArm64Test
               :tck:iosSimulatorArm64Test
-
-          - name: iOS device arm64 compile
-            runner: macos-26
-            tasks: >-
               :core:compileKotlinIosArm64
               :snapshot:compileKotlinIosArm64
               :wasi:compileKotlinIosArm64
@@ -189,6 +184,7 @@ jobs:
           set -euo pipefail
           read -r -a gradle_tasks <<< "$GRADLE_TASKS"
           ./gradlew --stacktrace "${gradle_tasks[@]}"
+          python3 scripts/verify_target_tests.py "${gradle_tasks[@]}"
 
       - name: Upload test reports
         if: failure()
