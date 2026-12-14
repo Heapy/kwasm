@@ -260,6 +260,20 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         size = target
     }
 
+    /** Apply the deterministic profile without materializing a [Value] on every instruction. */
+    fun canonicalizeTopNaN() {
+        if (size == 0) return
+        val index = size - 1
+        when (tags[index]) {
+            F32 -> if (Float.fromBits(bits[index].toInt()).isNaN()) {
+                bits[index] = CANONICAL_NAN_F32.toLong()
+            }
+            F64 -> if (Double.fromBits(bits[index]).isNaN()) {
+                bits[index] = CANONICAL_NAN_F64
+            }
+        }
+    }
+
     fun last(): Value = valueAt(checkedLastIndex())
 
     operator fun get(index: Int): Value {

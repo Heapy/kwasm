@@ -66,6 +66,18 @@ public sealed class Value {
     }
 }
 
+internal const val CANONICAL_NAN_F32: Int = 0x7fc0_0000
+internal const val CANONICAL_NAN_F64: Long = 0x7ff8_0000_0000_0000L
+
+internal fun Value.canonicalizeNaN(enabled: Boolean): Value {
+    if (!enabled) return this
+    return when (this) {
+        is Value.F32 -> if (v.isNaN()) Value.F32(Float.fromBits(CANONICAL_NAN_F32)) else this
+        is Value.F64 -> if (v.isNaN()) Value.F64(Double.fromBits(CANONICAL_NAN_F64)) else this
+        else -> this
+    }
+}
+
 /** Host-heap representation of guest GC objects; identity is reference identity. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public sealed class GcObject(

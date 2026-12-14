@@ -328,7 +328,7 @@ public class Interpreter : ResumableMachine {
                 throw UncaughtWasmException(thrown.exception)
             }
         }
-        canonicalizeTop(store)
+        if (store.config.canonicalizeNaNs) store.valueStack.canonicalizeTopNaN()
         store.ensureValueStackLimit()
     }
 
@@ -512,7 +512,7 @@ public class Interpreter : ResumableMachine {
                 )
                 pc = nextPc
             }
-            if (canonicalizeNaNs) canonicalizeTop(stack)
+            if (canonicalizeNaNs) stack.canonicalizeTopNaN()
             if (stack.size > maxValueStackSlots) {
                 control.pc = pc
                 store.ensureValueStackLimit()
@@ -720,7 +720,7 @@ public class Interpreter : ResumableMachine {
                 )
                 pc = nextPc
             }
-            if (canonicalizeNaNs) canonicalizeTop(stack)
+            if (canonicalizeNaNs) stack.canonicalizeTopNaN()
             if (stack.size > maxValueStackSlots) {
                 control.pc = pc
                 store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
@@ -906,7 +906,7 @@ public class Interpreter : ResumableMachine {
                     pc,
                 )
             }
-            if (canonicalizeNaNs) canonicalizeTop(store)
+            if (canonicalizeNaNs) store.valueStack.canonicalizeTopNaN()
             store.ensureValueStackLimit()
         }
     }
@@ -1060,7 +1060,7 @@ public class Interpreter : ResumableMachine {
                     pc,
                 )
             }
-            if (canonicalizeNaNs) canonicalizeTop(store)
+            if (canonicalizeNaNs) store.valueStack.canonicalizeTopNaN()
             store.ensureValueStackLimit()
         }
         return LinearHotLoopResult.Complete
@@ -2173,7 +2173,9 @@ public class Interpreter : ResumableMachine {
                 }
             requireResults(instance, type, results, functionIndex)
             store.ensureHostResultCapacity(results.size)
-            for (result in results) store.valueStack.addLast(canonicalize(store, result))
+            for (result in results) {
+                store.valueStack.addLast(result.canonicalizeNaN(store.config.canonicalizeNaNs))
+            }
             store.config.listener?.onCallFinished(instance, functionIndex, results)
             return
         }
@@ -2681,28 +2683,6 @@ public class Interpreter : ResumableMachine {
             functionName = frame?.functionName,
             guestStack = store.guestStack(),
         )
-    }
-
-    private fun canonicalizeTop(store: Store) {
-        if (!store.config.canonicalizeNaNs) return
-        canonicalizeTop(store.valueStack)
-    }
-
-    private fun canonicalizeTop(stack: RuntimeValueStack) {
-        if (stack.isEmpty()) return
-        val index = stack.lastIndex
-        stack[index] = canonicalizeNaN(stack[index])
-    }
-
-    private fun canonicalize(store: Store, value: Value): Value {
-        if (!store.config.canonicalizeNaNs) return value
-        return canonicalizeNaN(value)
-    }
-
-    private fun canonicalizeNaN(value: Value): Value = when (value) {
-        is Value.F32 -> if (value.v.isNaN()) Value.F32(Float.fromBits(0x7FC00000)) else value
-        is Value.F64 -> if (value.v.isNaN()) Value.F64(Double.fromBits(0x7FF8000000000000L)) else value
-        else -> value
     }
 
     private fun nullRefFor(heap: HeapType, module: Module): Value.Ref = when (heap) {

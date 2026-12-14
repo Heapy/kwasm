@@ -9,6 +9,49 @@ import kotlin.test.assertTrue
 
 class RuntimeValueStackTest {
     @Test
+    fun canonicalizationOnlyChangesNaNsInTheTopFloatSlot() {
+        val stack = RuntimeValueStack(initialCapacity = 1)
+        stack.canonicalizeTopNaN()
+        val payload = 0xffc1_2345u.toInt()
+        stack.addLastF32(Float.fromBits(payload))
+        val ref = Value.Ref.Host(Any())
+        stack.addLast(ref)
+        stack.canonicalizeTopNaN()
+        assertSame(ref, stack.removeLast())
+        stack.addLastI32(payload)
+        stack.canonicalizeTopNaN()
+        assertEquals(payload, stack.removeLastI32())
+        stack.addLastI64(-1L)
+        stack.canonicalizeTopNaN()
+        assertEquals(-1L, stack.removeLastI64())
+        stack.addLastI31(-1)
+        stack.canonicalizeTopNaN()
+        assertEquals(-1, stack.removeLastI31())
+        assertEquals(payload, stack.removeLastF32().toRawBits())
+
+        for (value in listOf(-0f, 0f, -1.5f, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.MIN_VALUE)) {
+            stack.addLastF32(value)
+            stack.canonicalizeTopNaN()
+            assertEquals(value.toRawBits(), stack.removeLastF32().toRawBits())
+        }
+        for (value in listOf(-0.0, 0.0, -1.5, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.MIN_VALUE)) {
+            stack.addLastF64(value)
+            stack.canonicalizeTopNaN()
+            assertEquals(value.toRawBits(), stack.removeLastF64().toRawBits())
+        }
+        for (bits in listOf(payload, 0x7f80_0001, -1)) {
+            stack.addLastF32(Float.fromBits(bits))
+            stack.canonicalizeTopNaN()
+            assertEquals(0x7fc0_0000, stack.removeLastF32().toRawBits())
+        }
+        for (bits in listOf(0xfff8_0000_0000_0012uL.toLong(), 0x7ff0_0000_0000_0001L, -1L)) {
+            stack.addLastF64(Double.fromBits(bits))
+            stack.canonicalizeTopNaN()
+            assertEquals(0x7ff8_0000_0000_0000L, stack.removeLastF64().toRawBits())
+        }
+    }
+
+    @Test
     fun i31ReferencesUseSignedValuesAndRejectUnrepresentableHostInputs() {
         for (invalid in listOf(Int.MIN_VALUE, -0x4000_0001, 0x4000_0000, Int.MAX_VALUE)) {
             assertFailsWith<IllegalArgumentException> { Value.Ref.I31(invalid) }
