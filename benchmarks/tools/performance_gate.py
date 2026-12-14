@@ -114,17 +114,17 @@ def _latest_target_report(directory: pathlib.Path, target: str) -> pathlib.Path:
             for path in directory.rglob(f"{target}.json")
             if path.is_file()
         ]
+        if candidates:
+            # Gradle configuration-cache reuse can overwrite a report in
+            # an older timestamp directory. The latest write wins.
+            return max(candidates, key=lambda path: (path.stat().st_mtime_ns, path.parent.name))
     except OSError as failure:
         raise GateInputError(
             f"cannot scan benchmark report directory {directory}: {failure}",
         ) from failure
-    if not candidates:
-        raise GateInputError(
-            f"no {target}.json benchmark report found below {directory}",
-        )
-    # kotlinx-benchmark uses an ISO local timestamp (with ':' replaced by '.')
-    # as the direct parent directory, so lexical order is chronological.
-    return max(candidates, key=lambda path: path.parent.name)
+    raise GateInputError(
+        f"no {target}.json benchmark report found below {directory}",
+    )
 
 
 def _finite_positive(value: Any, field: str) -> float:
@@ -195,6 +195,10 @@ def _validate_normalized(report: Any, label: str) -> dict[str, Any]:
         )
     if report.get("kind") != "kwasm-benchmark-baseline":
         raise GateInputError(f"{label} has unsupported kind {report.get('kind')!r}")
+    if report.get("runtime") != "kwasm":
+        raise GateInputError(f"{label} runtime must be kwasm")
+    if not isinstance(report.get("target"), str) or not report["target"].strip():
+        raise GateInputError(f"{label} has no target")
     measurements = report.get("measurements")
     if not isinstance(measurements, list) or not measurements:
         raise GateInputError(f"{label} has no measurements")
@@ -462,6 +466,14 @@ def _history_gate(
     baseline_scores = _scores(baseline)
     current_errors = _relative_errors(current)
     baseline_errors = _relative_errors(baseline)
+    removed = sorted(set(baseline_scores) - set(current_scores))
+    if removed:
+        raise GateInputError(f"current report is missing baseline workloads: {removed}")
+    for suffix in REQUIRED_SUFFIXES:
+        try:
+            _find_suffix(baseline_scores, suffix)
+        except GateInputError as failure:
+            raise GateInputError(f"baseline has missing or ambiguous workload: {failure}") from failure
     missing = sorted(set(current_scores) - set(baseline_scores))
     comparisons = []
     failed = False
@@ -489,16 +501,6 @@ def _history_gate(
                 "resolvable": resolvable,
             },
         )
-    if not comparisons:
-        return {
-            "requirement": "TCK-9-self-history",
-            "status": "bootstrap",
-            "enforced": False,
-            "reason": "the supplied baseline has no benchmark names in common",
-            "maxRegressionPercent": max_regression_percent,
-            "newBenchmarks": missing,
-            "comparisons": [],
-        }
     return {
         "requirement": "TCK-9-self-history",
         "status": "fail" if failed else "pass",

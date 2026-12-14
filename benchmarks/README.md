@@ -96,6 +96,18 @@ The gate enforces:
 - self-history: no row regresses by more than 10% by default (override with
   `kwasm.benchmark.maxRegressionPercent`).
 
+For a same-runner comparison on GitHub, dispatch the Performance workflow on
+the candidate branch with `compare_with_main` selected. Every target measures
+the same `main` commit before the candidate. The job checks that the
+benchmark sources, profiles, and upstream lock match and saves both commit
+IDs and the baseline evidence. It takes longer than the ordinary run. The
+10% regression limit applies to every shared row. Inspect the confidence
+intervals when a comparison is close to the limit.
+
+A supplied baseline must be a normalized kwasm report for the same target
+with every required workload. Removing previously measured rows is an error.
+Extra measurements in the current report appear under `newBenchmarks`.
+
 If no history file is supplied, self-history is reported as `bootstrap`, not
 as passing. The 1 GiB/s `SNAP-6` encode target is always calculated and
 reported. It is advisory because `SNAP-6` is a SHOULD; use

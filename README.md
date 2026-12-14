@@ -17,10 +17,11 @@ snapshotted.
 > exception encodings, tail calls, memory64, and multiple memories have
 > executable implementations; fixed and relaxed SIMD plus threads are decoded
 > and rejected as deferred features. CI contains pinned full-corpus,
-> cross-target, Kotlin/Wasm compiler/EH, nightly differential-fuzz, and
-> self-history performance and iOS incremental-footprint gates. The benchmark
-> harness enforces same-machine, fixed-work, checksum-pinned Chasm/CoreMark
-> comparisons on JVM and Native, plus the paired iOS footprint gate. An
+> cross-target, Kotlin/Wasm compiler/EH and nightly differential-fuzz checks.
+> The manual Performance workflow measures the iOS incremental footprint
+> and runs fixed-work, checksum-pinned Chasm/CoreMark comparisons on JVM
+> and Native. Select `compare_with_main` to enforce the self-history gate
+> against a fresh build of `main` on each runner. An
 > independent security review remains open; do
 > not deploy kwasm as a security boundary without that review.
 
