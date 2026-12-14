@@ -5,10 +5,10 @@ readonly WASMTIME_VERSION="45.0.0"
 readonly WASMTIME_RELEASE="v${WASMTIME_VERSION}"
 readonly WASMTIME_RELEASE_BASE="https://github.com/bytecodealliance/wasmtime/releases/download/${WASMTIME_RELEASE}"
 
-readonly ROOT_DIRECTORY="$(
-  cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-  pwd
+ROOT_DIRECTORY="$(
+  cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd
 )"
+readonly ROOT_DIRECTORY
 readonly SOURCE_FILE="${ROOT_DIRECTORY}/benchmarks/tools/wasmtime_reference_runner.c"
 readonly UPSTREAM_DIRECTORY="${ROOT_DIRECTORY}/build/upstreams/wasmtime"
 
@@ -26,12 +26,12 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64 | Linux-arm64)
     platform="aarch64-linux"
     artifact_sha256="59794105fcdcd3d5dd496acc63a78cefa5fad63662b3efb9bcd21ee0616f4944"
-    runtime_rpath='$ORIGIN/lib'
+    runtime_rpath="\$ORIGIN/lib"
     ;;
   Linux-x86_64)
     platform="x86_64-linux"
     artifact_sha256="95959e7a4cc4bfc12bbe45c9dea82cf45dd5b4321d9163e66343c50728429129"
-    runtime_rpath='$ORIGIN/lib'
+    runtime_rpath="\$ORIGIN/lib"
     ;;
   *)
     echo "Unsupported Wasmtime reference host: $(uname -s)-$(uname -m)" >&2
