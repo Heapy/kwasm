@@ -29,6 +29,28 @@ import kotlin.test.assertIs
 
 class TableReferenceTypeTest {
     @Test
+    fun convertedExternsOnlyWrapNonNullOpaqueReferences() {
+        val token = Value.Ref.Host(Any())
+        val handle = Value.Ref.Extern(0)
+        for (reference in listOf(token, handle)) {
+            val converted = Value.Ref.AnyExtern(reference)
+            assertEquals(converted, reference.internalizeExtern())
+            assertEquals(reference, converted.externalizeAny())
+        }
+        val guest = Value.Ref.I31(-5)
+        val externalized = guest.externalizeAny()
+        assertEquals(guest, externalized.internalizeExtern())
+        assertEquals(Value.NULL_GC, Value.NULL_EXTERN.internalizeExtern())
+        for (invalid in listOf(
+            Value.NULL_EXTERN, Value.Ref.Host(null), Value.Ref.Extern(-2), Value.Ref.Func(1),
+            Value.NULL_FUNC, guest, Value.NULL_GC, Value.Ref.Gc(StructObject(null, 0, mutableListOf())),
+            Value.NULL_EXN, externalized, Value.Ref.AnyExtern(token),
+        )) {
+            assertFailsWith<IllegalArgumentException>(invalid.toString()) { Value.Ref.AnyExtern(invalid) }
+        }
+    }
+
+    @Test
     fun abstractTableTypesEnforceTheReferenceHierarchy() {
         val owner = Instance(gcOwnerModule())
         val struct = Value.Ref.Gc(StructObject(owner, 0, mutableListOf()))
