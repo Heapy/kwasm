@@ -140,11 +140,13 @@ public class RuntimeMemorySnapshot {
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
 public class RuntimeTableSnapshot(values: List<Value.Ref>) {
-    private val elements: List<Value.Ref> = values.map { copySnapshotValue(it) as Value.Ref }
+    private val elements = values.frozen()
+    private val needsOwner = elements.any { it.isDetachedFunction() }
 
     public val size: Int get() = elements.size
-    public fun values(): List<Value.Ref> = elements.map { copySnapshotValue(it) as Value.Ref }
-    internal fun values(owner: Instance): List<Value.Ref> = elements.map { copySnapshotValue(it, owner) as Value.Ref }
+    public fun values(): List<Value.Ref> = elements
+    internal fun values(owner: Instance): List<Value.Ref> =
+        if (needsOwner) elements.map { it.bindSnapshotFunction(owner) as Value.Ref } else elements
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -178,18 +180,17 @@ public class RuntimeInstanceSnapshot(
     ) : this(memories, tables, globals, elementSegmentsDropped, dataSegments, emptyMap())
 
     /** Live passive segments whose values cannot be reconstructed from simple ref.func / ref.null entries. */
-    public val elementValues: Map<Int, RuntimeTableSnapshot> = elementValues.toMap()
+    public val elementValues: Map<Int, RuntimeTableSnapshot> =
+        if (elementValues.isEmpty()) emptyMap() else buildMap { putAll(elementValues) }
 
-    public val memories: List<RuntimeMemorySnapshot> =
-        memories.toList()
-    public val tables: List<RuntimeTableSnapshot> =
-        tables.map { RuntimeTableSnapshot(it.values()) }
-    private val globalValues: List<Value> = globals.map(::copySnapshotValue)
-    public val elementSegmentsDropped: List<Boolean> = elementSegmentsDropped.toList()
+    public val memories: List<RuntimeMemorySnapshot> = memories.frozen()
+    public val tables: List<RuntimeTableSnapshot> = tables.frozen()
+    private val globalValues = SnapshotValues(globals)
+    public val elementSegmentsDropped: List<Boolean> = elementSegmentsDropped.frozen()
     public val dataPayloads: List<RuntimeMemorySnapshot> = dataPayloads.frozen()
 
-    public fun globals(): List<Value> = globalValues.map(::copySnapshotValue)
-    internal fun globals(owner: Instance): List<Value> = globalValues.map { copySnapshotValue(it, owner) }
+    public fun globals(): List<Value> = globalValues.read()
+    internal fun globals(owner: Instance): List<Value> = globalValues.read(owner)
     public fun dataSegments(): List<ByteArray> = dataPayloads.map { it.bytes() }
 }
 
@@ -276,12 +277,12 @@ public class RuntimeFrameSnapshot(
     public val stackBase: Int,
     controls: List<RuntimeControlSnapshot>,
 ) {
-    private val localValues: List<Value> = locals.map(::copySnapshotValue)
+    private val localValues = SnapshotValues(locals)
     public val controls: List<RuntimeControlSnapshot> = controls.frozen()
 
     public val localCount: Int get() = localValues.size
-    public fun locals(): List<Value> = localValues.map(::copySnapshotValue)
-    internal fun locals(owner: Instance): List<Value> = localValues.map { copySnapshotValue(it, owner) }
+    public fun locals(): List<Value> = localValues.read()
+    internal fun locals(owner: Instance): List<Value> = localValues.read(owner)
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -290,9 +291,9 @@ public class RuntimePendingImportSnapshot(
     public val functionIndex: Int,
     arguments: List<Value>,
 ) {
-    private val argumentValues: List<Value> = arguments.map(::copySnapshotValue)
-    public fun arguments(): List<Value> = argumentValues.map(::copySnapshotValue)
-    internal fun arguments(owner: Instance): List<Value> = argumentValues.map { copySnapshotValue(it, owner) }
+    private val argumentValues = SnapshotValues(arguments)
+    public fun arguments(): List<Value> = argumentValues.read()
+    internal fun arguments(owner: Instance): List<Value> = argumentValues.read(owner)
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -305,30 +306,56 @@ public class RuntimeStoreSnapshot(
     public val fuel: Long,
     public val instructionsUntilCheckpoint: Int,
 ) {
-    private val values: List<Value> = valueStack.map(::copySnapshotValue)
+    private val values = SnapshotValues(valueStack)
     public val frames: List<RuntimeFrameSnapshot> = frames.frozen()
 
-    public fun valueStack(): List<Value> = values.map(::copySnapshotValue)
-    internal fun valueStack(owner: Instance): List<Value> = values.map { copySnapshotValue(it, owner) }
+    public fun valueStack(): List<Value> = values.read()
+    internal fun valueStack(owner: Instance): List<Value> = values.read(owner)
 }
 
 /** A decoded function index belongs to the target instance. The null sentinel stays unowned. */
 internal fun Value.bindSnapshotFunction(owner: Instance): Value =
     if (this is Value.Ref.Func && index >= 0 && this.owner == null) copy(owner = owner) else this
 
-internal fun copySnapshotValue(value: Value): Value = copySnapshotValue(value, null)
+private fun Value.isDetachedFunction(): Boolean =
+    this is Value.Ref.Func && index >= 0 && owner == null
 
-private fun copySnapshotValue(value: Value, owner: Instance?): Value = when (value) {
-    is Value.I32 -> value.copy()
-    is Value.I64 -> value.copy()
-    is Value.F32 -> value.copy()
-    is Value.F64 -> value.copy()
-    is Value.V128 -> Value.V128(value.bytes.copyOf())
-    is Value.Ref.Func -> if (owner == null) value.copy() else value.bindSnapshotFunction(owner)
-    is Value.Ref.Extern -> value.copy()
-    is Value.Ref.Host -> Value.Ref.Host(value.value)
-    is Value.Ref.I31 -> value.copy()
-    is Value.Ref.Gc -> value.copy()
-    is Value.Ref.Exn -> value.copy()
-    is Value.Ref.AnyExtern -> value.copy()
+/**
+ * Numeric values and reference handles are immutable. The objects those
+ * handles refer to retain their identity in the snapshot graph. Only vector
+ * bytes must be isolated on both entry and read. Binding decoded functions
+ * to a particular instance must also leave the stored values untouched.
+ */
+private class SnapshotValues(source: List<Value>) {
+    private val values: List<Value>
+    private val hasVectors: Boolean
+    private val needsOwner: Boolean
+
+    init {
+        var vectors = false
+        var detached = false
+        values = if (source.isEmpty()) emptyList() else buildList(source.size) {
+            for (value in source) {
+                if (value is Value.V128) vectors = true
+                if (value.isDetachedFunction()) detached = true
+                add(value.copyVector())
+            }
+        }
+        hasVectors = vectors
+        needsOwner = detached
+    }
+
+    val size: Int get() = values.size
+
+    fun read(owner: Instance? = null): List<Value> {
+        if (!hasVectors && (owner == null || !needsOwner)) return values
+        return values.map { value ->
+            if (owner == null) value.copyVector() else value.copyVector().bindSnapshotFunction(owner)
+        }
+    }
+
+    private fun Value.copyVector(): Value = when (this) {
+        is Value.V128 -> Value.V128(bytes.copyOf())
+        is Value.I32, is Value.I64, is Value.F32, is Value.F64, is Value.Ref -> this
+    }
 }

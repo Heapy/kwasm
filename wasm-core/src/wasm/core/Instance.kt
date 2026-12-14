@@ -491,7 +491,7 @@ public class Instance(
             tables[index].restoreSnapshotRefs(table.values(this))
         }
         snapshot.globals(this).forEachIndexed { index, value ->
-            globals[index].restoreSnapshotValue(copySnapshotValue(value))
+            globals[index].restoreSnapshotValue(value)
         }
         snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
             val original = module.elementSegments[index]
