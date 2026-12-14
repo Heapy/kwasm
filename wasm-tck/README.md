@@ -96,9 +96,15 @@ build rejects untracked skips.
 The converter issue lists in `src/commonMain/resources/converter-exclusions/`
 track scripts the pinned WABT parser cannot consume. `wabt.txt` covers
 eight top-level scripts. `wabt-extensions.txt` covers 20 scripts in the
-subdirectories. The pinned workflow uses wasm-tools only for these scripts. Local runs that
+subdirectories. Local runs that
 supply `kwasm.tck.converterExclusions` alone skip these scripts and report
 the reduced coverage in the conversion summary.
+
+The `wg-3.0-core` profile also uses wasm-tools for `bulk-memory/memory_init.wast`
+and `memory64/memory_init64.wast` when configured. The pinned WABT writer omits
+the data count section for modules with zero segments. Four negative tests
+in these scripts need an explicit zero to reach validation. They still run
+with the same assertions. Use both tools for the full pinned profile.
 
 `:tck:verifyWast2JsonExclusions` rejects malformed, duplicate, unsorted, or
 missing entries. With a corpus and converter configured, it also invokes the
@@ -177,9 +183,9 @@ checkout:
 
 Each build stages the 97 top-level scripts plus 8 bulk-memory, 4 exception,
 17 GC, 25 memory64 and 41 multi-memory scripts. SIMD and relaxed SIMD are
-deferred. WABT converts 164 scripts and wasm-tools converts the 28 remaining
-scripts. The workflow rechecks that WABT still fails on each of them and
-verifies the manifest count for each directory.
+deferred. WABT converts 162 scripts and wasm-tools converts 30. The workflow
+rechecks all 28 WABT parser exclusions, verifies the two zero-count conversions
+separately, and checks the manifest count for each directory.
 
 The workflow runs both suites on JVM, Linux x64, Linux arm64, macOS arm64
 and the arm64 iOS simulator. It checks the following counts separately for

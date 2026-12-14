@@ -13,8 +13,9 @@ def verify_conversion():
     for expected in (
         "source scripts: 192",
         "converted scripts: 192",
-        "converted by WABT: 164",
-        "converted by wasm-tools: 28",
+        "converted by WABT: 162",
+        "converted by wasm-tools: 30",
+        "Zero data count scripts: 2",
         "converter-excluded scripts (not executed): 0",
     ):
         key = expected.partition(":")[0] + ":"

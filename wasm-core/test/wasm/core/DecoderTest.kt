@@ -382,13 +382,62 @@ class DecoderTest {
     }
 
     @Test
-    fun missingDataCountIsAValidationError() {
+    fun codeRequiresADataCountEvenWhenTheReferencedSegmentDoesNotExist() {
+        for (prefix in listOf(
+            byteArrayOf(0xfc.toByte(), 8), // memory.init
+            byteArrayOf(0xfc.toByte(), 9), // data.drop
+            byteArrayOf(0xfb.toByte(), 9, 0), // array.new_data
+            byteArrayOf(0xfb.toByte(), 18, 0), // array.init_data
+        )) {
+            for (index in listOf(0u, 1u, UInt.MAX_VALUE)) {
+                val suffix = if (prefix[0] == 0xfc.toByte() && prefix[1] == 8.toByte()) {
+                    byteArrayOf(0)
+                } else {
+                    byteArrayOf()
+                }
+                val instruction = prefix + u32(index) + suffix
+                val nested = byteArrayOf(2, 0x40, 0, 3, 0x40) + instruction + byteArrayOf(0x0b, 0x0b)
+                val bytes = moduleWithFunction(nested)
+                val failure = assertFailsWith<WasmDecodeException> { Module.decode(bytes) }
+                assertTrue(failure.message.orEmpty().contains("data count section"), failure.message)
+                assertEquals(bytes.size - 3 - suffix.size - u32(index).size, failure.offset)
+            }
+        }
+    }
+
+    @Test
+    fun declaredZeroCountLeavesFullWidthDataIndicesForValidation() {
+        val prefix = WASM_HEADER +
+            section(1, byteArrayOf(1, 0x60, 0, 0)) +
+            section(3, byteArrayOf(1, 0)) +
+            section(12, byteArrayOf(0))
+        for (index in listOf(0u, 0x8000_0000u, UInt.MAX_VALUE)) {
+            val instruction = byteArrayOf(0xfc.toByte(), 9) + u32(index)
+            val failure = assertFailsWith<InvalidModule> {
+                Module.decode(prefix + codeSection(instruction))
+            }
+            assertTrue(failure.message.orEmpty().contains("index $index"), failure.message)
+            assertFailsWith<WasmDecodeException> {
+                Module.decode(prefix + codeSection(instruction + byteArrayOf(0xff.toByte())))
+            }
+        }
+    }
+
+    @Test
+    fun mismatchedFullWidthDataCountIsMalformed() {
+        for (count in listOf(0x8000_0000u, UInt.MAX_VALUE)) {
+            val failure = assertFailsWith<WasmDecodeException> {
+                Module.decode(WASM_HEADER + section(12, u32(count)))
+            }
+            assertTrue(failure.message.orEmpty().contains("data count $count"), failure.message)
+        }
+    }
+
+    @Test
+    fun dataInstructionsOutsideCodeStillReachConstantExpressionValidation() {
+        val declaration = byteArrayOf(1, 0x7f, 0, 0xfc.toByte(), 9, 0, 0x0b)
         assertFailsWith<InvalidModule> {
-            Module.decode(
-                moduleWithFunction(
-                    byteArrayOf(0xFC.toByte(), 8, 0, 0),
-                ),
-            )
+            Module.decode(WASM_HEADER + section(6, declaration))
         }
     }
 

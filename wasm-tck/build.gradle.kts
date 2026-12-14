@@ -129,6 +129,9 @@ abstract class Wast2JsonTask @Inject constructor(
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val wasmToolsBinary: RegularFileProperty
 
+    @get:Input
+    abstract val zeroDataCountScripts: ListProperty<String>
+
     private val quotedInvalidModule = Regex(
         """\{"type":\s*"assert_invalid"[^\r\n]*"filename":\s*"([^"]+\.wat)"[^\r\n]*}""",
     )
@@ -154,13 +157,19 @@ abstract class Wast2JsonTask @Inject constructor(
         val inputRoot = inputDirectory.get().asFile
         val scripts = ConverterExclusionManifest.requirePresent(exclusions, inputRoot)
         val excludedByScript = exclusions.associateBy(ConverterExclusion::script)
+        val zeroCounts = zeroDataCountScripts.get().toSet()
+        check(zeroCounts.all { it in scripts && it !in excludedByScript }) {
+            "Zero data count scripts must be present and separate from parser exclusions"
+        }
         var converted = 0
         var fallback = 0
+        var skipped = 0
         scripts.entries
             .sortedBy { it.key }
             .forEach { (relativeScript, script) ->
                 val exclusion = excludedByScript[relativeScript]
                 if (exclusion != null && !wasmToolsBinary.isPresent) {
+                    skipped += 1
                     logger.lifecycle(
                         "WABT converter exclusion: $relativeScript was not converted or executed " +
                             "(${exclusion.issueUrl})",
@@ -169,8 +178,9 @@ abstract class Wast2JsonTask @Inject constructor(
                 }
                 val json = outputRoot.resolve(relativeScript.removeSuffix(".wast") + ".json")
                 json.parentFile.mkdirs()
-                if (exclusion != null) {
-                    logger.lifecycle("Converting WABT exclusion $relativeScript with wasm-tools")
+                if (exclusion != null || relativeScript in zeroCounts) {
+                    val reason = if (exclusion != null) "WABT parser" else "zero data count"
+                    logger.lifecycle("Converting $relativeScript with wasm-tools ($reason)")
                     execOperations.exec {
                         executable = wasmToolsBinary.get().asFile.absolutePath
                         args("json-from-wast", script.absolutePath, "-o", json.absolutePath)
@@ -197,7 +207,11 @@ abstract class Wast2JsonTask @Inject constructor(
                 appendLine("converted scripts: ${converted + fallback}")
                 appendLine("converted by WABT: $converted")
                 appendLine("converted by wasm-tools: $fallback")
-                appendLine("converter-excluded scripts (not executed): ${exclusions.size - fallback}")
+                appendLine("converter-excluded scripts (not executed): $skipped")
+                if (zeroCounts.isNotEmpty()) {
+                    appendLine("Zero data count scripts: ${zeroCounts.size}")
+                    zeroCounts.sorted().forEach { appendLine("  $it") }
+                }
                 if (exclusions.isNotEmpty()) appendLine("WABT parser issues:")
                 exclusions.forEach { exclusion ->
                     appendLine("  ${exclusion.script} ${exclusion.issueUrl}")
@@ -489,6 +503,11 @@ val generateWastJson = tasks.register<Wast2JsonTask>("generateWastJson") {
     wast2jsonExecutable.convention(configuredWast2Json)
     providers.gradleProperty("kwasm.tck.wasmTools").orNull?.let { executable ->
         wasmToolsBinary.set(rootProject.file(executable))
+        if (configuredConverterExclusions.orNull == "wg-3.0-core") {
+            // WABT 11602da only writes the count for a non-empty data section.
+            // These assert_invalid modules need an explicit zero count to reach validation.
+            zeroDataCountScripts.set(listOf("bulk-memory/memory_init.wast", "memory64/memory_init64.wast"))
+        }
     }
     providers.gradleProperty("kwasm.wabt.wast2json").orNull?.let { executablePath ->
         rootProject.file(executablePath).takeIf(File::isFile)?.let { converterFile ->

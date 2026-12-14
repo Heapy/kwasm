@@ -72,7 +72,7 @@ public class ModuleDecoder(
                     decodeCodeSection(module, sectionReader)
                 }
                 11 -> decodeDataSection(module, sectionReader)
-                12 -> module.dataCount = readIndex(sectionReader, "data count")
+                12 -> module.dataCount = sectionReader.readU32().toInt()
                 13 -> decodeTagSection(module, sectionReader)
             }
             if (sectionReader.pos != sectionReader.data.size) {
@@ -87,27 +87,13 @@ public class ModuleDecoder(
             )
         }
 
-        val declaredDataCount = module.dataCount
-        if (declaredDataCount != null && declaredDataCount != module.dataSegments.size) {
+        val declaredDataCount = module.dataCount?.toUInt()
+        if (declaredDataCount != null && declaredDataCount != module.dataSegments.size.toUInt()) {
             throw WasmDecodeException(
                 "data count $declaredDataCount does not match " +
                     "${module.dataSegments.size} data segments",
                 reader.absolutePosition,
             )
-        }
-        if (declaredDataCount == null) {
-            val dataIndexUses = module.functions.map { inspectDataIndices(it.body, module.dataSegments.size) }
-            val hasDataIndex = dataIndexUses.any { it != DataIndexUse.NONE }
-            val hasInvalidDataIndex = dataIndexUses.any { it == DataIndexUse.INVALID }
-            // A missing count for otherwise valid data indices is malformed
-            // binary grammar. If an index is already invalid, defer rejection
-            // so text-format assert_invalid modules retain validation identity.
-            if (hasDataIndex && !hasInvalidDataIndex) {
-                throw WasmDecodeException(
-                    "data count section is required by data-index instructions",
-                    reader.absolutePosition,
-                )
-            }
         }
 
         return module.build(reader.data).also {
@@ -588,7 +574,7 @@ public class ModuleDecoder(
                     location = "function $i",
                 )
             }
-            val body = readUntilEnd(bodyReader)
+            val body = readUntilEnd(bodyReader, allowDataIndices = module.dataCount != null)
             if (!bodyReader.isEof()) bodyReader.fail("trailing bytes in function body")
             module.functions[i] = module.functions[i].copy(
                 locals = locals,
@@ -641,7 +627,7 @@ public class ModuleDecoder(
     // ---- instruction sequences ----
 
     /** Returns null for structural markers consumed internally. */
-    private fun readInstr(r: ByteReader): Instr? {
+    private fun readInstr(r: ByteReader, allowDataIndices: Boolean): Instr? {
         val op = r.readByte().toInt() and 0xFF
         return when (op) {
             0x00 -> Unreachable
@@ -729,8 +715,8 @@ public class ModuleDecoder(
             0xD5 -> BrOnNull(readIndex(r, "label"))
             0xD6 -> BrOnNonNull(readIndex(r, "label"))
 
-            0xFC -> readFcInstr(r)
-            0xFB -> readGcInstr(r)
+            0xFC -> readFcInstr(r, allowDataIndices)
+            0xFB -> readGcInstr(r, allowDataIndices)
             0xFD -> readSimdInstr(r)
             0xFE -> readThreadsInstr(r)
 
@@ -762,7 +748,7 @@ public class ModuleDecoder(
         else -> r.fail("malformed catch clause kind $kind")
     }
 
-    private fun readUntilEnd(r: ByteReader): List<Instr> {
+    private fun readUntilEnd(r: ByteReader, allowDataIndices: Boolean = true): List<Instr> {
         val root = RootInstructionFrame()
         val frames = ArrayDeque<InstructionFrame>()
         frames.addLast(root)
@@ -875,7 +861,7 @@ public class ModuleDecoder(
                     activeBody().add(complete(frame))
                 }
                 else -> activeBody().add(
-                    readInstr(r)
+                    readInstr(r, allowDataIndices)
                         ?: r.fail("opcode 0x${opcode.toString(16)} produced no instruction"),
                 )
             }
@@ -957,7 +943,19 @@ public class ModuleDecoder(
         }
     }
 
-    private fun readGcInstr(r: ByteReader): Instr {
+    // The data count section precedes code. Check uses as their immediates are
+    // decoded, including nested bodies, without walking every function again.
+    // Constant expressions outside code have their own validation rules.
+    private fun readDataIndex(r: ByteReader, allowDataIndices: Boolean): Int {
+        val offset = r.absolutePosition
+        val index = r.readU32()
+        if (!allowDataIndices) {
+            throw WasmDecodeException("data count section is required by data-index instructions", offset)
+        }
+        return index.toInt()
+    }
+
+    private fun readGcInstr(r: ByteReader, allowDataIndices: Boolean): Instr {
         val subOpcodeOffset = r.absolutePosition
         val sub = readU32Int(r, "GC opcode")
         fun index(): Int = readIndex(r, "GC")
@@ -965,7 +963,8 @@ public class ModuleDecoder(
             0, 1, 6, 7, 11, 12, 13, 14, 16 -> Gc(sub, firstIndex = index())
             2, 3, 4, 5 -> Gc(sub, firstIndex = index(), secondIndex = index())
             8 -> Gc(sub, firstIndex = index(), count = index())
-            9, 10, 17, 18, 19 -> Gc(sub, firstIndex = index(), secondIndex = index())
+            9, 18 -> Gc(sub, firstIndex = index(), secondIndex = readDataIndex(r, allowDataIndices))
+            10, 17, 19 -> Gc(sub, firstIndex = index(), secondIndex = index())
             15, 26, 27, 28, 29, 30 -> Gc(sub)
             20 -> Gc(sub, targetType = RefType(readHeapType(r), nullable = false))
             21 -> Gc(sub, targetType = RefType(readHeapType(r), nullable = true))
@@ -995,16 +994,16 @@ public class ModuleDecoder(
         }
     }
 
-    private fun readFcInstr(r: ByteReader): Instr {
+    private fun readFcInstr(r: ByteReader, allowDataIndices: Boolean): Instr {
         val sub = readU32Int(r, "FC opcode")
         return when (sub) {
             in 0..7 -> FcIndex(sub shl 8 or 0xFC, 0)
             8 -> {
-                val dataIndex = readIndex(r, "data")
+                val dataIndex = readDataIndex(r, allowDataIndices)
                 val memoryIndex = readIndex(r, "memory")
                 MemoryInit(dataIndex, memoryIndex)
             }
-            9 -> FcIndex(0x09_FC, readIndex(r, "data"))
+            9 -> FcIndex(0x09_FC, readDataIndex(r, allowDataIndices))
             10 -> {
                 val destination = readIndex(r, "destination memory")
                 val source = readIndex(r, "source memory")
@@ -1131,54 +1130,6 @@ public class ModuleDecoder(
         if (actual > maximum) {
             throw LimitExceeded(name, actual, maximum, location)
         }
-    }
-
-    private fun inspectDataIndices(root: List<Instr>, dataSegmentCount: Int): DataIndexUse {
-        var found = false
-        val pending = ArrayDeque<List<Instr>>()
-        pending.addLast(root)
-        while (pending.isNotEmpty()) {
-            val body = pending.removeLast()
-            body.forEach { instruction ->
-                val dataIndex = when (instruction) {
-                    is MemoryInit -> instruction.dataSegment
-                    DataDrop -> 0
-                    is FcIndex -> if (instruction.opcode == 0x09_FC) instruction.index else null
-                    is Gc -> if (instruction.subOpcode == 9 || instruction.subOpcode == 18) {
-                        instruction.secondIndex
-                    } else {
-                        null
-                    }
-                    else -> null
-                }
-                if (dataIndex != null) {
-                    found = true
-                    if (dataIndex < 0 || dataIndex >= dataSegmentCount) return DataIndexUse.INVALID
-                }
-                when (instruction) {
-                    is Block -> pending.addLast(instruction.body)
-                    is Loop -> pending.addLast(instruction.body)
-                    is If -> {
-                        pending.addLast(instruction.thenBody)
-                        pending.addLast(instruction.elseBody)
-                    }
-                    is TryTable -> pending.addLast(instruction.body)
-                    is LegacyTry -> {
-                        pending.addLast(instruction.body)
-                        instruction.catches.forEach { pending.addLast(it.body) }
-                        instruction.catchAll?.let(pending::addLast)
-                    }
-                    else -> Unit
-                }
-            }
-        }
-        return if (found) DataIndexUse.VALID else DataIndexUse.NONE
-    }
-
-    private enum class DataIndexUse {
-        NONE,
-        VALID,
-        INVALID,
     }
 
     public companion object {

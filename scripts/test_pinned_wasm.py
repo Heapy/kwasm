@@ -13,8 +13,9 @@ VERIFY = Path(__file__).with_name("verify-pinned-results.py").resolve()
 TRANSFER = VERIFY.with_name("verify-snapshot-transfer.py")
 SUMMARY = """source scripts: 192
 converted scripts: 192
-converted by WABT: 164
-converted by wasm-tools: 28
+converted by WABT: 162
+converted by wasm-tools: 30
+Zero data count scripts: 2
 converter-excluded scripts (not executed): 0
 """
 RESULT = "TCK: 192 manifest(s), 39132 command(s), 39132 passed, 0 failed, 0 excluded, 0 manifest error(s)"
@@ -64,8 +65,9 @@ class PinnedWasmTest(unittest.TestCase):
         log.parent.mkdir()
         log.write_text(f"kwasm generated Native {RESULT}\n{WASI}\n")
         for malformed in (
-            SUMMARY.replace("WABT: 164", "WABT: 163"),
-            SUMMARY.replace("wasm-tools: 28", "wasm-tools: 27"),
+            SUMMARY.replace("WABT: 162", "WABT: 163"),
+            SUMMARY.replace("wasm-tools: 30", "wasm-tools: 27"),
+            SUMMARY.replace("Zero data count scripts: 2", "Zero data count scripts: 1"),
             SUMMARY.replace("executed): 0", "executed): 1"),
             SUMMARY + "converted scripts: 193\n",
         ):
