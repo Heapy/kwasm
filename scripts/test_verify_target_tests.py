@@ -37,5 +37,16 @@ class TargetTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "failed test"):
                 verify([self.task], self.root)
 
+    def test_android_compile_does_not_replace_host_tests(self):
+        host = ":core:testAndroidHostTest"
+        tasks = [":core:compileAndroidMain", host]
+        self.report("<testcase/>")
+        with self.assertRaisesRegex(SystemExit, "testAndroidHostTest"):
+            verify(tasks, self.root)
+        self.directory = self.root / "wasm-core/build/test-results/testAndroidHostTest"
+        self.directory.mkdir(parents=True)
+        self.report("<testcase/>")
+        self.assertEqual(verify(tasks, self.root), {host: 1})
+
     def test_compile_only_matrix_entries_need_no_reports(self):
         self.assertEqual(verify([":core:compileAndroidMain", ":tck:compileTestKotlinLinuxArm64"], self.root), {})

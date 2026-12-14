@@ -108,11 +108,12 @@ The v1 build declares these targets:
 | Linux | `linuxArm64`, `linuxX64` | Current Kotlin/Native toolchain |
 
 CI runs executable tests on JVM, Linux x64, macOS arm64, and the arm64 iOS
-simulator. It compiles the Linux arm64 tests and checks Android and
-physical-device iOS builds. `:bindgen-api` and its lightweight
-`:annotations` dependency additionally declare experimental `wasmJs` and
-`wasmWasi` targets. `:bindgen-runtime` declares the same JVM, Android, and
-Kotlin/Native host targets as `:core`.
+simulator. It also compiles the Android targets and runs their host tests on
+JDK 17. These tests use Android-compiled code without a device or emulator.
+CI compiles the Linux arm64 tests and the physical-device iOS targets.
+`:bindgen-api` and its lightweight `:annotations` dependency additionally
+declare experimental `wasmJs` and `wasmWasi` targets. `:bindgen-runtime`
+declares the same JVM, Android, and Kotlin/Native host targets as `:core`.
 
 ## Build from source
 
@@ -147,7 +148,7 @@ Examples of platform-specific verification:
 ```shell
 ./gradlew :core:linuxX64Test
 ./gradlew :core:iosSimulatorArm64Test
-./gradlew :core:compileAndroidMain
+./gradlew :core:compileAndroidMain :core:testAndroidHostTest
 ```
 
 Kotlin/Native downloads its compiler distribution on the first native build.
