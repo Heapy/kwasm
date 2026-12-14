@@ -6,10 +6,13 @@ import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.MemoryType
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 
 class WasiDescriptorOperationsTest {
     @Test
@@ -225,6 +228,297 @@ class WasiDescriptorOperationsTest {
             WasiErrno.BADF.code,
             call(wasi, "fd_sync", i32(999)),
         )
+    }
+
+    @Test
+    fun streamTransfersReportProgressBeforeAFailureAndPreserveFirstErrors() {
+        var reads = 0
+        val writes = mutableListOf<String>()
+        val wasi = WasiPreview1(
+            WasiConfig(
+                standardInput = WasiInput { requested ->
+                    assertEquals(2, requested)
+                    if (++reads > 1) throw WasiFileSystemException(WasiErrno.IO)
+                    "ab".encodeToByteArray()
+                },
+                standardOutput = WasiOutput { bytes ->
+                    writes.add(bytes.decodeToString())
+                    if (writes.size > 1) throw WasiFileSystemException(WasiErrno.IO)
+                    bytes.size
+                },
+            ),
+        )
+        val memory = vectorMemory()
+        wasi.attach(memory)
+
+        assertEquals(0, call(wasi, "fd_read", i32(0), i32(0), i32(3), i32(32)))
+        assertEquals(2u, memory.u32(32))
+        assertEquals("abcd", memory.load(64, 4).decodeToString())
+        assertEquals(2, reads)
+        assertEquals(0, call(wasi, "fd_write", i32(1), i32(0), i32(3), i32(36)))
+        assertEquals(2u, memory.u32(36))
+        assertEquals(listOf("ab", "cd"), writes)
+
+        memory.store(32, ByteArray(8) { 0x55 })
+        assertEquals(WasiErrno.IO.code, call(wasi, "fd_read", i32(0), i32(16), i32(1), i32(32)))
+        assertEquals(WasiErrno.IO.code, call(wasi, "fd_write", i32(1), i32(16), i32(1), i32(36)))
+        assertEquals(0x55555555u, memory.u32(32))
+        assertEquals(0x55555555u, memory.u32(36))
+    }
+
+    @Test
+    fun fileTransfersReturnPartialCountsAndAdvanceOnlyTheSequentialCursor() {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("file", "0123456789".encodeToByteArray())
+        val positions = mutableListOf<Long>()
+        val directory = object : WasiDirectory by fs.root {
+            override suspend fun open(path: String, options: WasiPathOpenOptions): WasiOpenedResource {
+                val handle = (fs.root.open(path, options) as WasiOpenedFile).file
+                return WasiOpenedFile(
+                    object : WasiFileHandle by handle {
+                        private fun record(position: Long) {
+                            positions.add(position)
+                            if (positions.size % 2 == 0) throw WasiFileSystemException(WasiErrno.IO)
+                        }
+
+                        override suspend fun read(position: Long, maximumBytes: Int): ByteArray {
+                            record(position)
+                            return handle.read(position, maximumBytes)
+                        }
+
+                        override suspend fun write(position: Long, bytes: ByteArray): Int {
+                            record(position)
+                            return handle.write(position, bytes)
+                        }
+                    },
+                )
+            }
+        }
+        val memory = vectorMemory()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", directory))))
+        wasi.attach(memory)
+        val fd = openFile(
+            wasi, memory, "file",
+            WasiRights.FD_READ or WasiRights.FD_WRITE or WasiRights.FD_SEEK or WasiRights.FD_TELL,
+        )
+
+        fun checkPosition(expected: ULong) {
+            assertEquals(0, call(wasi, "fd_tell", i32(fd), i32(40)))
+            assertEquals(expected, memory.u64(40))
+        }
+        assertEquals(0, call(wasi, "fd_pread", i32(fd), i32(0), i32(3), i64(3), i32(32)))
+        assertEquals(2u, memory.u32(32))
+        assertEquals("34cd", memory.load(64, 4).decodeToString())
+        checkPosition(0u)
+        assertEquals(0, call(wasi, "fd_pwrite", i32(fd), i32(0), i32(3), i64(6), i32(36)))
+        assertEquals(2u, memory.u32(36))
+        checkPosition(0u)
+        assertEquals(0, call(wasi, "fd_read", i32(fd), i32(0), i32(3), i32(48)))
+        assertEquals(2u, memory.u32(48))
+        checkPosition(2u)
+        assertEquals(0, call(wasi, "fd_write", i32(fd), i32(0), i32(3), i32(52)))
+        assertEquals(2u, memory.u32(52))
+        checkPosition(4u)
+        assertEquals(listOf(3L, 5L, 6L, 8L, 0L, 2L, 2L, 4L), positions)
+        assertEquals("0101453489", fs.readFile("file").decodeToString())
+    }
+
+    @Test
+    fun vectorAndResultRangesAreCheckedBeforeTransferringAnything() {
+        var calls = 0
+        val wasi = WasiPreview1(
+            WasiConfig(standardInput = WasiInput {
+                calls++
+                ByteArray(0)
+            }),
+        )
+        val memory = vectorMemory()
+        wasi.attach(memory)
+        memory.iovec(address = 16, buffer = 65535, length = 2)
+        assertEquals(WasiErrno.FAULT.code, call(wasi, "fd_read", i32(0), i32(0), i32(3), i32(32)))
+        assertEquals(WasiErrno.FAULT.code, call(wasi, "fd_read", i32(0), i32(0), i32(1), i32(65535)))
+        assertEquals(0, calls)
+
+        // Every range fits, but the result cannot represent 1024 * 4 MiB.
+        val large = MemoryInstance(MemoryType(Limits(min = 64u, max = 64u)))
+        val other = WasiPreview1(wasi.config)
+        other.attach(large)
+        repeat(1024) { large.iovec(address = it * 8, buffer = 0, length = 4 * 1024 * 1024) }
+        assertEquals(WasiErrno.OVERFLOW.code, call(other, "fd_read", i32(0), i32(0), i32(1024), i32(8192)))
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun shortTransfersStopAndCancellationIsNeverConvertedToSuccess() {
+        var reads = 0
+        var writes = 0
+        val cancellation = CancellationException("stream stopped")
+        val wasi = WasiPreview1(
+            WasiConfig(
+                standardInput = WasiInput {
+                    reads++
+                    byteArrayOf(42)
+                },
+                standardOutput = WasiOutput { bytes ->
+                    if (++writes == 2) throw cancellation
+                    bytes.size
+                },
+            ),
+        )
+        val memory = vectorMemory()
+        wasi.attach(memory)
+        assertEquals(0, call(wasi, "fd_read", i32(0), i32(0), i32(3), i32(32)))
+        assertEquals(1, reads)
+        assertEquals(1u, memory.u32(32))
+        assertEquals("*ycd", memory.load(64, 4).decodeToString())
+        assertSame(cancellation, assertFailsWith<CancellationException> {
+            call(wasi, "fd_write", i32(1), i32(0), i32(3), i32(36))
+        })
+        assertEquals(0u, memory.u32(36))
+    }
+
+    @Test
+    fun fileTransfersStopAtTheLargestRepresentableCursorBeforeCallingTheHost() {
+        val writes = mutableListOf<Pair<Long, String>>()
+        val handle = object : WasiFileHandle {
+            override suspend fun size(): Long = Long.MAX_VALUE
+            override suspend fun read(position: Long, maximumBytes: Int): ByteArray {
+                assertEquals(Long.MAX_VALUE - 1, position)
+                assertEquals(1, maximumBytes)
+                return byteArrayOf(42)
+            }
+
+            override suspend fun write(position: Long, bytes: ByteArray): Int {
+                writes.add(position to bytes.decodeToString())
+                return bytes.size
+            }
+
+            override suspend fun close() = Unit
+        }
+        val directory = object : WasiDirectory by InMemoryFileSystem().root {
+            override suspend fun open(path: String, options: WasiPathOpenOptions) = WasiOpenedFile(handle)
+        }
+        val memory = vectorMemory()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", directory))))
+        wasi.attach(memory)
+        val fd = openFile(
+            wasi, memory, "file",
+            WasiRights.FD_READ or WasiRights.FD_WRITE or WasiRights.FD_SEEK or WasiRights.FD_TELL,
+        )
+        val last = Long.MAX_VALUE - 1
+        assertEquals(0, call(wasi, "fd_seek", i32(fd), i64(last), i32(0), i32(48)))
+        assertEquals(0, call(wasi, "fd_write", i32(fd), i32(0), i32(3), i32(32)))
+        assertEquals(1u, memory.u32(32))
+        assertEquals(0, call(wasi, "fd_tell", i32(fd), i32(48)))
+        assertEquals(Long.MAX_VALUE.toULong(), memory.u64(48))
+        assertEquals(WasiErrno.FBIG.code, call(wasi, "fd_write", i32(fd), i32(0), i32(3), i32(32)))
+        assertEquals(0, call(wasi, "fd_pwrite", i32(fd), i32(0), i32(3), i64(last), i32(36)))
+        assertEquals(1u, memory.u32(36))
+        assertEquals(listOf(last to "x", last to "x"), writes)
+
+        assertEquals(0, call(wasi, "fd_pread", i32(fd), i32(0), i32(3), i64(last), i32(40)))
+        assertEquals(1u, memory.u32(40))
+        assertEquals("*ycd", memory.load(64, 4).decodeToString())
+        assertEquals(0, call(wasi, "fd_read", i32(fd), i32(0), i32(3), i32(44)))
+        assertEquals(0u, memory.u32(44))
+    }
+
+    @Test
+    fun seekImpliesTellAndTellAllowsOnlyQueriesOfTheCurrentPosition() {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("file", "abc".encodeToByteArray())
+        val preopen = WasiPreopen("/", fs.root, rightsInheriting = WasiRights.FD_SEEK)
+        val memory = memory()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(preopen)))
+        wasi.attach(memory)
+        val fd = openFile(wasi, memory, "file", WasiRights.FD_SEEK)
+        fun seek(offset: Long, whence: Int): Int =
+            call(wasi, "fd_seek", i32(fd), i64(offset), i32(whence), i32(64))
+        fun setRights(rights: ULong): Int =
+            call(wasi, "fd_fdstat_set_rights", i32(fd), i64(rights.toLong()), i64(0))
+
+        assertEquals(0, seek(2, 0))
+        assertEquals(0, call(wasi, "fd_tell", i32(fd), i32(72)))
+        assertEquals(2uL, memory.u64(72))
+        assertEquals(0, setRights(WasiRights.FD_TELL))
+        assertEquals(0, seek(0, 1))
+        assertEquals(2uL, memory.u64(64))
+        assertEquals(WasiErrno.NOTCAPABLE.code, seek(0, 0))
+        assertEquals(WasiErrno.NOTCAPABLE.code, seek(1, 1))
+        assertEquals(WasiErrno.NOTCAPABLE.code, seek(0, 2))
+        assertEquals(WasiErrno.NOTCAPABLE.code, setRights(WasiRights.FD_SEEK))
+        assertEquals(0, call(wasi, "fd_tell", i32(fd), i32(80)))
+        assertEquals(2uL, memory.u64(80))
+        assertEquals(0, setRights(0u))
+        assertEquals(WasiErrno.NOTCAPABLE.code, seek(0, 1))
+        assertEquals(WasiErrno.NOTCAPABLE.code, call(wasi, "fd_tell", i32(fd), i32(72)))
+    }
+
+    @Test
+    fun inheritedSeekRightsAllowOpeningAndRetainingTellOnlyFiles() {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("file", "abc".encodeToByteArray())
+        val preopen = WasiPreopen("/", fs.root, rightsInheriting = WasiRights.FD_SEEK)
+        val memory = memory()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(preopen)))
+        wasi.attach(memory)
+        val fd = openFile(wasi, memory, "file", WasiRights.FD_TELL)
+        assertEquals(0, call(wasi, "fd_seek", i32(fd), i64(0), i32(1), i32(64)))
+        assertEquals(0uL, memory.u64(64))
+        assertEquals(
+            0,
+            call(
+                wasi, "fd_fdstat_set_rights", i32(3), i64(WasiRights.PATH_OPEN.toLong()),
+                i64(WasiRights.FD_TELL.toLong()),
+            ),
+        )
+        assertEquals(
+            WasiErrno.NOTCAPABLE.code,
+            call(
+                wasi, "fd_fdstat_set_rights", i32(3), i64(WasiRights.PATH_OPEN.toLong()),
+                i64(WasiRights.FD_SEEK.toLong()),
+            ),
+        )
+    }
+
+    @Test
+    fun openingFilesReusesFreeSlotsAcrossCloseAndRenumberWithoutOverwritingLiveHandles() {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("file", "abc".encodeToByteArray())
+        val memory = memory()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
+        wasi.attach(memory)
+        fun open() = openFile(wasi, memory, "file", WasiRights.FD_TELL)
+        fun close(fd: Int) = assertEquals(0, call(wasi, "fd_close", i32(fd)))
+
+        repeat(150) { assertEquals(4 + it, open()) }
+        close(0)
+        close(55)
+        close(7)
+        close(147)
+        close(44)
+        assertEquals(0, call(wasi, "fd_renumber", i32(126), i32(10)))
+        assertEquals(0, call(wasi, "fd_renumber", i32(16), i32(16)))
+        assertEquals(WasiErrno.BADF.code, call(wasi, "fd_close", i32(7)))
+        assertEquals(WasiErrno.BADF.code, call(wasi, "fd_renumber", i32(10), i32(55)))
+        for (expected in listOf(7, 44, 55, 126, 147, 154)) assertEquals(expected, open())
+        repeat(32) {
+            close(5)
+            assertEquals(5, open())
+            assertEquals(155 + it, open())
+        }
+        for (fd in 4..186) {
+            assertEquals(0, call(wasi, "fd_tell", i32(fd), i32(1024)))
+            close(fd)
+        }
+        assertEquals(4, open())
+    }
+
+    private fun vectorMemory(): MemoryInstance = memory().apply {
+        iovec(address = 0, buffer = 64, length = 2)
+        iovec(address = 8, buffer = 0, length = 0)
+        iovec(address = 16, buffer = 66, length = 2)
+        store(64, "xycd".encodeToByteArray())
     }
 
     private fun openFile(

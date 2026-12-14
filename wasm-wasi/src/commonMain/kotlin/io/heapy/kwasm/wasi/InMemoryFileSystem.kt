@@ -69,7 +69,7 @@ public class InMemoryFileSystem {
     public fun readFile(path: String): ByteArray {
         val node = resolveHost(path)
         require(node is FileNode) { "'$path' is not a file" }
-        return node.contents.copyOf()
+        return node.contents.bytes()
     }
 
     /** True when a node exists at [path]. */
@@ -324,10 +324,11 @@ internal class DirectoryNode(
 }
 
 internal class FileNode(
-    var contents: ByteArray,
+    contents: ByteArray,
     override val inode: ULong,
     createdAtNanos: ULong,
 ) : FsNode {
+    val contents = WasiByteBuffer(contents)
     var linkCount: ULong = 1u
     override var accessTimeNanos: ULong = createdAtNanos
     override var modificationTimeNanos: ULong = createdAtNanos
@@ -388,7 +389,10 @@ private fun InMemoryDirectory.openInMemory(
     if (options.truncate) {
         val file = opened as? FileNode
             ?: throw WasiFileSystemException(WasiErrno.ISDIR)
-        file.contents = ByteArray(0)
+        file.contents.resize(0)
+        val changed = fileSystem.newTimestamp()
+        file.modificationTimeNanos = changed
+        file.changeTimeNanos = changed
     }
     return when (opened) {
         is FileNode -> WasiOpenedFile(InMemoryFileHandle(fileSystem, opened))
@@ -611,7 +615,7 @@ private class InMemoryFileHandle(
         if (position >= node.contents.size) return ByteArray(0)
         val start = position.toInt()
         val count = minOf(maximumBytes, node.contents.size - start)
-        return node.contents.copyOfRange(start, start + count)
+        return node.contents.read(start, count)
     }
 
     override suspend fun write(
@@ -619,12 +623,9 @@ private class InMemoryFileHandle(
         bytes: ByteArray,
     ): Int {
         if (position < 0) throw WasiFileSystemException(WasiErrno.INVAL)
-        if (position > Int.MAX_VALUE || bytes.size > Int.MAX_VALUE - position.toInt()) {
-            throw WasiFileSystemException(WasiErrno.FBIG)
-        }
-        val end = position.toInt() + bytes.size
-        if (end > node.contents.size) node.contents = node.contents.copyOf(end)
-        bytes.copyInto(node.contents, position.toInt())
+        if (bytes.isEmpty()) return 0
+        if (position > Int.MAX_VALUE) throw WasiFileSystemException(WasiErrno.FBIG)
+        node.contents.write(position.toInt(), bytes)
         val changed = fileSystem.newTimestamp()
         node.modificationTimeNanos = changed
         node.changeTimeNanos = changed
@@ -634,7 +635,7 @@ private class InMemoryFileHandle(
     override suspend fun setSize(size: Long) {
         if (size < 0) throw WasiFileSystemException(WasiErrno.INVAL)
         if (size > Int.MAX_VALUE) throw WasiFileSystemException(WasiErrno.FBIG)
-        node.contents = node.contents.copyOf(size.toInt())
+        node.contents.resize(size.toInt())
         val changed = fileSystem.newTimestamp()
         node.modificationTimeNanos = changed
         node.changeTimeNanos = changed

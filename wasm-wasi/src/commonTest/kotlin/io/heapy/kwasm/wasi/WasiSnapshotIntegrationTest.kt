@@ -90,7 +90,8 @@ class WasiSnapshotIntegrationTest {
         val targetOutput = BufferWasiOutput()
         val targetError = BufferWasiOutput()
         val targetFile = TrackingFile("hello world".encodeToByteArray())
-        val targetDirectory = SingleFileDirectory(targetFile)
+        val freshFile = TrackingFile("new handle".encodeToByteArray())
+        val targetDirectory = SingleFileDirectory(freshFile)
         val hooks = ResourceHooks(
             targetInput = targetInput,
             targetOutput = targetOutput,
@@ -140,6 +141,10 @@ class WasiSnapshotIntegrationTest {
         assertEquals(WasiFdFlags.APPEND, targetMemory.u16(482))
         assertEquals(reducedErrorRights, targetMemory.u64(488))
 
+        val freshFd = openFile(targetWasi, targetMemory, "message.txt")
+        assertEquals(5, freshFd)
+        assertEquals(WasiErrno.SUCCESS.code, call(targetWasi, "fd_close", i32(freshFd)))
+        assertTrue(freshFile.closed)
         assertContentEquals(
             " world".encodeToByteArray(),
             readFile(targetWasi, targetMemory, fileFd, 6),

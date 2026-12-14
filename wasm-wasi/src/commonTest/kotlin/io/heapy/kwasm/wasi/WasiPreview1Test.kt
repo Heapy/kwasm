@@ -201,6 +201,60 @@ class WasiPreview1Test {
     }
 
     @Test
+    fun fdReaddirFillsExactlyTheRequestedPrefixIncludingPaddingAndUtf8() {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("π.txt", byteArrayOf(1))
+        val memory = memory()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
+        wasi.attach(memory)
+        val address = 101
+        val capacity = 128
+        val count = 3
+        fun read(length: Int, cookie: Long = 0): Int {
+            memory.data().fill(0x55, address - 1, address + capacity + 1)
+            assertEquals(
+                WasiErrno.SUCCESS.code,
+                call(wasi, "fd_readdir", i32(3), i32(address), i32(length), i64(cookie), i32(count)),
+            )
+            val used = memory.u32(count).toInt()
+            assertEquals(0x55, memory.loadByte((address - 1).toLong()))
+            assertEquals(0x55, memory.loadByte((address + used).toLong()))
+            return used
+        }
+        val size = read(capacity)
+        assertEquals(25 + 26 + 24 + 6, size)
+        val reference = memory.load(address.toLong(), size)
+        for (start in listOf(0, 25, 51)) {
+            assertContentEquals(ByteArray(3), reference.copyOfRange(start + 21, start + 24))
+        }
+        assertContentEquals("π.txt".encodeToByteArray(), reference.copyOfRange(75, size))
+        for (length in 0..size + 1) {
+            val used = read(length)
+            assertEquals(minOf(size, length), used)
+            assertContentEquals(reference.copyOf(used), memory.load(address.toLong(), used))
+        }
+        assertEquals(25, read(25, cookie = 2))
+        assertContentEquals(reference.copyOfRange(51, 76), memory.load(address.toLong(), 25))
+    }
+
+    @Test
+    fun fdReaddirChecksBothRangesBeforeWritingAnything() {
+        val memory = memory()
+        val fs = InMemoryFileSystem()
+        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
+        wasi.attach(memory)
+        val end = memory.byteSize
+        memory.data().fill(0x55)
+        for ((buffer, result) in listOf(1 to end - 3, end - 23 to 1, -1 to 3)) {
+            assertEquals(
+                WasiErrno.FAULT.code,
+                call(wasi, "fd_readdir", i32(3), i32(buffer), i32(24), i64(0), i32(result)),
+            )
+            assertTrue(memory.data().all { it == 0x55.toByte() })
+        }
+    }
+
+    @Test
     fun fdReaddirEncodesDirentsResumesCookiesAndReportsPartialRecords() {
         val fs = InMemoryFileSystem()
         fs.createDirectories("sandbox/subdir")

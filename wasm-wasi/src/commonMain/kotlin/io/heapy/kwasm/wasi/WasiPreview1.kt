@@ -203,9 +203,7 @@ public class WasiPreview1(
         },
         "fd_close" to errnoImport(i32) { _, args ->
             val fd = i32(args, 0)
-            val descriptor = descriptors.remove(fd) ?: fail(WasiErrno.BADF)
-            descriptorTableMutated = true
-            descriptor.close()
+            removeDescriptor(fd).close()
             WasiErrno.SUCCESS
         },
         "fd_datasync" to errnoImport(i32) { _, args ->
@@ -589,8 +587,8 @@ public class WasiPreview1(
         rightsInheriting: ULong,
     ): WasiErrno {
         val descriptor = descriptor(fd)
-        if (rightsBase and descriptor.rightsBase.inv() != 0uL ||
-            rightsInheriting and descriptor.rightsInheriting.inv() != 0uL
+        if (!descriptor.rightsBase.includesRights(rightsBase) ||
+            !descriptor.rightsInheriting.includesRights(rightsInheriting)
         ) {
             fail(WasiErrno.NOTCAPABLE)
         }
@@ -734,21 +732,12 @@ public class WasiPreview1(
         descriptor.requireRight(WasiRights.FD_SEEK)
         val file = descriptor.regularFile()
         val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
-        memory.check(resultAddress, 4)
-        var currentOffset = signedFileSize(offset, WasiErrno.OVERFLOW)
-        var total = 0L
-        for (iovec in iovecs) {
-            if (iovec.length == 0) continue
-            val bytes = file.file.read(currentOffset, iovec.length)
-            if (bytes.size > iovec.length) fail(WasiErrno.IO)
+        val start = signedFileSize(offset, WasiErrno.OVERFLOW)
+        return memory.transfer(iovecs, resultAddress) { iovec, total ->
+            val bytes = file.read(iovec.length, checkedAdd(start, total))
             memory.write(iovec.address, bytes)
-            total = checkedAdd(total, bytes.size.toLong())
-            currentOffset = checkedAdd(currentOffset, bytes.size.toLong())
-            if (bytes.size < iovec.length) break
+            bytes.size
         }
-        if (total > UInt.MAX_VALUE.toLong()) fail(WasiErrno.OVERFLOW)
-        memory.writeU32(resultAddress, total.toUInt())
-        return WasiErrno.SUCCESS
     }
 
     private suspend fun fdReaddir(
@@ -784,21 +773,22 @@ public class WasiPreview1(
             return WasiErrno.SUCCESS
         }
 
-        val output = ByteArray(bufferLength)
+        // A guest may offer its entire memory. Keep only a fixed-size
+        // header and the current name, including for a partial last record.
+        val header = ByteArray(DIRENT_SIZE)
         var used = 0
-        var index = cookie.toInt()
-        while (index < entries.size && used < output.size) {
-            val record = encodeDirectoryEntry(
-                entry = entries[index],
-                nextCookie = (index + 1).toULong(),
-            )
-            val copied = minOf(record.size, output.size - used)
-            record.copyInto(output, destinationOffset = used, endIndex = copied)
-            used += copied
-            if (copied < record.size) break
-            index++
+        for (index in cookie.toInt() until entries.size) {
+            if (used == bufferLength) break
+            val entry = entries[index]
+            val name = entry.name.encodeToByteArray()
+            header.writeU64(0, (index + 1).toULong())
+            header.writeU64(8, entry.inode)
+            header.writeU32(16, name.size.toUInt())
+            header[20] = entry.fileType.code.toByte()
+            used += memory.writePrefix(bufferAddress + used, header, bufferLength - used)
+            if (used == bufferLength) break
+            used += memory.writePrefix(bufferAddress + used, name, bufferLength - used)
         }
-        memory.write(bufferAddress, output.copyOf(used))
         memory.writeU32(resultAddress, used.toUInt())
         return WasiErrno.SUCCESS
     }
@@ -816,21 +806,10 @@ public class WasiPreview1(
         descriptor.requireRight(WasiRights.FD_SEEK)
         val file = descriptor.regularFile()
         val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
-        memory.check(resultAddress, 4)
-        var currentOffset = signedFileSize(offset, WasiErrno.OVERFLOW)
-        var total = 0L
-        for (iovec in iovecs) {
-            if (iovec.length == 0) continue
-            val bytes = memory.read(iovec.address, iovec.length)
-            val written = file.file.write(currentOffset, bytes)
-            if (written !in 0..bytes.size) fail(WasiErrno.IO)
-            total = checkedAdd(total, written.toLong())
-            currentOffset = checkedAdd(currentOffset, written.toLong())
-            if (written < bytes.size) break
+        val start = signedFileSize(offset, WasiErrno.OVERFLOW)
+        return memory.transfer(iovecs, resultAddress) { iovec, total ->
+            file.write(memory, iovec, checkedAdd(start, total))
         }
-        if (total > UInt.MAX_VALUE.toLong()) fail(WasiErrno.OVERFLOW)
-        memory.writeU32(resultAddress, total.toUInt())
-        return WasiErrno.SUCCESS
     }
 
     private suspend fun fdRead(
@@ -843,27 +822,17 @@ public class WasiPreview1(
         val descriptor = descriptor(fd)
         descriptor.requireRight(WasiRights.FD_READ)
         val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
-        memory.check(resultAddress, 4)
-        var total = 0L
-
-        for (iovec in iovecs) {
-            if (iovec.length == 0) continue
-            val bytes =
-                when (descriptor) {
-                    is InputDescriptor -> descriptor.input.read(iovec.length).also {
-                        if (it.size > iovec.length) fail(WasiErrno.IO)
-                    }
-                    is FileDescriptor -> descriptor.read(iovec.length)
-                    is DirectoryDescriptor -> fail(WasiErrno.ISDIR)
-                    is OutputDescriptor -> fail(WasiErrno.BADF)
-                }
+        return memory.transfer(iovecs, resultAddress) { iovec, _ ->
+            val bytes = when (descriptor) {
+                is InputDescriptor -> descriptor.input.read(iovec.length)
+                is FileDescriptor -> descriptor.read(iovec.length)
+                is DirectoryDescriptor -> fail(WasiErrno.ISDIR)
+                is OutputDescriptor -> fail(WasiErrno.BADF)
+            }
+            if (bytes.size > iovec.length) fail(WasiErrno.IO)
             memory.write(iovec.address, bytes)
-            total = checkedAdd(total, bytes.size.toLong())
-            if (bytes.size < iovec.length) break
+            bytes.size
         }
-        if (total > UInt.MAX_VALUE.toLong()) fail(WasiErrno.OVERFLOW)
-        memory.writeU32(resultAddress, total.toUInt())
-        return WasiErrno.SUCCESS
     }
 
     private suspend fun fdRenumber(
@@ -874,9 +843,8 @@ public class WasiPreview1(
         val target = descriptor(to)
         if (from == to) return WasiErrno.SUCCESS
         target.close()
-        descriptors.remove(from)
+        removeDescriptor(from)
         descriptors[to] = source
-        descriptorTableMutated = true
         return WasiErrno.SUCCESS
     }
 
@@ -887,6 +855,7 @@ public class WasiPreview1(
         whence: Int,
         resultAddress: Long,
     ): WasiErrno {
+        if (whence == 1 && offset == 0L) return fdTell(memory, fd, resultAddress)
         val descriptor = descriptor(fd)
         descriptor.requireRight(WasiRights.FD_SEEK)
         val file = descriptor as? FileDescriptor
@@ -929,26 +898,14 @@ public class WasiPreview1(
         val descriptor = descriptor(fd)
         descriptor.requireRight(WasiRights.FD_WRITE)
         val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
-        memory.check(resultAddress, 4)
-        var total = 0L
-
-        for (iovec in iovecs) {
-            if (iovec.length == 0) continue
-            val bytes = memory.read(iovec.address, iovec.length)
-            val written =
-                when (descriptor) {
-                    is OutputDescriptor -> descriptor.output.write(bytes)
-                    is FileDescriptor -> descriptor.write(bytes)
-                    is DirectoryDescriptor -> fail(WasiErrno.ISDIR)
-                    is InputDescriptor -> fail(WasiErrno.BADF)
-                }
-            if (written !in 0..bytes.size) fail(WasiErrno.IO)
-            total = checkedAdd(total, written.toLong())
-            if (written < bytes.size) break
+        return memory.transfer(iovecs, resultAddress) { iovec, _ ->
+            when (descriptor) {
+                is OutputDescriptor -> descriptor.output.write(memory.read(iovec.address, iovec.length))
+                is FileDescriptor -> descriptor.write(memory, iovec)
+                is DirectoryDescriptor -> fail(WasiErrno.ISDIR)
+                is InputDescriptor -> fail(WasiErrno.BADF)
+            }
         }
-        if (total > UInt.MAX_VALUE.toLong()) fail(WasiErrno.OVERFLOW)
-        memory.writeU32(resultAddress, total.toUInt())
-        return WasiErrno.SUCCESS
     }
 
     private suspend fun pathCreateDirectory(
@@ -1066,8 +1023,7 @@ public class WasiPreview1(
         memory.check(bufferAddress, bufferLength)
         memory.check(resultAddress, 4)
         val target = directory.directory.readLink(path)
-        val copied = minOf(bufferLength, target.size)
-        memory.write(bufferAddress, target.copyOf(copied))
+        val copied = memory.writePrefix(bufferAddress, target, bufferLength)
         memory.writeU32(resultAddress, copied.toUInt())
         return WasiErrno.SUCCESS
     }
@@ -1168,8 +1124,8 @@ public class WasiPreview1(
         val directory = descriptor(directoryFd) as? DirectoryDescriptor
             ?: fail(WasiErrno.NOTDIR)
         directory.requireRight(WasiRights.PATH_OPEN)
-        if (rightsBase and directory.rightsInheriting != rightsBase ||
-            rightsInheriting and directory.rightsInheriting != rightsInheriting
+        if (!directory.rightsInheriting.includesRights(rightsBase) ||
+            !directory.rightsInheriting.includesRights(rightsInheriting)
         ) {
             fail(WasiErrno.NOTCAPABLE)
         }
@@ -1437,10 +1393,39 @@ public class WasiPreview1(
         }
     }
 
+    // Everything below nextFd (from FIRST_PREOPEN_FD) is occupied, except
+    // possibly one released slot. The initial scan also covers preopens and
+    // restored descriptors, without ever indexing an array by a sparse fd.
+    private var nextFd = FIRST_PREOPEN_FD
+    private var releasedFd = -1
+
+    private fun removeDescriptor(fd: Int): Descriptor {
+        val removed = descriptors.remove(fd) ?: fail(WasiErrno.BADF)
+        if (fd >= FIRST_PREOPEN_FD && fd < nextFd) {
+            if (releasedFd < 0) {
+                releasedFd = fd
+            } else {
+                // Keep the first gap and resume scanning at the second one.
+                nextFd = maxOf(fd, releasedFd)
+                releasedFd = minOf(fd, releasedFd)
+            }
+        }
+        descriptorTableMutated = true
+        return removed
+    }
+
     private fun allocateFd(): Int {
-        var fd = FIRST_PREOPEN_FD
-        while (fd >= 0 && descriptors.containsKey(fd)) fd++
-        if (fd < 0) fail(WasiErrno.MFILE)
+        if (releasedFd >= 0) {
+            val fd = releasedFd
+            releasedFd = -1
+            return fd
+        }
+        var fd = nextFd
+        while (descriptors.containsKey(fd)) {
+            if (fd == Int.MAX_VALUE) fail(WasiErrno.MFILE)
+            fd++
+        }
+        nextFd = if (fd == Int.MAX_VALUE) fd else fd + 1
         return fd
     }
 
@@ -1625,21 +1610,6 @@ private fun validateDirectoryEntry(entry: WasiDirectoryEntry) {
     }
 }
 
-private fun encodeDirectoryEntry(
-    entry: WasiDirectoryEntry,
-    nextCookie: ULong,
-): ByteArray {
-    val name = entry.name.encodeToByteArray()
-    if (name.size > Int.MAX_VALUE - DIRENT_SIZE) fail(WasiErrno.OVERFLOW)
-    return ByteArray(DIRENT_SIZE + name.size).also { record ->
-        record.writeU64(0, nextCookie)
-        record.writeU64(8, entry.inode)
-        record.writeU32(16, name.size.toUInt())
-        record[20] = entry.fileType.code.toByte()
-        name.copyInto(record, destinationOffset = DIRENT_SIZE)
-    }
-}
-
 private sealed interface PollSubscription {
     val userdata: ULong
 
@@ -1699,6 +1669,13 @@ private fun ByteArray.writeU64(
     }
 }
 
+// Preview 1 makes FD_TELL implicit in FD_SEEK. Keep the explicit masks for
+// fdstat and snapshots, and compare the effective rights at each operation.
+private fun ULong.includesRights(requested: ULong): Boolean {
+    val effective = if (this and WasiRights.FD_SEEK != 0uL) this or WasiRights.FD_TELL else this
+    return requested and effective == requested
+}
+
 private sealed class Descriptor(
     val fileType: WasiFileType,
     var rightsBase: ULong,
@@ -1706,7 +1683,7 @@ private sealed class Descriptor(
     var flags: Int = 0,
 ) {
     fun requireRight(right: ULong) {
-        if (rightsBase and right != right) fail(WasiErrno.NOTCAPABLE)
+        if (!rightsBase.includesRights(right)) fail(WasiErrno.NOTCAPABLE)
     }
 
     open suspend fun close() = Unit
@@ -1773,20 +1750,24 @@ private class FileDescriptor(
 
     var position: Long = 0
 
-    suspend fun read(maximumBytes: Int): ByteArray {
-        return file.read(position, maximumBytes).also { bytes ->
-            if (bytes.size > maximumBytes) fail(WasiErrno.IO)
-            position = checkedAdd(position, bytes.size.toLong())
+    suspend fun read(maximumBytes: Int, offset: Long? = null): ByteArray {
+        val start = offset ?: position
+        if (start == Long.MAX_VALUE) return ByteArray(0)
+        val count = minOf(maximumBytes.toLong(), Long.MAX_VALUE - start).toInt()
+        return file.read(start, count).also { bytes ->
+            if (bytes.size > count) fail(WasiErrno.IO)
+            if (offset == null) position = start + bytes.size
         }
     }
 
-    suspend fun write(bytes: ByteArray): Int {
-        val start =
-            if (flags and WasiFdFlags.APPEND != 0) file.size()
-            else position
-        val written = file.write(start, bytes)
-        if (written !in 0..bytes.size) fail(WasiErrno.IO)
-        position = checkedAdd(start, written.toLong())
+    suspend fun write(memory: GuestMemory, iovec: GuestIovec, offset: Long? = null): Int {
+        val start = offset ?: if (flags and WasiFdFlags.APPEND != 0) file.size() else position
+        if (start < 0) fail(WasiErrno.IO)
+        if (start == Long.MAX_VALUE) fail(WasiErrno.FBIG)
+        val count = minOf(iovec.length.toLong(), Long.MAX_VALUE - start).toInt()
+        val written = file.write(start, memory.read(iovec.address, count))
+        if (written !in 0..count) fail(WasiErrno.IO)
+        if (offset == null) position = start + written
         return written
     }
 
@@ -1844,8 +1825,17 @@ private class GuestMemory(
         memory.store(address, bytes)
     }
 
+    fun writePrefix(address: Long, bytes: ByteArray, maximum: Int): Int {
+        val count = minOf(bytes.size, maximum)
+        check(address, count)
+        bytes.copyInto(memory.data(), destinationOffset = address.toInt(), endIndex = count)
+        return count
+    }
+
     fun zero(address: Long, length: Int) {
-        write(address, ByteArray(length))
+        check(address, length)
+        val start = address.toInt()
+        memory.data().fill(0, start, start + length)
     }
 
     fun writeU8(address: Long, value: Int) {
@@ -1853,58 +1843,80 @@ private class GuestMemory(
     }
 
     fun writeU16(address: Long, value: Int) {
-        write(
-            address,
-            byteArrayOf(
-                value.toByte(),
-                (value ushr 8).toByte(),
-            ),
-        )
+        check(address, 2)
+        val bytes = memory.data()
+        val offset = address.toInt()
+        bytes[offset] = value.toByte()
+        bytes[offset + 1] = (value ushr 8).toByte()
     }
 
     fun writeU32(address: Long, value: UInt) {
-        write(
-            address,
-            byteArrayOf(
-                value.toByte(),
-                (value shr 8).toByte(),
-                (value shr 16).toByte(),
-                (value shr 24).toByte(),
-            ),
-        )
+        check(address, 4)
+        memory.data().writeU32(address.toInt(), value)
     }
 
     fun writeU64(address: Long, value: ULong) {
-        write(
-            address,
-            ByteArray(8) { index -> (value shr (index * 8)).toByte() },
-        )
+        check(address, 8)
+        memory.data().writeU64(address.toInt(), value)
     }
 
     fun readU8(address: Long): Int =
         memory.loadByte(address)
 
     fun readU16(address: Long): Int {
-        val bytes = read(address, 2)
-        return bytes[0].toUByte().toInt() or
-            (bytes[1].toUByte().toInt() shl 8)
+        check(address, 2)
+        val bytes = memory.data()
+        val offset = address.toInt()
+        return bytes[offset].toUByte().toInt() or
+            (bytes[offset + 1].toUByte().toInt() shl 8)
     }
 
     fun readU32(address: Long): UInt {
-        val bytes = read(address, 4)
-        return (bytes[0].toUByte().toUInt()) or
-            (bytes[1].toUByte().toUInt() shl 8) or
-            (bytes[2].toUByte().toUInt() shl 16) or
-            (bytes[3].toUByte().toUInt() shl 24)
+        check(address, 4)
+        val bytes = memory.data()
+        val offset = address.toInt()
+        return bytes[offset].toUByte().toUInt() or
+            (bytes[offset + 1].toUByte().toUInt() shl 8) or
+            (bytes[offset + 2].toUByte().toUInt() shl 16) or
+            (bytes[offset + 3].toUByte().toUInt() shl 24)
     }
 
     fun readU64(address: Long): ULong {
-        val bytes = read(address, 8)
+        check(address, 8)
+        val bytes = memory.data()
+        val offset = address.toInt()
         var value = 0uL
-        bytes.forEachIndexed { index, byte ->
-            value = value or (byte.toUByte().toULong() shl (index * 8))
+        repeat(8) { index ->
+            value = value or (bytes[offset + index].toUByte().toULong() shl (index * 8))
         }
         return value
+    }
+
+    inline fun transfer(
+        iovecs: List<GuestIovec>,
+        resultAddress: Long,
+        operation: (GuestIovec, Long) -> Int,
+    ): WasiErrno {
+        check(resultAddress, 4)
+        var total = 0L
+        for (iovec in iovecs) {
+            if (iovec.length == 0) continue
+            val count = try {
+                operation(iovec, total).also {
+                    if (it !in 0..iovec.length) fail(WasiErrno.IO)
+                }
+            } catch (failure: WasiFileSystemException) {
+                // Earlier vectors have already advanced a stream or modified a file.
+                // Report that prefix so the guest can resume at the first untransferred byte.
+                if (total == 0L) throw failure
+                break
+            }
+            total += count
+            if (count < iovec.length) break
+        }
+        // readIovecs checked the aggregate capacity before the first host call.
+        writeU32(resultAddress, total.toUInt())
+        return WasiErrno.SUCCESS
     }
 
     fun readIovecs(
@@ -1915,11 +1927,14 @@ private class GuestMemory(
         if (count > maximumCount) fail(WasiErrno.INVAL)
         val tableBytes = checkedProduct(count, 8)
         check(address, tableBytes)
+        var capacity = 0L
         return List(count) { index ->
             val entryAddress = address + index * 8L
             val bufferAddress = readU32(entryAddress).toLong()
             val length = readU32(entryAddress + 4)
             if (length > Int.MAX_VALUE.toUInt()) fail(WasiErrno.OVERFLOW)
+            capacity += length.toLong()
+            if (capacity > UInt.MAX_VALUE.toLong()) fail(WasiErrno.OVERFLOW)
             GuestIovec(bufferAddress, length.toInt()).also {
                 check(it.address, it.length)
             }
