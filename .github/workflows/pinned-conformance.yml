@@ -176,7 +176,7 @@ jobs:
             echo "- wasi-testsuite: \`$WASI_TESTSUITE_COMMIT\`"
             echo "- Scope: 192 core scripts across six directories and 72 Preview 1 fixtures"
             if test -s artifacts/wasm-tools.txt; then
-              echo "- $(cat artifacts/wasm-tools.txt) converts the 28 scripts unsupported by WABT."
+              echo "- $(cat artifacts/wasm-tools.txt) converts 28 scripts unsupported by WABT and two requiring a zero data count."
             fi
             if test -f artifacts/counts.md; then
               cat artifacts/counts.md

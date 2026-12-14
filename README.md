@@ -530,8 +530,9 @@ Linux x64 and arm64, macOS arm64, and the arm64 iOS simulator.
 
 - All 39,132 commands in 192 Wasm 3.0 `wg-3.0` scripts pass. The gate
   covers the 97 top-level scripts and 95 scripts for bulk memory, exceptions,
-  GC, memory64 and multi-memory. WABT converts 164 scripts and wasm-tools
-  converts the other 28 with tracked WABT parser issues.
+  GC, memory64 and multi-memory. WABT converts 162 scripts. wasm-tools
+  converts 28 with tracked WABT parser issues and two that require an
+  explicit zero data count.
 - All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures pass.
 - Each target produces a complete report with no exclusions.
 
