@@ -130,7 +130,10 @@ internal class I32Program(
                     return true
                 }
                 I32Op.RETURN -> {
-                    val result = slots[base + a]
+                    val result = if (calls && dest != 0) {
+                        val right = if (word and I32Op.IMMEDIATE != 0) b else slots[base + b]
+                        executeI32Binary(dest, slots[base + a], right)
+                    } else slots[base + a]
                     if (checkpoints) charged += word shr I32Op.COST_SHIFT
                     if (!calls || depth == 0) {
                         store.valueStack.addLastI32(result)

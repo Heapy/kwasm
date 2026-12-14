@@ -34,6 +34,7 @@ internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int) {
  * destination for its jump target. Other branches carry it in the last word.
  * A nonzero destination on IF_TRUE marks a tee condition in a local slot.
  * On END_LOOP it holds the one-based index of an escaping branch.
+ * On RETURN it holds a fused binary opcode, or zero to return a slot.
  * Loads pack the address slot above their one-byte Wasm opcode. A call may
  * pack a nontrapping argument operation above its left operand slot.
  */
@@ -62,6 +63,7 @@ internal object I32Op {
 
 private const val MAX_INSTRUCTIONS = 1024
 private const val MAX_NESTING = 32
+private const val MAX_LOCAL_LOOKBACK = 8
 private const val MAX_SLOTS = 128
 private const val MAX_DEPTH = 128
 private const val MIN_STRAIGHT_LINE_LENGTH = 16
@@ -370,7 +372,9 @@ private class I32Planner(
             if (height <= parent.base) return false
             val otherwise = Label(0)
             val exit = Label(0)
-            emit(parent, pc, I32Op.IF_FALSE, left = locals + height - 1, target = otherwise)
+            if (!fuseIfCondition(parent, otherwise)) {
+                emit(parent, pc, I32Op.IF_FALSE, left = locals + height - 1, target = otherwise)
+            }
             val base = --height
             if (!body(I32Scope(instruction.thenBody, parent, pc, ControlKind.If, base, results))) return false
             emit(parent, pc + 1, I32Op.JUMP, target = exit, cost = 0)
@@ -387,6 +391,26 @@ private class I32Planner(
             loop = true
             body(I32Scope((instruction as Instr.Loop).body, parent, pc, ControlKind.Loop, height, results))
         }
+    }
+
+    /**
+     * Use the opposite comparison to skip the then arm of an if. Only
+     * fold a comparison in the same scope, retaining its original entry
+     * site, peak, source cost and signedness.
+     */
+    private fun fuseIfCondition(scope: I32Scope, otherwise: Label): Boolean {
+        val row = rows.lastOrNull() ?: return false
+        if (row.site.scope !== scope || row.target != null || row.destination != locals + height - 1) return false
+        val op = row.operation and 255
+        val inverse = when (op) {
+            0x46, 0x47 -> op xor 1 // eq and ne
+            in 0x48..0x4f -> op xor 6 // lt and ge, gt and le
+            else -> return false
+        }
+        val count = (row.operation ushr I32Op.COST_SHIFT) + 1
+        val branch = inverse or I32Op.BRANCH or (row.operation and I32Op.IMMEDIATE)
+        rows[rows.lastIndex] = Row(row.site, branch or (count shl I32Op.COST_SHIFT), 0, row.left, row.right, otherwise)
+        return true
     }
 
     /** A local address and a local result can both stay in their slots. */
@@ -432,14 +456,55 @@ private class I32Planner(
     private fun Instr?.isProducer(): Boolean =
         this is Instr.I32Const || (this is Instr.FcIndex && opcode == 0x20 && index in 0 until locals)
 
-    private fun Instr?.isBinary(): Boolean = this is Instr.Simple &&
-        (opcode in 0x46..0x4f || opcode in 0x6a..0x6c || opcode in 0x71..0x78)
+    private fun Int.isPureBinary(): Boolean =
+        this in 0x46..0x4f || this in 0x6a..0x6c || this in 0x71..0x78
 
-    /** Fuse only adjacent producers. No local can change between the read and its consumer. */
+    private fun Instr?.isBinary(): Boolean = this is Instr.Simple && opcode.isPureBinary()
+
+    /**
+     * A standalone local.get under a short, pure expression can supply the
+     * left input directly. Stay in one scope, never cross a local write,
+     * memory access, control transfer or any other possible exit. The caller
+     * charges the removed read and preserves the original operand peak.
+     */
+    private fun takeLeftLocal(scope: I32Scope, slot: Int): Int? {
+        for (i in rows.lastIndex downTo maxOf(0, rows.size - MAX_LOCAL_LOOKBACK)) {
+            val row = rows[i]
+            if (row.site.scope !== scope || row.target != null || row.destination < slot) return null
+            val op = row.operation and 255
+            if (row.destination == slot) {
+                val cost = row.operation ushr I32Op.COST_SHIFT
+                if (op != I32Op.MOVE || row.left >= locals || cost != 1) return null
+                rows.removeAt(i)
+                return row.left
+            }
+            // These rows read only locals and operand slots above the
+            // candidate. A fallthrough label may precede the read, never
+            // enter the middle of this expression.
+            if (op != I32Op.MOVE && op != I32Op.CONST && !op.isPureBinary()) return null
+        }
+        return null
+    }
+
+    /** Fuse adjacent producers and eligible local reads below pure operands. */
     private fun expression(scope: I32Scope, pc: Int): Int {
         val body = scope.body
         val first = body[pc]
         val next = body.getOrNull(pc + 1)
+        if (first is Instr.FcIndex) {
+            val inverted = next is Instr.Simple && next.opcode == 0x45
+            val branch = if (inverted) body.getOrNull(pc + 2) else next
+            if (branch is Instr.BrIf) {
+                val target = branchTarget(branch.depth) ?: return 0
+                val op = if (inverted) I32Op.IF_FALSE else I32Op.IF_TRUE
+                // A slow exit replays local.get and the optional eqz. Neither
+                // can trap or modify a local, and the original peak still counts.
+                val length = if (inverted) 3 else 2
+                peak = maxOf(peak, height + 1)
+                emit(scope, pc, op, left = first.index, target = target, cost = length)
+                return length
+            }
+        }
         if (first is Instr.FcIndex && scope.kind == ControlKind.Function && pc == body.lastIndex) {
             // A final local.get can return its value directly.
             emit(scope, pc, I32Op.RETURN, left = first.index)
@@ -472,7 +537,8 @@ private class I32Planner(
         val cost = if (pushes) length else length + 1
         val destination = set?.index ?: out
         if (binary) {
-            val left = if (producers == 2) (first as Instr.FcIndex).index else out
+            val savedRead = if (consumed == 2 && branch == null) takeLeftLocal(scope, out) else null
+            val left = if (producers == 2) (first as Instr.FcIndex).index else savedRead ?: out
             val rhs = if (producers > 0) body[pc + producers - 1] else null
             val right = when (rhs) {
                 is Instr.I32Const -> rhs.value
@@ -492,7 +558,16 @@ private class I32Planner(
                 emit(scope, pc + length, I32Op.CALL or flags, out, (opcode shl 8) or left, right, cost = length + 1)
                 return length + 1
             }
-            emit(scope, pc, opcode or flags, destination, left, right, branch, cost)
+            val sourceCost = if (savedRead != null) cost + 1 else cost
+            // Keep a recursive caller’s final arithmetic and explicit return
+            // together. Neither operation can suspend or trap.
+            // Retain the pre-fusion operand peak and charge both operations.
+            if (recursive && consumer === Instr.Return && pc + length == body.lastIndex) {
+                emit(scope, pc, I32Op.RETURN or flags, opcode, left, right, cost = sourceCost + 1)
+                height = scope.base + scope.results
+                return length + 1
+            }
+            emit(scope, pc, opcode or flags, destination, left, right, branch, sourceCost)
         } else if (first is Instr.I32Const) {
             emit(scope, pc, I32Op.CONST, destination, first.value, cost = cost)
         } else {
