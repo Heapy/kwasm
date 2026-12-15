@@ -1,0 +1,17 @@
+// The same script configures both checkouts. Benchmark processes are
+// independent even when Gradle reuses the daemon that starts them.
+allprojects {
+    if (path == ':benchmarks') {
+        afterEvaluate { project ->
+            def profiles = project.extensions.getByName('benchmark').configurations
+            def profile = profiles.getByName('main')
+            profile.advanced('jvmForks', 1)
+            project.property('kwasm.history.exclude').split(',').each { profile.exclude(it) }
+        }
+        tasks.withType(JavaExec).configureEach {
+            if (name == 'jvmBenchmark') {
+                jvmArgs('-Xbatch')
+            }
+        }
+    }
+}
