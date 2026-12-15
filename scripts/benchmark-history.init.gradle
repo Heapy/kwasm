@@ -1,0 +1,9 @@
+// Give both revisions identical JIT settings, including an older main
+// checkout. Leave external comparisons and other Java processes untouched.
+allprojects {
+    tasks.withType(JavaExec).configureEach {
+        if (path == ':benchmarks:jvmBenchmark') {
+            jvmArgs('-Xbatch')
+        }
+    }
+}

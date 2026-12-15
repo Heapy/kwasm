@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks/tools")
 import performance_gate as gate
 
 
-ORDER = "ABBABAAB"
+ORDER = "ABBABAABBAABABBA"
 OUTPUT = Path("benchmarks/build/performance")
 HISTORY = OUTPUT / "history/macosArm64"
 RAW = Path("benchmarks/build/reports/benchmarks/main")
@@ -57,17 +57,17 @@ def scores(path):
 
 def average(runs, version):
     if len(runs) != len(ORDER) or any(row.keys() != runs[0].keys() for row in runs):
-        raise ValueError("all eight profiles must contain identical workloads")
+        raise ValueError("all sixteen profiles must contain identical workloads")
     rows = []
     for name in sorted(runs[0]):
         values = [run[name] for key, run in zip(ORDER, runs) if key == version]
         rows.append({"benchmark": name, "primaryMetric": {
             "scoreUnit": "ms/op",
             "score": statistics.mean(values),
-            # Approximate 95% half-width across four process means (t, df=3).
-            "scoreError": 3.182446305 * statistics.stdev(values) / math.sqrt(len(values)),
+            # Approximate 95% half-width across eight process means (t, df=7).
+            "scoreError": 2.364624252 * statistics.stdev(values) / math.sqrt(len(values)),
         }})
-    return gate.normalize_report(rows, "macosArm64", f"mean of four {version} runs in {HISTORY}/rounds")
+    return gate.normalize_report(rows, "macosArm64", f"mean of eight {version} runs in {HISTORY}/rounds")
 
 
 def main():

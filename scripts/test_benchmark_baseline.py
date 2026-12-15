@@ -100,6 +100,9 @@ esac
                 flags = "--stacktrace --no-build-cache --no-daemon"
                 self.assertEqual(f"candidate {flags} :benchmarks:{build}", candidate_build)
                 self.assertEqual(f"base {flags} :benchmarks:{build}", prepare)
+                self.assertNotIn("--init-script", external)
+                if target == "jvm":
+                    flags += " --init-script " + str(MEASURE.with_name("benchmark-history.init.gradle"))
                 self.assertEqual(f"base {flags} :benchmarks:normalize{profile}Benchmark", baseline)
                 self.assertTrue(current.startswith(f"candidate {flags} :benchmarks:{target}PerformanceGate "))
                 self.assertIn(f"-Pkwasm.benchmark.baseline=benchmarks/build/performance/history/{target}/baseline.json",
@@ -127,6 +130,7 @@ esac
         self.assertIn(":benchmarks:jvmExternalComparisonReport", calls[0])
         self.assertIn(":benchmarks:performanceGateToolTest", calls[0])
         self.assertIn(":benchmarks:jvmPerformanceGate", calls[1])
+        self.assertNotIn("--init-script", " ".join(calls))
         self.assertIn("-Pkwasm.benchmark.baseline=", calls[1].split())
         self.assertFalse((self.root / "benchmarks/build/performance/history").exists())
 

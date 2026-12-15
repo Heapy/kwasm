@@ -31,6 +31,9 @@ if [[ "$COMPARE_WITH_MAIN" == true ]]; then
   if [[ "$target" == macosArm64 ]]; then
     exec python3 "$(dirname "$0")/measure_macos_history.py"
   fi
+  if [[ "$target" == jvm ]]; then
+    flags+=(--init-script "$(cd "$(dirname "$0")" && pwd)/benchmark-history.init.gradle")
+  fi
   baseline="benchmarks/build/performance/history/$target/baseline.json"
 fi
 ./gradlew "${flags[@]}" \

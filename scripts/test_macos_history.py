@@ -42,7 +42,7 @@ class MacHistoryTest(unittest.TestCase):
             self.assertEqual(":benchmarks:macosArm64Benchmark", args[-1])
             current = cwd == Path(".")
             calls.append("B" if current else "A")
-            # Deliberately large linear drift across the eight rounds.
+            # Deliberately large linear drift across the sixteen rounds.
             data = profile((1 + 0.1 * len(calls)) * (ratio if current else 1))
             report = cwd / history.RAW / "same-timestamp/macosArm64.json"
             report.parent.mkdir(parents=True)
@@ -50,7 +50,7 @@ class MacHistoryTest(unittest.TestCase):
 
         with patch("measure_macos_history.subprocess.run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
             code = history.main()
-        self.assertEqual("ABBABAAB", "".join(calls))
+        self.assertEqual("ABBABAABBAABABBA", "".join(calls))
         for index, key in enumerate(calls, 1):
             report = history.HISTORY / f"rounds/{index:02d}-{key}/same-timestamp/macosArm64.json"
             self.assertEqual(18, len(json.loads(report.read_text())))
@@ -60,8 +60,8 @@ class MacHistoryTest(unittest.TestCase):
         self.assertEqual(10, gate["maxRegressionPercent"])
         self.assertEqual(18, len(gate["comparisons"]))
         for row in gate["comparisons"]:
-            self.assertAlmostEqual(1.45, row["baselineMsPerOp"])
-            self.assertAlmostEqual(1.45 * ratio, row["currentMsPerOp"])
+            self.assertAlmostEqual(1.85, row["baselineMsPerOp"])
+            self.assertAlmostEqual(1.85 * ratio, row["currentMsPerOp"])
             self.assertGreater(row["uncertaintyPercent"], 0)
         return code, gate["status"]
 
@@ -71,8 +71,14 @@ class MacHistoryTest(unittest.TestCase):
     def test_eleven_percent_slowdown_still_fails_with_wide_error_bars(self):
         self.assertEqual((1, "fail"), self.compare(1.11))
 
+    def test_sequence_balances_position_through_cubic_drift(self):
+        for power in range(4):
+            totals = [sum(i ** power for i, key in enumerate(history.ORDER, 1) if key == version)
+                      for version in "AB"]
+            self.assertEqual(totals[0], totals[1])
+
     def test_all_rounds_and_matching_workloads_are_required(self):
-        runs = [{"a": 1.0}] * 7
+        runs = [{"a": 1.0}] * 15
         with self.assertRaises(ValueError):
             history.average(runs, "A")
         with self.assertRaises(ValueError):
