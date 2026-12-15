@@ -34,7 +34,11 @@ class BenchmarkBaselineTest(unittest.TestCase):
 set -eu
 test "$1" = "--stacktrace"
 test "$2" = "--no-build-cache"
-test "$3" = ":benchmarks:normalize${PROFILE}Benchmark"
+test "$3" = "--no-daemon"
+case "$4" in
+    :benchmarks:jvmBenchmarkCompile|:benchmarks:link*BenchmarkReleaseExecutable*) exit 0 ;;
+esac
+test "$4" = ":benchmarks:normalize${PROFILE}Benchmark"
 dir=benchmarks/build/reports/benchmarks/main/run
 mkdir -p "$dir" benchmarks/build/performance
 echo raw > "$dir/$TARGET.json"
@@ -51,6 +55,87 @@ echo normalized > "benchmarks/build/performance/current-$TARGET.json"
             env=dict(self.env, PROFILE=target[0].upper() + target[1:], TARGET=target),
             cwd=self.root, capture_output=True, text=True, check=False,
         )
+
+    def run_gate(self, target, paired="true", fail_at=""):
+        # Log every Gradle invocation and simulate a failure in a specific task.
+        log = self.root / "invocations"
+        for project, name in ((self.root, "candidate"), (self.base, "base")):
+            gradle = project / "gradlew"
+            gradle.write_text("""#!/bin/sh
+set -eu
+echo "NAME $*" >> "$LOG"
+case "$* " in
+    *"$FAIL_AT "*) exit 7 ;;
+esac
+""".replace("NAME", name))
+            gradle.chmod(0o755)
+        result = subprocess.run(
+            ["bash", MEASURE.with_name("run-benchmark-gate.sh")],
+            env=dict(self.env, KWASM_TARGET=target, COMPARE_WITH_MAIN=paired, BASELINE_REVISION=self.sha,
+                     FAIL_AT=fail_at or "no-such-task", LOG=str(log)),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        return result, log.read_text().splitlines() if log.exists() else []
+
+    def test_paired_runs_finish_both_builds_and_stop_at_the_first_failed_measurement(self):
+        for target, task in (
+            ("jvm", "jvmBenchmarkCompile"),
+            ("linuxX64", "linkLinuxX64BenchmarkReleaseExecutableLinuxX64"),
+            ("macosArm64", "linkMacosArm64BenchmarkReleaseExecutableMacosArm64"),
+        ):
+            with self.subTest(target=target):
+                result, calls = self.run_gate(target, fail_at=f":benchmarks:{target}Benchmark")
+                self.assertNotEqual(0, result.returncode)
+                flags = "--stacktrace --no-build-cache --no-daemon"
+                external = f"candidate {flags} :benchmarks:{target}ExternalComparisonReport"
+                if target == "jvm":
+                    external += " :benchmarks:performanceGateToolTest"
+                timing = "--stacktrace --no-build-cache --daemon --init-script "
+                timing += str(MEASURE.with_name("benchmark-history.init.gradle"))
+                self.assertEqual([
+                    external,
+                    f"candidate {flags} :benchmarks:{task}",
+                    f"base {flags} :benchmarks:{task}",
+                ], calls[:-1])
+                self.assertTrue(calls[-1].startswith(f"base {timing} -Pkwasm.history.exclude="))
+                self.assertTrue(calls[-1].endswith(f" :benchmarks:{target}Benchmark"))
+                (self.root / "invocations").unlink()
+
+    def test_without_history_keeps_the_external_comparison_and_uses_no_baseline(self):
+        result, calls = self.run_gate("jvm", paired="false")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(2, len(calls))
+        self.assertIn(":benchmarks:jvmExternalComparisonReport", calls[0])
+        self.assertIn(":benchmarks:performanceGateToolTest", calls[0])
+        self.assertIn(":benchmarks:jvmPerformanceGate", calls[1])
+        self.assertNotIn("--init-script", " ".join(calls))
+        self.assertIn("-Pkwasm.benchmark.baseline=", calls[1].split())
+        self.assertFalse((self.root / "benchmarks/build/performance/history").exists())
+
+    def test_failed_preparation_does_not_run_the_candidate_gate(self):
+        for step in ("ExternalComparisonReport", "linkLinuxX64BenchmarkReleaseExecutableLinuxX64"):
+            with self.subTest(step=step):
+                result, calls = self.run_gate("linuxX64", fail_at=step)
+                self.assertEqual(7, result.returncode, result.stderr)
+                self.assertIn(step, calls[-1])
+                self.assertFalse(any("PerformanceGate " in call for call in calls))
+                (self.root / "invocations").unlink()
+                history = self.root / "benchmarks/build/performance/history/linuxX64"
+                if history.is_dir():
+                    history.rename(self.root / step)
+
+    def test_mismatched_inputs_prevent_even_the_external_profile_from_running(self):
+        (self.root / INPUTS[0]).write_text("different workload\n")
+        result, calls = self.run_gate("jvm")
+        self.assertIn("different benchmark inputs", result.stderr)
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse(calls)
+
+    def test_rejects_an_invalid_comparison_request_before_any_measurement(self):
+        for target, mode in (("bad", "true"), ("jvm", "yes")):
+            result, calls = self.run_gate(target, paired=mode)
+            self.assertNotEqual(0, result.returncode)
+            self.assertFalse(calls)
 
     def test_each_target_saves_matching_commits_raw_and_normalized_reports(self):
         for target in ("jvm", "linuxX64", "macosArm64"):

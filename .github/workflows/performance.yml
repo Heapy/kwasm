@@ -71,21 +71,7 @@ jobs:
           KWASM_TARGET: jvm
           COMPARE_WITH_MAIN: ${{ inputs.compare_with_main }}
           BASELINE_REVISION: ${{ needs.history.outputs.revision }}
-        run: |
-          set -euo pipefail
-          baseline=""
-          if [[ "$COMPARE_WITH_MAIN" == true ]]; then
-            bash scripts/measure-benchmark-baseline.sh "$KWASM_TARGET" "${BASELINE_REVISION:?}"
-            baseline="benchmarks/build/performance/history/$KWASM_TARGET/baseline.json"
-          fi
-          ./gradlew --stacktrace \
-            :benchmarks:jvmExternalComparisonReport
-          ./gradlew --stacktrace \
-            :benchmarks:performanceGateToolTest \
-            :benchmarks:jvmPerformanceGate \
-            -Pkwasm.benchmark.externalComparisons=benchmarks/build/performance/external-comparisons-jvm.json \
-            "-Pkwasm.benchmark.baseline=$baseline" \
-            -Pkwasm.benchmark.enforceCheckpointOverhead=false
+        run: bash scripts/run-benchmark-gate.sh
 
       - name: Upload JVM evidence
         if: always()
@@ -149,20 +135,7 @@ jobs:
           KWASM_TARGET: ${{ matrix.target }}
           COMPARE_WITH_MAIN: ${{ inputs.compare_with_main }}
           BASELINE_REVISION: ${{ needs.history.outputs.revision }}
-        run: |
-          set -euo pipefail
-          baseline=""
-          if [[ "$COMPARE_WITH_MAIN" == true ]]; then
-            bash scripts/measure-benchmark-baseline.sh "$KWASM_TARGET" "${BASELINE_REVISION:?}"
-            baseline="benchmarks/build/performance/history/$KWASM_TARGET/baseline.json"
-          fi
-          ./gradlew --stacktrace \
-            ":benchmarks:${KWASM_TARGET}ExternalComparisonReport"
-          ./gradlew --stacktrace \
-            ":benchmarks:${KWASM_TARGET}PerformanceGate" \
-            "-Pkwasm.benchmark.externalComparisons=benchmarks/build/performance/external-comparisons-${KWASM_TARGET}.json" \
-            "-Pkwasm.benchmark.baseline=$baseline" \
-            -Pkwasm.benchmark.enforceCheckpointOverhead=false
+        run: bash scripts/run-benchmark-gate.sh
 
       - name: Confirm repeat Native runs produce fresh measurements
         shell: bash
