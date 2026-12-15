@@ -353,9 +353,4 @@ private class SnapshotValues(source: List<Value>) {
             if (owner == null) value.copyVector() else value.copyVector().bindSnapshotFunction(owner)
         }
     }
-
-    private fun Value.copyVector(): Value = when (this) {
-        is Value.V128 -> Value.V128(bytes.copyOf())
-        is Value.I32, is Value.I64, is Value.F32, is Value.F64, is Value.Ref -> this
-    }
 }

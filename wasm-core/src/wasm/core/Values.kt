@@ -78,6 +78,9 @@ public sealed class Value {
     }
 }
 
+/** Numeric vectors have value semantics even though their public byte array is mutable. */
+internal fun Value.copyVector(): Value = if (this is Value.V128) Value.V128(bytes.copyOf()) else this
+
 internal const val CANONICAL_NAN_F32: Int = 0x7fc0_0000
 internal const val CANONICAL_NAN_F64: Long = 0x7ff8_0000_0000_0000L
 

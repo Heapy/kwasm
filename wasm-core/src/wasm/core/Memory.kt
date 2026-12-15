@@ -322,7 +322,7 @@ public class GlobalInstance(
     }
 
     public val value: Value
-        get() = checkNotNull(stored) { "global ${type.type} has not been initialized" }
+        get() = checkNotNull(stored) { "global ${type.type} has not been initialized" }.copyVector()
 
     public fun set(v: Value) {
         require(type.mutability == Mutability.VAR) { "global is immutable" }
@@ -336,13 +336,12 @@ public class GlobalInstance(
     }
 
     private fun assign(v: Value) {
-        require(accepts(v)) { "global expects ${type.type}, received ${v.valueType()}" }
-        stored = v
+        require(accepts(v)) { "global expects ${type.type}, received ${v.describeType()}" }
+        stored = v.copyVector()
         initialized = true
     }
 
-    internal fun accepts(v: Value): Boolean =
-        v.matches(type.type, typeContext) && (v !is Value.V128 || v.bytes.size == 16)
+    internal fun accepts(v: Value): Boolean = v.matches(type.type, typeContext)
 
     internal fun checkImport(import: Import, expected: GlobalType, module: Module) {
         if (stored == null) {

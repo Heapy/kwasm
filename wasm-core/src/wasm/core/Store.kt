@@ -392,14 +392,16 @@ public class Store(
             }
     public val poisoned: Boolean get() = statusState.value == StoreStatus.Poisoned
     public val status: StateFlow<StoreStatus> get() = statusState.asStateFlow()
-    public val pendingImport: PendingImport? get() = currentPendingImport
+    /** A detached view. Editing a vector in it must not change a pending replay. */
+    public val pendingImport: PendingImport?
+        get() = currentPendingImport?.let { PendingImport(it.functionIndex, it.arguments()) }
     public val hasRestoredExecution: Boolean get() = restoredInstance != null
 
     private val statusState = MutableStateFlow(StoreStatus.Idle)
     private val ownedInstances = mutableListOf<Instance>()
     private val hostSnapshotParticipants = mutableListOf<RegisteredHostSnapshotParticipant>()
     private val executionGate = StoreExecutionGate()
-    private var currentPendingImport: PendingImport? = null
+    private var currentPendingImport: RuntimePendingImportSnapshot? = null
     // Root and tail calls to a host function can park with no guest frames.
     private var pendingImportOwner: Instance? = null
     private var running: Boolean = false
@@ -755,7 +757,7 @@ public class Store(
         stateRevision++
     }
 
-    internal fun beginRestoredInvocation(instance: Instance, callerJob: Job?): PendingImport? {
+    internal fun beginRestoredInvocation(instance: Instance, callerJob: Job?): RuntimePendingImportSnapshot? {
         if (poisoned) throw PoisonedStoreException()
         check(!running) { "store is already executing and is confined to one coroutine at a time" }
         if (!hasRestoredExecution) {
@@ -798,15 +800,15 @@ public class Store(
         stateRevision++
     }
 
-    private fun takePendingImport(): PendingImport? {
+    private fun takePendingImport(): RuntimePendingImportSnapshot? {
         val pending = currentPendingImport
         pendingImportOwner = null
         currentPendingImport = null
         return pending
     }
 
-    internal fun enterHostImport(instance: Instance, functionIndex: Int, arguments: List<Value>) {
-        currentPendingImport = PendingImport(functionIndex, arguments.toList())
+    internal fun enterHostImport(instance: Instance, pending: RuntimePendingImportSnapshot) {
+        currentPendingImport = pending
         pendingImportOwner = instance
         statusState.value = StoreStatus.InHostImport
     }
@@ -960,6 +962,17 @@ public class Store(
         }
     }
 
+    /**
+     * A fresh, unmetered invocation already has a full countdown. Check
+     * cancellation without allocating a suspending checkpoint continuation
+     * unless an observer, a pause request or fuel needs the full path.
+     */
+    internal suspend fun entryCheckpoint() {
+        if (config.fuelEnabled || config.listener != null) return checkpoint(handleFuel = false)
+        ensureInvocationActive()
+        if (controller.hasPauseRequest()) pauseIfRequested()
+    }
+
     internal suspend fun checkpoint(
         handleFuel: Boolean,
         requiredFuel: Long = 1L,
@@ -985,17 +998,30 @@ public class Store(
             exhaustFuel(frame, requiredFuel)
         }
 
-        if (controller.hasPauseRequest()) {
-            statusState.value = StoreStatus.Paused
-            controller.awaitResume()
-            ensureInvocationActive()
-            statusState.value = StoreStatus.Running
-        }
+        pauseIfRequested()
         if (budgetFuelEnabled) {
             takeFuelSlice()
         } else {
             instructionsUntilCheckpoint = config.checkpointInterval
         }
+    }
+
+    // The guest already paid for the call. A new pause before replay must
+    // preserve its pending arguments, fuel balance and checkpoint countdown.
+    internal suspend fun pauseBeforeImportReplay(instance: Instance, pending: RuntimePendingImportSnapshot) {
+        if (config.checkpointMode != CheckpointMode.Enabled || !controller.hasPauseRequest()) return
+        enterHostImport(instance, pending)
+        val frame = frames.lastOrNull()
+        config.listener?.onCheckpoint(this, frame?.functionIndex, frame?.currentInstructionIndex)
+        pauseIfRequested()
+    }
+
+    private suspend fun pauseIfRequested() {
+        if (!controller.hasPauseRequest()) return
+        statusState.value = StoreStatus.Paused
+        controller.awaitResume()
+        ensureInvocationActive()
+        statusState.value = StoreStatus.Running
     }
 
     private suspend fun exhaustFuel(frame: GuestCallFrame?, requiredFuel: Long) {
@@ -1365,14 +1391,11 @@ public class Store(
                 ),
             )
         }
-        val pending = currentPendingImport?.let {
-            RuntimePendingImportSnapshot(it.functionIndex, it.arguments)
-        }
         return RuntimeStoreSnapshot(
             instance = instance.captureRuntimeSnapshot(copyMemories),
             valueStack = valueStack.toList(),
             frames = frameSnapshots,
-            pendingImport = pending,
+            pendingImport = currentPendingImport,
             fuel = fuel,
             instructionsUntilCheckpoint = instructionsUntilCheckpoint,
         )
@@ -1522,7 +1545,7 @@ public class Store(
         }
         pendingImportOwner = if (snapshot.pendingImport == null) null else instance
         currentPendingImport = snapshot.pendingImport?.let {
-            PendingImport(it.functionIndex, it.arguments(instance))
+            RuntimePendingImportSnapshot(it.functionIndex, it.arguments(instance))
         }
         unsettledFuelBurn = 0
         fuelPendingCharge = false
