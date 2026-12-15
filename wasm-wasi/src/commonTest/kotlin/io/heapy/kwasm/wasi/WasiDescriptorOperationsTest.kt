@@ -16,6 +16,34 @@ import kotlin.test.assertSame
 
 class WasiDescriptorOperationsTest {
     @Test
+    fun byteLimitsPreserveCompletedVectorsAndRejectExcessGrowth() {
+        val fs = InMemoryFileSystem.withFileSizeLimit(maxFileBytes = 2)
+        fs.writeFile("f", byteArrayOf())
+        val output = BufferWasiOutput.bounded(maxBytes = 2)
+        val memory = vectorMemory()
+        val wasi = WasiPreview1(
+            WasiConfig(preopens = listOf(WasiPreopen("/", fs.root)), standardOutput = output),
+        )
+        wasi.attach(memory)
+        val rights = WasiRights.FD_WRITE or WasiRights.FD_TELL or WasiRights.FD_ALLOCATE or
+            WasiRights.FD_FILESTAT_SET_SIZE
+        val fd = openFile(wasi, memory, "f", rights)
+        for (target in listOf(1, fd)) {
+            assertEquals(0, call(wasi, "fd_write", i32(target), i32(0), i32(3), i32(32)))
+            assertEquals(2u, memory.u32(32))
+            memory.store(32, ByteArray(4) { 0x55 })
+            assertEquals(WasiErrno.FBIG.code, call(wasi, "fd_write", i32(target), i32(16), i32(1), i32(32)))
+            assertEquals(0x55555555u, memory.u32(32))
+        }
+        assertEquals(WasiErrno.FBIG.code, call(wasi, "fd_allocate", i32(fd), i64(1), i64(2)))
+        assertEquals(WasiErrno.FBIG.code, call(wasi, "fd_filestat_set_size", i32(fd), i64(3)))
+        assertEquals(0, call(wasi, "fd_tell", i32(fd), i32(48)))
+        assertEquals(2uL, memory.u64(48))
+        assertEquals("xy", output.text())
+        assertEquals("xy", fs.readFile("f").decodeToString())
+    }
+
+    @Test
     fun descriptorMetadataPositionedIoMutationAndRenumberUsePreview1Layouts() {
         val fileSystem = InMemoryFileSystem()
         fileSystem.writeFile("file.txt", "hello".encodeToByteArray())

@@ -11,6 +11,20 @@ The module provides three explicit filesystem capabilities:
   guest path component with descriptor-relative `openat(2)` and `O_NOFOLLOW`,
   so concurrent path replacement cannot redirect a lookup outside the preopen.
 
+The no-argument constructors for in-memory files and buffered output use
+the backend's full byte array size range. Use
+`InMemoryFileSystem.withFileSizeLimit(maxFileBytes = 1_048_576)` for a 1 MiB
+limit per file and `BufferWasiOutput.bounded(maxBytes = 65_536)` for a 64 KiB
+output limit. Pass the bounded outputs as `standardOutput` and `standardError`
+in `WasiConfig`. Use a separate buffer for each stream to keep independent limits.
+
+A guest write, allocation or resize beyond the limit returns `FBIG` without
+changing that buffer. For a multi-buffer write, completed vectors still count
+as a short write. The host helper `writeFile` rejects oversized input with
+`IllegalArgumentException` before creating parents or replacing the file.
+The limits bound retained capacity for each buffer. They do not bound file
+counts, temporary copies during growth, guest memory or total process memory.
+
 `NativeFileSystem` can create, inspect, and remove a symbolic link, but it
 intentionally never follows one, including for a `path_open` request carrying
 `LOOKUP_SYMLINK_FOLLOW`. Linux `openat2(2)` can express “follow, but remain

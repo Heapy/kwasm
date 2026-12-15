@@ -1,7 +1,14 @@
 package io.heapy.kwasm.wasi
 
 /** Owns [initial] and exposes only the live prefix through copying reads. */
-internal class WasiByteBuffer(initial: ByteArray = ByteArray(0)) {
+internal class WasiByteBuffer(
+    initial: ByteArray = ByteArray(0),
+    private val maxBytes: Int,
+) {
+    init {
+        require(initial.size <= maxBytes) { "initial size exceeds the buffer limit" }
+    }
+
     private var storage = initial
     var size: Int = initial.size
         private set
@@ -22,10 +29,12 @@ internal class WasiByteBuffer(initial: ByteArray = ByteArray(0)) {
     }
 
     fun resize(length: Int) {
+        if (length > maxBytes) throw WasiFileSystemException(WasiErrno.FBIG)
         if (length > storage.size) {
             // New arrays have zeroed tails, including any gap in a sparse write.
             val capacity = maxOf(64L, storage.size.toLong() * 2)
-            storage = storage.copyOf(if (capacity > Int.MAX_VALUE) length else maxOf(length, capacity.toInt()))
+            val preferred = if (capacity > Int.MAX_VALUE) length else maxOf(length, capacity.toInt())
+            storage = storage.copyOf(minOf(maxBytes, preferred))
         } else if (length < size) {
             if (length <= storage.size / 4) {
                 storage = storage.copyOf(length)
