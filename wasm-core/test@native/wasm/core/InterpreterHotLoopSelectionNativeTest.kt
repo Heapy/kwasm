@@ -30,6 +30,7 @@ class InterpreterHotLoopSelectionNativeTest {
         assertTrue(USE_HOISTED_LINEAR_HOT_LOOP)
         assertTrue(USE_FLAT_DIRECT_CALL_METADATA)
         assertFalse(USE_TWO_SLOT_I32_EXPRESSION_PLAN)
+        assertFalse(USE_SEPARATE_I32_READ_LOOP)
     }
 
     @Test
