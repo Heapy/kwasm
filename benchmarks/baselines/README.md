@@ -8,11 +8,21 @@ and the candidate with the same fixture. The workflow saves both commit IDs,
 the raw baseline measurements and the normalized report under
 `performance/history/<target>/` in the performance artifact.
 
-The external comparison runs first and prepares the candidate executable.
-A separate Gradle invocation prepares the baseline. The two main profiles
-then run back to back with the build cache disabled and a fresh Gradle JVM
-for each version. The gate uses all workloads and the same 10% limit.
-A shared runner can still change speed between the two profiles.
+The external comparison runs first. Separate Gradle invocations finish both
+builds before collecting the history profiles, with the build cache disabled
+and a fresh Gradle JVM per invocation. JVM and Linux run main then candidate.
+
+On macOS, a single pair can exceed the 10% threshold even on the same
+commit. The manual comparison collects four complete profiles per version
+in the fixed order **ABBA BAAB**, where A is main and B is the candidate.
+Each version occupies the same average position in the sequence. This
+balances linear drift, though a busy shared runner can still skew results.
+`rounds/` retains all eight raw reports, with no drops or score-based retries.
+The gate compares the arithmetic means of the four process scores per
+workload (20 measured iterations per version). The approximate 95% error
+half-width uses the [Student t critical value](https://www.itl.nist.gov/div898/handbook/eda/section3/eda3672.htm)
+for three degrees of freedom times the standard error of those four scores.
+The same 10% limit applies to every workload regardless of uncertainty.
 
 With the input off, self-history reports `bootstrap`. The workflow never
 uses a cached time from another runner as a baseline. To compare on a stable

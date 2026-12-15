@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Keep the two timed profiles adjacent. The external comparison also
-# compiles and links the candidate before either history run starts.
+# Keep external workloads and build steps outside the history comparison.
 set -euo pipefail
 
 target="${KWASM_TARGET:?}"
@@ -28,7 +27,10 @@ esac
 
 ./gradlew "${flags[@]}" "${external[@]}"
 if [[ "$COMPARE_WITH_MAIN" == true ]]; then
-  bash "$measure" "$target" "$BASELINE_REVISION"
+  bash "$measure" "$target" "$BASELINE_REVISION" --paired
+  if [[ "$target" == macosArm64 ]]; then
+    exec python3 "$(dirname "$0")/measure_macos_history.py"
+  fi
   baseline="benchmarks/build/performance/history/$target/baseline.json"
 fi
 ./gradlew "${flags[@]}" \

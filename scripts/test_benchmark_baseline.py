@@ -89,16 +89,16 @@ esac
         for target, profile, build in (
             ("jvm", "Jvm", "jvmBenchmarkCompile"),
             ("linuxX64", "LinuxX64", "linkLinuxX64BenchmarkReleaseExecutableLinuxX64"),
-            ("macosArm64", "MacosArm64", "linkMacosArm64BenchmarkReleaseExecutableMacosArm64"),
         ):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as saved:
                 result, calls = self.run_gate(target)
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(4, len(calls))
-                external, prepare, baseline, current = calls
+                self.assertEqual(5, len(calls))
+                external, candidate_build, prepare, baseline, current = calls
                 self.assertIn(f":benchmarks:{target}ExternalComparisonReport", external)
                 self.assertEqual(target == "jvm", ":benchmarks:performanceGateToolTest" in external)
                 flags = "--stacktrace --no-build-cache --no-daemon"
+                self.assertEqual(f"candidate {flags} :benchmarks:{build}", candidate_build)
                 self.assertEqual(f"base {flags} :benchmarks:{build}", prepare)
                 self.assertEqual(f"base {flags} :benchmarks:normalize{profile}Benchmark", baseline)
                 self.assertTrue(current.startswith(f"candidate {flags} :benchmarks:{target}PerformanceGate "))
@@ -108,6 +108,17 @@ esac
                 self.assertNotIn("maxRegressionPercent", current)
                 (self.root / "invocations").unlink()
                 (self.base / "benchmarks/build").rename(Path(saved) / "build")
+
+    def test_mac_builds_both_before_history_and_stops_at_the_first_failed_run(self):
+        result, calls = self.run_gate("macosArm64", fail_at=":benchmarks:macosArm64Benchmark")
+        self.assertNotEqual(0, result.returncode)
+        flags = "--stacktrace --no-build-cache --no-daemon"
+        task = ":benchmarks:linkMacosArm64BenchmarkReleaseExecutableMacosArm64"
+        self.assertEqual([
+            f"candidate {flags} :benchmarks:macosArm64ExternalComparisonReport",
+            f"candidate {flags} {task}", f"base {flags} {task}",
+            f"base {flags} :benchmarks:macosArm64Benchmark",
+        ], calls)
 
     def test_without_history_keeps_the_external_comparison_and_uses_no_baseline(self):
         result, calls = self.run_gate("jvm", paired="false")
@@ -120,14 +131,14 @@ esac
         self.assertFalse((self.root / "benchmarks/build/performance/history").exists())
 
     def test_failed_preparation_does_not_run_the_candidate_gate(self):
-        for step in ("ExternalComparisonReport", "linkMacosArm64", "normalizeMacosArm64"):
+        for step in ("ExternalComparisonReport", "linkLinuxX64", "normalizeLinuxX64"):
             with self.subTest(step=step):
-                result, calls = self.run_gate("macosArm64", fail_at=step)
+                result, calls = self.run_gate("linuxX64", fail_at=step)
                 self.assertEqual(7, result.returncode, result.stderr)
                 self.assertIn(step, calls[-1])
                 self.assertFalse(any("PerformanceGate " in call for call in calls))
                 (self.root / "invocations").unlink()
-                history = self.root / "benchmarks/build/performance/history/macosArm64"
+                history = self.root / "benchmarks/build/performance/history/linuxX64"
                 if history.is_dir():
                     history.rename(self.root / step)
 

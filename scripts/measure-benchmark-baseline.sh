@@ -34,23 +34,31 @@ done
 
 case "${3:-}" in
   --check-only) exit 0 ;;
-  "") ;;
+  ""|--paired) ;;
   *) echo "Unexpected comparison option: $3" >&2; exit 2 ;;
 esac
 
 mkdir -p "$out"
 printf '%s\n' "$revision" > "$out/baseline-commit.txt"
 git rev-parse HEAD > "$out/candidate-commit.txt"
+# The first Native execution may generate new benchmark metadata. Finish
+# any resulting relink of the candidate before starting the baseline.
+if [[ "$target" == jvm ]]; then
+  build=jvmBenchmarkCompile
+else
+  build="link${profile}BenchmarkReleaseExecutable${profile}"
+fi
+if [[ "${3:-}" == --paired ]]; then
+  ./gradlew --stacktrace --no-build-cache --no-daemon ":benchmarks:$build"
+fi
+(cd "$base" && ./gradlew --stacktrace --no-build-cache --no-daemon ":benchmarks:$build")
+
+if [[ "${3:-}" == --paired && "$target" == macosArm64 ]]; then
+  # The caller runs both prepared executables in alternating order.
+  exit 0
+fi
 (
   cd "$base"
-  # Prepare the same classes or executable as the external run produced
-  # for the candidate. Keep compilation out of both timed Gradle processes.
-  if [[ "$target" == jvm ]]; then
-    build=jvmBenchmarkCompile
-  else
-    build="link${profile}BenchmarkReleaseExecutable${profile}"
-  fi
-  ./gradlew --stacktrace --no-build-cache --no-daemon ":benchmarks:$build"
   ./gradlew --stacktrace --no-build-cache --no-daemon ":benchmarks:normalize${profile}Benchmark"
 )
 cp "$base/benchmarks/build/performance/current-$target.json" "$out/baseline.json"
