@@ -370,6 +370,50 @@ class I32ProgramTest {
     }
 
     @Test
+    fun aReadOnlyFunctionSeesHostWritesAndGrowthAndKeepsTheOriginalTrap(): Unit = runBlocking {
+        for ((load, width) in listOf(0x28 to 4, 0x2c to 1, 0x2d to 1, 0x2e to 2, 0x2f to 2)) {
+            val module = module(
+                parameters = 1,
+                pages = 1u,
+                body = listOf(
+                    Loop(
+                        BlockType.Single(ValType.I32),
+                        listOf(I32Const(11), get(0), Instr.Load(load, 0, 3u), Simple(0x6a)),
+                    ),
+                ),
+            )
+            for (mode in CheckpointMode.entries) {
+                val reference = instance(module, observed)
+                val guest = instance(module, StoreConfig(checkpointMode = mode))
+                val last = 65_536 - width - 3
+                for (value in listOf(0, 0x81, 0x92)) {
+                    for (vm in listOf(reference, guest)) {
+                        vm.memories.single().store((last + 3).toLong(), ByteArray(width) { value.toByte() })
+                    }
+                    assertEquals(reference.run(last), guest.run(last))
+                    if (mode == CheckpointMode.Enabled) {
+                        assertEquals(reference.store.instructionsUntilCheckpoint, guest.store.instructionsUntilCheckpoint)
+                    }
+                }
+                assertTrue(guest.store.i32Plans.usedWords > 0)
+                for (address in listOf(last + 1, -1)) {
+                    val expected = assertFailsWith<ExecutionTrap> { reference.run(address) }
+                    val actual = assertFailsWith<ExecutionTrap> { guest.run(address) }
+                    assertEquals(expected.kind, actual.kind)
+                    assertEquals(expected.guestStack, actual.guestStack)
+                    assertEquals(expected.message, actual.message)
+                }
+                for (vm in listOf(reference, guest)) {
+                    val memory = vm.memories.single()
+                    assertEquals(1, memory.grow(1))
+                    memory.store(65_539L, ByteArray(width) { 0x7f })
+                }
+                assertEquals(reference.run(65_536), guest.run(65_536))
+            }
+        }
+    }
+
+    @Test
     fun unalignedMemoryAccessUsesTheCurrentMemoryAndChecksTheFullRange(): Unit = runBlocking {
         for ((load, store, width) in listOf(
             Triple(0x28, 0x36, 4), Triple(0x2c, 0x3a, 1), Triple(0x2d, 0x3a, 1),

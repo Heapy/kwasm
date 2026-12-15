@@ -30,6 +30,12 @@ internal class I32Program(
     private val callers = IntArray(depthLimit)
     val storageWords: Int = code.size + slots.size + callers.size + tables.sumOf { it.size }
 
+    // The final source site always belongs to the root, even for nested
+    // blocks. Classify just once, before the plan enters the store cache.
+    private val readOnlyFunction = USE_SEPARATE_I32_READ_LOOP && usesMemory && !recursive &&
+        sites.last().scope.kind == ControlKind.Function &&
+        (code.indices step I32Op.WIDTH).none { code[it] and 255 == I32Op.STORE }
+
     fun execute(store: Store, frame: GuestCallFrame): Boolean {
         val limits = store.config.limits
         // The root's locals are already live. Every planned self-call must
@@ -48,12 +54,24 @@ internal class I32Program(
         for (i in 0 until locals) slots[i] = store.localStack.getI32(frame.localsBase + i)
         val memory = if (usesMemory) frame.instance.memories[0].data() else null
         if (!recursive && !usesMemory) return runArithmetic(store, frame, enabled)
+        if (USE_SEPARATE_I32_READ_LOOP && readOnlyFunction) return runReading(store, frame, memory, enabled)
         return if (enabled) {
             run(store, frame, memory, minOf(checkedDepth, depthLimit), checkpoints = true, calls = true)
         } else {
             run(store, frame, memory, depthLimit, checkpoints = false, calls = true)
         }
     }
+
+    // Whole functions that only read memory use absolute slots. Keep this
+    // loop separate from arithmetic-only plans and the general dispatcher
+    // for recursive calls, stores and memory loops with outer branch targets.
+    // The memory array is refreshed on each invocation, including after growth.
+    private fun runReading(store: Store, frame: GuestCallFrame, memory: ByteArray?, enabled: Boolean): Boolean =
+        if (enabled) {
+            run(store, frame, memory, 1, checkpoints = true, calls = false)
+        } else {
+            run(store, frame, memory, 1, checkpoints = false, calls = false)
+        }
 
     // Keep arithmetic plans independent of the call and memory paths. Both
     // checkpoint modes use the same dispatcher with the call stack removed.
