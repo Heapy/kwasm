@@ -8,7 +8,22 @@ package io.heapy.kwasm.wasi
  * escape the capability.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
-public class InMemoryFileSystem {
+public class InMemoryFileSystem private constructor(private val maxFileBytes: Int) {
+    /** Use the full size range supported by the byte array backend. */
+    public constructor() : this(Int.MAX_VALUE)
+
+    public companion object {
+        /**
+         * Limit the size of each file, including files created by the guest.
+         * This does not limit the number of files or their aggregate size.
+         * Guest writes and allocation requests beyond the limit report [WasiErrno.FBIG].
+         */
+        public fun withFileSizeLimit(maxFileBytes: Int): InMemoryFileSystem {
+            require(maxFileBytes >= 0) { "maxFileBytes must be non-negative" }
+            return InMemoryFileSystem(maxFileBytes)
+        }
+    }
+
     private var nextInode: ULong = 1u
     private var nextTimestampNanos: ULong = 1_700_000_000_000_000_000uL
     private val rootNode: DirectoryNode = newDirectoryNode()
@@ -41,12 +56,16 @@ public class InMemoryFileSystem {
         return InMemoryDirectory(this, node)
     }
 
-    /** Create or replace a file, optionally creating its parent directories. */
+    /**
+     * Create or replace a file, optionally creating its parent directories.
+     * An oversized file raises [IllegalArgumentException] before any change.
+     */
     public fun writeFile(
         path: String,
         bytes: ByteArray,
         createParents: Boolean = true,
     ) {
+        require(bytes.size <= maxFileBytes) { "file exceeds maxFileBytes" }
         val components = hostComponents(path)
         require(components.isNotEmpty()) { "file path must not name the root" }
         val parent =
@@ -60,8 +79,9 @@ public class InMemoryFileSystem {
             }
         val name = components.last()
         require(parent.children[name] !is DirectoryNode) { "'$path' is a directory" }
+        val file = newFileNode(bytes.copyOf())
         parent.children[name]?.decrementLinkCount()
-        parent.children[name] = newFileNode(bytes.copyOf())
+        parent.children[name] = file
         parent.markChanged(this)
     }
 
@@ -106,7 +126,7 @@ public class InMemoryFileSystem {
         DirectoryNode(newInode(), newTimestamp())
 
     internal fun newFileNode(contents: ByteArray): FileNode =
-        FileNode(contents, newInode(), newTimestamp())
+        FileNode(contents, maxFileBytes, newInode(), newTimestamp())
 
     internal fun newSymbolicLinkNode(target: String): SymbolicLinkNode =
         SymbolicLinkNode(target, newInode(), newTimestamp())
@@ -328,10 +348,11 @@ internal class DirectoryNode(
 
 internal class FileNode(
     contents: ByteArray,
+    maxFileBytes: Int,
     override val inode: ULong,
     createdAtNanos: ULong,
 ) : FsNode {
-    val contents = WasiByteBuffer(contents)
+    val contents = WasiByteBuffer(contents, maxFileBytes)
     var linkCount: ULong = 1u
     override var accessTimeNanos: ULong = createdAtNanos
     override var modificationTimeNanos: ULong = createdAtNanos

@@ -160,8 +160,23 @@ public class ByteArrayWasiInput(bytes: ByteArray) : WasiInput {
 
 /** Output stream retaining all bytes in memory. */
 @io.heapy.kwasm.ExperimentalKwasmApi
-public class BufferWasiOutput : WasiOutput {
-    private val contents = WasiByteBuffer()
+public class BufferWasiOutput private constructor(maxBytes: Int) : WasiOutput {
+    /** Use the full size range supported by the byte array backend. */
+    public constructor() : this(Int.MAX_VALUE)
+
+    public companion object {
+        /**
+         * Retain up to [maxBytes] bytes. A write that would exceed the limit
+         * reports [WasiErrno.FBIG] and leaves the existing contents intact.
+         * Calling [clear] makes the entire allowance available again.
+         */
+        public fun bounded(maxBytes: Int): BufferWasiOutput {
+            require(maxBytes >= 0) { "maxBytes must be non-negative" }
+            return BufferWasiOutput(maxBytes)
+        }
+    }
+
+    private val contents = WasiByteBuffer(maxBytes = maxBytes)
 
     public val size: Int get() = contents.size
 
