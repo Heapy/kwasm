@@ -32,12 +32,26 @@ for path in benchmarks/src benchmarks/build.gradle.kts benchmarks/upstreams.lock
   fi
 done
 
+case "${3:-}" in
+  --check-only) exit 0 ;;
+  "") ;;
+  *) echo "Unexpected comparison option: $3" >&2; exit 2 ;;
+esac
+
 mkdir -p "$out"
 printf '%s\n' "$revision" > "$out/baseline-commit.txt"
 git rev-parse HEAD > "$out/candidate-commit.txt"
 (
   cd "$base"
-  ./gradlew --stacktrace --no-build-cache ":benchmarks:normalize${profile}Benchmark"
+  # Prepare the same classes or executable as the external run produced
+  # for the candidate. Keep compilation out of both timed Gradle processes.
+  if [[ "$target" == jvm ]]; then
+    build=jvmBenchmarkCompile
+  else
+    build="link${profile}BenchmarkReleaseExecutable${profile}"
+  fi
+  ./gradlew --stacktrace --no-build-cache --no-daemon ":benchmarks:$build"
+  ./gradlew --stacktrace --no-build-cache --no-daemon ":benchmarks:normalize${profile}Benchmark"
 )
 cp "$base/benchmarks/build/performance/current-$target.json" "$out/baseline.json"
 cp -R "$base/benchmarks/build/reports/benchmarks/main" "$out/raw"

@@ -8,6 +8,12 @@ and the candidate with the same fixture. The workflow saves both commit IDs,
 the raw baseline measurements and the normalized report under
 `performance/history/<target>/` in the performance artifact.
 
+The external comparison runs first and prepares the candidate executable.
+A separate Gradle invocation prepares the baseline. The two main profiles
+then run back to back with the build cache disabled and a fresh Gradle JVM
+for each version. The gate uses all workloads and the same 10% limit.
+A shared runner can still change speed between the two profiles.
+
 With the input off, self-history reports `bootstrap`. The workflow never
 uses a cached time from another runner as a baseline. To compare on a stable
 local machine, supply the matching normalized report through

@@ -34,7 +34,11 @@ class BenchmarkBaselineTest(unittest.TestCase):
 set -eu
 test "$1" = "--stacktrace"
 test "$2" = "--no-build-cache"
-test "$3" = ":benchmarks:normalize${PROFILE}Benchmark"
+test "$3" = "--no-daemon"
+case "$4" in
+    :benchmarks:jvmBenchmarkCompile|:benchmarks:link*BenchmarkReleaseExecutable*) exit 0 ;;
+esac
+test "$4" = ":benchmarks:normalize${PROFILE}Benchmark"
 dir=benchmarks/build/reports/benchmarks/main/run
 mkdir -p "$dir" benchmarks/build/performance
 echo raw > "$dir/$TARGET.json"
@@ -51,6 +55,94 @@ echo normalized > "benchmarks/build/performance/current-$TARGET.json"
             env=dict(self.env, PROFILE=target[0].upper() + target[1:], TARGET=target),
             cwd=self.root, capture_output=True, text=True, check=False,
         )
+
+    def run_gate(self, target, paired="true", fail_at=""):
+        # Log each Gradle invocation. Only the baseline normalization produces
+        # input for the candidate. There is no simulated timing result.
+        log = self.root / "invocations"
+        for project, name in ((self.root, "candidate"), (self.base, "base")):
+            gradle = project / "gradlew"
+            gradle.write_text("""#!/bin/sh
+set -eu
+echo "NAME $*" >> "$LOG"
+case "$*" in
+    *"$FAIL_AT"*) exit 7 ;;
+esac
+case "$*" in
+    *normalize*Benchmark)
+        mkdir -p benchmarks/build/reports/benchmarks/main/run benchmarks/build/performance
+        echo raw > "benchmarks/build/reports/benchmarks/main/run/$KWASM_TARGET.json"
+        echo normalized > "benchmarks/build/performance/current-$KWASM_TARGET.json"
+        ;;
+esac
+""".replace("NAME", name))
+            gradle.chmod(0o755)
+        result = subprocess.run(
+            ["bash", MEASURE.with_name("run-benchmark-gate.sh")],
+            env=dict(self.env, KWASM_TARGET=target, COMPARE_WITH_MAIN=paired, BASELINE_REVISION=self.sha,
+                     FAIL_AT=fail_at or "no-such-task", LOG=str(log)),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        return result, log.read_text().splitlines() if log.exists() else []
+
+    def test_paired_runs_have_matching_build_flags_and_no_other_workloads_in_between(self):
+        for target, profile, build in (
+            ("jvm", "Jvm", "jvmBenchmarkCompile"),
+            ("linuxX64", "LinuxX64", "linkLinuxX64BenchmarkReleaseExecutableLinuxX64"),
+            ("macosArm64", "MacosArm64", "linkMacosArm64BenchmarkReleaseExecutableMacosArm64"),
+        ):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as saved:
+                result, calls = self.run_gate(target)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(4, len(calls))
+                external, prepare, baseline, current = calls
+                self.assertIn(f":benchmarks:{target}ExternalComparisonReport", external)
+                self.assertEqual(target == "jvm", ":benchmarks:performanceGateToolTest" in external)
+                flags = "--stacktrace --no-build-cache --no-daemon"
+                self.assertEqual(f"base {flags} :benchmarks:{build}", prepare)
+                self.assertEqual(f"base {flags} :benchmarks:normalize{profile}Benchmark", baseline)
+                self.assertTrue(current.startswith(f"candidate {flags} :benchmarks:{target}PerformanceGate "))
+                self.assertIn(f"-Pkwasm.benchmark.baseline=benchmarks/build/performance/history/{target}/baseline.json",
+                              current)
+                self.assertIn(f"external-comparisons-{target}.json", current)
+                self.assertNotIn("maxRegressionPercent", current)
+                (self.root / "invocations").unlink()
+                (self.base / "benchmarks/build").rename(Path(saved) / "build")
+
+    def test_without_history_keeps_the_external_comparison_and_uses_no_baseline(self):
+        result, calls = self.run_gate("jvm", paired="false")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(2, len(calls))
+        self.assertIn(":benchmarks:jvmExternalComparisonReport", calls[0])
+        self.assertIn(":benchmarks:performanceGateToolTest", calls[0])
+        self.assertIn(":benchmarks:jvmPerformanceGate", calls[1])
+        self.assertIn("-Pkwasm.benchmark.baseline=", calls[1].split())
+        self.assertFalse((self.root / "benchmarks/build/performance/history").exists())
+
+    def test_failed_preparation_does_not_run_the_candidate_gate(self):
+        for step in ("ExternalComparisonReport", "linkMacosArm64", "normalizeMacosArm64"):
+            with self.subTest(step=step):
+                result, calls = self.run_gate("macosArm64", fail_at=step)
+                self.assertEqual(7, result.returncode, result.stderr)
+                self.assertIn(step, calls[-1])
+                self.assertFalse(any("PerformanceGate " in call for call in calls))
+                (self.root / "invocations").unlink()
+                history = self.root / "benchmarks/build/performance/history/macosArm64"
+                if history.is_dir():
+                    history.rename(self.root / step)
+
+    def test_mismatched_inputs_prevent_even_the_external_profile_from_running(self):
+        (self.root / INPUTS[0]).write_text("different workload\n")
+        result, calls = self.run_gate("jvm")
+        self.assertIn("different benchmark inputs", result.stderr)
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse(calls)
+
+    def test_rejects_an_invalid_comparison_request_before_any_measurement(self):
+        for target, mode in (("bad", "true"), ("jvm", "yes")):
+            result, calls = self.run_gate(target, paired=mode)
+            self.assertNotEqual(0, result.returncode)
+            self.assertFalse(calls)
 
     def test_each_target_saves_matching_commits_raw_and_normalized_reports(self):
         for target in ("jvm", "linuxX64", "macosArm64"):
