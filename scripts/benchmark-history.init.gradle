@@ -1,9 +1,17 @@
-// Give both revisions identical JIT settings, including an older main
-// checkout. Leave external comparisons and other Java processes untouched.
+// The same script configures both checkouts. Benchmark processes are
+// independent even when Gradle reuses the daemon that starts them.
 allprojects {
-    tasks.withType(JavaExec).configureEach {
-        if (path == ':benchmarks:jvmBenchmark') {
-            jvmArgs('-Xbatch')
+    if (path == ':benchmarks') {
+        afterEvaluate { project ->
+            def profiles = project.extensions.getByName('benchmark').configurations
+            def profile = profiles.getByName('main')
+            profile.advanced('jvmForks', 1)
+            project.property('kwasm.history.exclude').split(',').each { profile.exclude(it) }
+        }
+        tasks.withType(JavaExec).configureEach {
+            if (name == 'jvmBenchmark') {
+                jvmArgs('-Xbatch')
+            }
         }
     }
 }

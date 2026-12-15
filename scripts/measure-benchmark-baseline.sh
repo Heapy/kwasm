@@ -53,17 +53,10 @@ if [[ "${3:-}" == --paired ]]; then
 fi
 (cd "$base" && ./gradlew --stacktrace --no-build-cache --no-daemon ":benchmarks:$build")
 
-if [[ "${3:-}" == --paired && "$target" == macosArm64 ]]; then
-  # The caller runs both prepared executables in alternating order.
+if [[ "${3:-}" == --paired ]]; then
+  # The caller runs both prepared profiles in alternating order.
   exit 0
 fi
-normalize=(--stacktrace --no-build-cache --no-daemon)
-if [[ "${3:-}" == --paired && "$target" == jvm ]]; then
-  normalize+=(--init-script "$(cd "$(dirname "$0")" && pwd)/benchmark-history.init.gradle")
-fi
-(
-  cd "$base"
-  ./gradlew "${normalize[@]}" ":benchmarks:normalize${profile}Benchmark"
-)
+(cd "$base" && ./gradlew --stacktrace --no-build-cache --no-daemon ":benchmarks:normalize${profile}Benchmark")
 cp "$base/benchmarks/build/performance/current-$target.json" "$out/baseline.json"
 cp -R "$base/benchmarks/build/reports/benchmarks/main" "$out/raw"

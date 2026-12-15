@@ -57,23 +57,15 @@ echo normalized > "benchmarks/build/performance/current-$TARGET.json"
         )
 
     def run_gate(self, target, paired="true", fail_at=""):
-        # Log each Gradle invocation. Only the baseline normalization produces
-        # input for the candidate. There is no simulated timing result.
+        # Log every Gradle invocation and simulate a failure in a specific task.
         log = self.root / "invocations"
         for project, name in ((self.root, "candidate"), (self.base, "base")):
             gradle = project / "gradlew"
             gradle.write_text("""#!/bin/sh
 set -eu
 echo "NAME $*" >> "$LOG"
-case "$*" in
-    *"$FAIL_AT"*) exit 7 ;;
-esac
-case "$*" in
-    *normalize*Benchmark)
-        mkdir -p benchmarks/build/reports/benchmarks/main/run benchmarks/build/performance
-        echo raw > "benchmarks/build/reports/benchmarks/main/run/$KWASM_TARGET.json"
-        echo normalized > "benchmarks/build/performance/current-$KWASM_TARGET.json"
-        ;;
+case "$* " in
+    *"$FAIL_AT "*) exit 7 ;;
 esac
 """.replace("NAME", name))
             gradle.chmod(0o755)
@@ -85,43 +77,29 @@ esac
         )
         return result, log.read_text().splitlines() if log.exists() else []
 
-    def test_paired_runs_have_matching_build_flags_and_no_other_workloads_in_between(self):
-        for target, profile, build in (
-            ("jvm", "Jvm", "jvmBenchmarkCompile"),
-            ("linuxX64", "LinuxX64", "linkLinuxX64BenchmarkReleaseExecutableLinuxX64"),
+    def test_paired_runs_finish_both_builds_and_stop_at_the_first_failed_measurement(self):
+        for target, task in (
+            ("jvm", "jvmBenchmarkCompile"),
+            ("linuxX64", "linkLinuxX64BenchmarkReleaseExecutableLinuxX64"),
+            ("macosArm64", "linkMacosArm64BenchmarkReleaseExecutableMacosArm64"),
         ):
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as saved:
-                result, calls = self.run_gate(target)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(5, len(calls))
-                external, candidate_build, prepare, baseline, current = calls
-                self.assertIn(f":benchmarks:{target}ExternalComparisonReport", external)
-                self.assertEqual(target == "jvm", ":benchmarks:performanceGateToolTest" in external)
+            with self.subTest(target=target):
+                result, calls = self.run_gate(target, fail_at=f":benchmarks:{target}Benchmark")
+                self.assertNotEqual(0, result.returncode)
                 flags = "--stacktrace --no-build-cache --no-daemon"
-                self.assertEqual(f"candidate {flags} :benchmarks:{build}", candidate_build)
-                self.assertEqual(f"base {flags} :benchmarks:{build}", prepare)
-                self.assertNotIn("--init-script", external)
+                external = f"candidate {flags} :benchmarks:{target}ExternalComparisonReport"
                 if target == "jvm":
-                    flags += " --init-script " + str(MEASURE.with_name("benchmark-history.init.gradle"))
-                self.assertEqual(f"base {flags} :benchmarks:normalize{profile}Benchmark", baseline)
-                self.assertTrue(current.startswith(f"candidate {flags} :benchmarks:{target}PerformanceGate "))
-                self.assertIn(f"-Pkwasm.benchmark.baseline=benchmarks/build/performance/history/{target}/baseline.json",
-                              current)
-                self.assertIn(f"external-comparisons-{target}.json", current)
-                self.assertNotIn("maxRegressionPercent", current)
+                    external += " :benchmarks:performanceGateToolTest"
+                timing = "--stacktrace --no-build-cache --daemon --init-script "
+                timing += str(MEASURE.with_name("benchmark-history.init.gradle"))
+                self.assertEqual([
+                    external,
+                    f"candidate {flags} :benchmarks:{task}",
+                    f"base {flags} :benchmarks:{task}",
+                ], calls[:-1])
+                self.assertTrue(calls[-1].startswith(f"base {timing} -Pkwasm.history.exclude="))
+                self.assertTrue(calls[-1].endswith(f" :benchmarks:{target}Benchmark"))
                 (self.root / "invocations").unlink()
-                (self.base / "benchmarks/build").rename(Path(saved) / "build")
-
-    def test_mac_builds_both_before_history_and_stops_at_the_first_failed_run(self):
-        result, calls = self.run_gate("macosArm64", fail_at=":benchmarks:macosArm64Benchmark")
-        self.assertNotEqual(0, result.returncode)
-        flags = "--stacktrace --no-build-cache --no-daemon"
-        task = ":benchmarks:linkMacosArm64BenchmarkReleaseExecutableMacosArm64"
-        self.assertEqual([
-            f"candidate {flags} :benchmarks:macosArm64ExternalComparisonReport",
-            f"candidate {flags} {task}", f"base {flags} {task}",
-            f"base {flags} :benchmarks:macosArm64Benchmark",
-        ], calls)
 
     def test_without_history_keeps_the_external_comparison_and_uses_no_baseline(self):
         result, calls = self.run_gate("jvm", paired="false")
@@ -135,7 +113,7 @@ esac
         self.assertFalse((self.root / "benchmarks/build/performance/history").exists())
 
     def test_failed_preparation_does_not_run_the_candidate_gate(self):
-        for step in ("ExternalComparisonReport", "linkLinuxX64", "normalizeLinuxX64"):
+        for step in ("ExternalComparisonReport", "linkLinuxX64BenchmarkReleaseExecutableLinuxX64"):
             with self.subTest(step=step):
                 result, calls = self.run_gate("linuxX64", fail_at=step)
                 self.assertEqual(7, result.returncode, result.stderr)

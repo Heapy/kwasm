@@ -9,24 +9,36 @@ the raw baseline measurements and the normalized report under
 `performance/history/<target>/` in the performance artifact.
 
 The external comparison runs first. Separate Gradle invocations finish both
-builds before collecting the history profiles, with the build cache disabled
-and a fresh Gradle JVM per invocation. JVM and Linux run main then candidate.
-For the paired JVM history only, the same Gradle init script passes `-Xbatch`
-to both JMH runs so the JIT compiles in the foreground. Ordinary profiles
-and the external comparison keep their original JVM settings.
+builds before collecting the history profiles. For the manual history
+comparison, each runner measures one workload at a time in the fixed order
+**ABBA BAAB BAAB ABBA**. A is main and B is the candidate. A full profile
+with five consecutive JVM forks per workload put corresponding measurements
+about 13 minutes apart. Even complete alternating Native profiles could put
+more than two minutes between start times for a given workload. Here all
+sixteen processes finish that workload before starting the next one.
 
-On macOS, a single pair can exceed the 10% threshold even on the same
-commit. The manual comparison collects eight complete profiles per version
-in the fixed order **ABBA BAAB BAAB ABBA**, where A is main and B is the
-candidate. The index sums, squared index sums and cubed index sums match
-between versions. This balances drift through cubic order in round number,
-though a busy shared runner can still skew results.
-`rounds/` retains all sixteen raw reports, with no drops or score-based retries.
-The gate compares the arithmetic means of the eight process scores per
-workload (40 measured iterations per version). The approximate 95% error
-half-width uses the [Student t critical value](https://www.itl.nist.gov/div898/handbook/eda/section3/eda3672.htm)
+The index sums, squared index sums and cubed index sums match between
+versions. This balances drift through cubic order in round number, though
+a busy shared runner can still skew results. Gradle can reuse its daemon
+and configuration cache to launch the processes. The build cache is disabled.
+Each launch must produce a fresh report containing just the requested
+workload. Unexpected workloads are errors, including any newly added ones.
+Keep the list in `scripts/measure_benchmark_history.py` in sync with the
+benchmarks selected by the main configuration.
+
+Each round uses one process per workload with three one-second warmups and
+five one-second measurements. On JVM the same init script configures both
+revisions to use one JMH fork per round and foreground JIT compilation
+(`-Xbatch`). This gives eight independent forks per workload per version.
+External and standalone profiles keep their original JVM settings.
+
+`rounds/<number>-<version>/<workload>/` retains every raw report. The gate
+compares the arithmetic means of all eight process scores per workload (40
+measurements per version). The approximate 95% error half-width uses the
+[Student t critical value](https://www.itl.nist.gov/div898/handbook/eda/section3/eda3672.htm)
 for seven degrees of freedom times the standard error of those eight scores.
 The same 10% limit applies to every workload regardless of uncertainty.
+There are no drops or score-based retries.
 
 With the input off, self-history reports `bootstrap`. The workflow never
 uses a cached time from another runner as a baseline. To compare on a stable
