@@ -77,9 +77,9 @@ internal class I32Program(
     // checkpoint modes use the same dispatcher with the call stack removed.
     private fun runArithmetic(store: Store, frame: GuestCallFrame, enabled: Boolean): Boolean =
         if (enabled) {
-            run(store, frame, null, 1, checkpoints = true, calls = false)
+            run(store, frame, null, 1, checkpoints = true, calls = false, arithmetic = true)
         } else {
-            run(store, frame, null, 1, checkpoints = false, calls = false)
+            run(store, frame, null, 1, checkpoints = false, calls = false, arithmetic = true)
         }
 
     /** Keep the checkpoint-free benchmark control on exactly the same instruction stream. */
@@ -91,6 +91,7 @@ internal class I32Program(
         depthLimit: Int,
         checkpoints: Boolean,
         calls: Boolean,
+        arithmetic: Boolean = false,
     ): Boolean {
         val code = code
         val slots = slots
@@ -225,6 +226,13 @@ internal class I32Program(
                     }
                 }
                 else -> {
+                    if (arithmetic && op == I32Op.BINARY_PAIR) {
+                        val input = slots[(a ushr 8) and 255]
+                        val right = executeI32Binary((a ushr 16) and 255, input, b)
+                        slots[dest] = executeI32Binary(a ushr 24, slots[a and 255], right)
+                        pc += 2
+                        continue
+                    }
                     val left = slots[base + a]
                     val right = if (word and I32Op.IMMEDIATE != 0) b else slots[base + b]
                     val result = executeI32Binary(op, left, right)

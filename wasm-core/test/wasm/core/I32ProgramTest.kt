@@ -105,6 +105,103 @@ class I32ProgramTest {
     }
 
     @Test
+    fun twoBinaryOperationsKeepTheirOrderStackPeakAndCheckpointCost(): Unit = runBlocking {
+        val opcodes = (0x46..0x4f) + (0x6a..0x6c) + (0x71..0x78)
+        val inputs = listOf(Int.MIN_VALUE, -33, -1, 0, 1, 31, 32, Int.MAX_VALUE)
+        for ((i, op) in opcodes.withIndex()) {
+            val outer = opcodes[opcodes.lastIndex - i]
+            val body = listOf(get(0), get(1), I32Const(inputs[i % inputs.size]), Simple(op), Simple(outer))
+            val module = module(
+                parameters = 2,
+                body = listOf(Loop(BlockType.Single(ValType.I32), body)),
+            )
+            for (mode in CheckpointMode.entries) {
+                val reference = instance(module, observed)
+                val fast = instance(module, StoreConfig(checkpointMode = mode))
+                for ((j, x) in inputs.withIndex()) {
+                    val y = inputs[inputs.lastIndex - j]
+                    assertEquals(reference.run(x, y), fast.run(x, y), "inner=$op outer=$outer")
+                    if (mode == CheckpointMode.Enabled) {
+                        assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                    }
+                }
+                assertTrue(fast.store.i32Plans.usedWords > 0)
+            }
+        }
+    }
+
+    @Test
+    fun pairedArithmeticPreservesHighLocalIndicesAndTheSlotLimit(): Unit = runBlocking {
+        // Two parameters, 123 locals and a peak of three operands fill the plan.
+        val body = listOf(
+            get(0), set(123), get(1), set(124),
+            Loop(
+                BlockType.Single(ValType.I32),
+                listOf(get(123), get(124), I32Const(35), Simple(0x78), Simple(0x6b)),
+            ),
+        )
+        for (locals in 123..124) {
+            val module = module(parameters = 2, locals = locals, body = body)
+            val reference = instance(module, observed)
+            for (mode in CheckpointMode.entries) {
+                val fast = instance(module, StoreConfig(checkpointMode = mode))
+                assertEquals(reference.run(-19, 27), fast.run(-19, 27))
+                assertEquals(locals == 123, fast.store.i32Plans.usedWords > 0)
+            }
+        }
+    }
+
+    @Test
+    fun pairedArithmeticDoesNotReadThroughAnInterveningLocalWrite(): Unit = runBlocking {
+        val body = listOf(
+            get(0), get(1), set(0), get(0), I32Const(3), Simple(0x6c), Simple(0x6b), set(0), get(0),
+        )
+        val module = module(parameters = 2, body = listOf(Loop(BlockType.Single(ValType.I32), body)))
+        for (interval in listOf(1, 10, 11, 12, 31, 16384)) {
+            val reference = instance(module, observed.copy(checkpointInterval = interval))
+            val fast = instance(module, StoreConfig(checkpointInterval = interval))
+            repeat(3) {
+                assertEquals(listOf(Value.I32(-5)), fast.run(7, 4))
+                assertEquals(listOf(Value.I32(-5)), reference.run(7, 4))
+                assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+            }
+        }
+        val limits = ExecutionLimits(maxValueStackSlots = 2)
+        val trapped = assertFailsWith<ExecutionTrap> { instance(module, observed.copy(limits = limits)).run(7, 4) }
+        val actual = assertFailsWith<ExecutionTrap> { instance(module, StoreConfig(limits = limits)).run(7, 4) }
+        assertEquals(trapped.kind, actual.kind)
+        assertEquals(trapped.guestStack, actual.guestStack)
+    }
+
+    @Test
+    fun aPauseAfterPairedArithmeticKeepsTheOriginalLoopSiteAndCountdown() {
+        val loop = listOf(
+            get(0), get(1), I32Const(35), Simple(0x78), Simple(0x73), set(0),
+            get(1), I32Const(1), Simple(0x6b), set(1), Br(0),
+        )
+        val module = module(parameters = 2, body = listOf(Loop(BlockType.Empty, loop), get(0)))
+        val guest = instance(module)
+        val store = guest.store
+        val root = store.acquireGuestControl(
+            ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
+        )
+        val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 2, 0, root)
+        store.frames.addLast(frame)
+        store.localStack.addLastI32(19)
+        store.localStack.addLastI32(27)
+        val program = checkNotNull(store.i32Plans.plan(frame, root))
+        val pause = store.requestPause()
+        val before = store.instructionsUntilCheckpoint
+        assertEquals(false, program.execute(store, frame))
+        assertEquals(loop.lastIndex, frame.controls.last().pc)
+        assertEquals(19 xor 27.rotateRight(3), store.localStack.getI32(0))
+        assertEquals(26, store.localStack.getI32(1))
+        assertEquals(0, store.valueStack.size)
+        assertEquals(before - (1 + loop.lastIndex), store.instructionsUntilCheckpoint)
+        pause.resume()
+    }
+
+    @Test
     fun nestedExpressionsKeepBranchCostsAndReadBeforeReassignment(): Unit = runBlocking {
         for (write in listOf(emptyList(), listOf(get(1), set(0)))) {
             val module = module(

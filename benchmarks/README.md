@@ -34,6 +34,50 @@ checkpoint decrement and suppresses call-entry/loop-back-edge checkpoints.
 It is unsafe for production because cancellation, pausing, snapshots, and
 fuel depend on checkpoints.
 
+### What the integer workloads measure
+
+The [planner](../wasm-core/src/wasm/core/I32Planner.kt) can turn a bounded
+`i32` function or loop into a sequence of operations on numbered slots.
+The store caches that plan. A slot is an index in a Kotlin `IntArray`.
+Cache misses, fuel accounting and execution listeners can keep a guest in
+the ordinary interpreter. Both checkpoint modes can use a plan.
+
+For example, consider this part of an arithmetic loop:
+
+```wat
+local.get 0
+local.get 1
+i32.const 3
+i32.rotr
+i32.xor
+local.set 0
+```
+
+The [executor](../wasm-core/src/wasm/core/I32Program.kt) can compute
+`slot[0] = slot[0] xor slot[1].rotateRight(3)` in one dispatch. Both
+operators are pure and neither can trap. The plan still accounts for the
+original instruction count and the peak of three operands. A pending
+pause at the next loop back edge must expose the original branch and
+the updated locals. See [the execution tests](../wasm-core/test/wasm/core/I32ProgramTest.kt)
+for comparisons against the ordinary interpreter.
+
+The workloads exercise different parts of this path:
+
+- The rotate/xor/add loop benefits from combining arithmetic operations.
+- Recursive Fibonacci still makes every recursive call. An eligible
+  self-call saves a return position and advances to the next group of
+  slots. On a slow exit, the executor reconstructs the ordinary frames.
+- `PackedOpcodeDispatchBenchmark.localTransferCheckpointEnabled` reuses a
+  prepared instance. `firstInvokeCheckpointEnabled` creates a store and
+  instance and includes plan construction. An optimization that saves
+  time per iteration can still cost more on the first invocation.
+
+For an end-to-end speedup, compare the same enabled workload on both
+revisions. Divide the earlier time by the later time for each workload,
+then take the geometric mean across workloads. Keep the individual
+ratios visible, especially for recursion. The checkpoint comparison
+measures the cost of supporting pauses within one revision.
+
 ## Measurement methodology
 
 Measured JVM profiles run five forks. The JIT can settle into either of two

@@ -36,6 +36,8 @@ internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int) {
  * On END_LOOP it holds the one-based index of an escaping branch.
  * On RETURN it holds a fused binary opcode, or zero to return a slot.
  * A conditional RETURN also records the slot read by the taken branch.
+ * BINARY_PAIR packs outer and inner opcodes, then inner and outer slots,
+ * from high to low byte. Its last word holds the inner constant.
  * Loads pack the address slot above their one-byte Wasm opcode. A call may
  * pack a nontrapping argument operation above its left operand slot.
  */
@@ -54,6 +56,7 @@ internal object I32Op {
     const val EQZ = 11
     const val TABLE = 12
     const val END_LOOP = 13
+    const val BINARY_PAIR = 14
 
     // Arithmetic rows retain their one-byte Wasm opcode.
     const val IMMEDIATE = 0x100
@@ -200,6 +203,10 @@ private class I32Planner(
         // branches, and only a taken exit restores the original instruction.
         val code = IntArray((rows.size + exits) * I32Op.WIDTH)
         var nextExit = rows.size
+        // Only pure arithmetic plans use the combined dispatcher.
+        // Match while writing each row. Preserve all original indices
+        // so other branches and checkpoint offsets need no adjustment.
+        val pairs = !recursive && !usesMemory
         for ((i, row) in rows.withIndex()) {
             val pos = i * I32Op.WIDTH
             val after = row.site.offset + (row.operation ushr I32Op.COST_SHIFT)
@@ -240,12 +247,34 @@ private class I32Planner(
             code[pos + 1] = if (branch) checkNotNull(target) else row.destination
             code[pos + 2] = row.left
             code[pos + 3] = if (branch) row.right else target ?: row.right
+            if (pairs && row.operation and I32Op.IMMEDIATE != 0 && row.destination >= locals &&
+                row.target == null && i < rows.lastIndex
+            ) {
+                joinArithmetic(code, pos, row, rows[i + 1])
+            }
         }
         return I32Program(
             code, Array(rows.size) { rows[it].site }, parameters, locals, locals + peak, depth,
             instance.store.config.checkpointInterval, instructions, usesMemory, recursive,
             Array(tables.size) { i -> IntArray(tables[i].size) { j -> tables[i][j].address } },
         )
+    }
+
+    // Only control transfers use cost corrections. Both operators are
+    // nontrapping and the next site's offset already includes their costs.
+    private fun joinArithmetic(code: IntArray, pos: Int, first: Row, second: Row) {
+        val inner = first.operation and 255
+        val outer = second.operation and 255
+        if (!inner.isPureBinary() || !outer.isPureBinary() ||
+            first.site.scope !== second.site.scope || second.target != null ||
+            second.operation and I32Op.IMMEDIATE != 0 ||
+            second.right != first.destination || second.left == first.destination
+        ) return
+        val operands = (first.left shl 8) or second.left
+        val operators = (outer shl 24) or (inner shl 16)
+        code[pos] = I32Op.BINARY_PAIR
+        code[pos + 1] = second.destination
+        code[pos + 2] = operators or operands
     }
 
     private fun emit(
