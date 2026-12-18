@@ -1,28 +1,10 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ArrayType
-import io.heapy.kwasm.binary.RefType
+import io.heapy.kwasm.binary.SlotKind
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
-import io.heapy.kwasm.binary.ValType
-
-/** Width in the portable heap model. A reference is charged as one 64-bit slot. */
-internal enum class SlotKind(val width: Int) {
-    I8(1), I16(2), I32(4), I64(8), F32(4), F64(8), V128(16), REF(8),
-}
-
-internal fun StorageType.slotKind(): SlotKind = when (this) {
-    StorageType.I8 -> SlotKind.I8
-    StorageType.I16 -> SlotKind.I16
-    is StorageType.Value -> when (type) {
-        ValType.I32 -> SlotKind.I32
-        ValType.I64 -> SlotKind.I64
-        ValType.F32 -> SlotKind.F32
-        ValType.F64 -> SlotKind.F64
-        ValType.V128 -> SlotKind.V128
-        is ValType.Ref, is RefType -> SlotKind.REF
-    }
-}
+import io.heapy.kwasm.binary.slotKind
 
 /** Number of raw bytes per numeric array element, or zero for tagged references. */
 @InternalKwasmApi
@@ -269,32 +251,6 @@ private fun ByteArray.writeWord(p: Int, bits: Int) {
 private fun ByteArray.writeDoubleWord(p: Int, bits: Long) {
     writeWord(p, bits.toInt())
     writeWord(p + 4, (bits ushr 32).toInt())
-}
-
-/** One shared layout per declared type. Each index addresses either scalar bits or a reference. */
-internal class StructLayout(type: StructType) {
-    val kinds = Array(type.fields.size) { type.fields[it].storage.slotKind() }
-    val offsets = IntArray(kinds.size)
-    val referenceIndices: IntArray
-    val words: Int
-    val cost: Long
-
-    init {
-        var nextWord = 0
-        var nextRef = 0
-        referenceIndices = IntArray(kinds.count { it == SlotKind.REF })
-        for (i in kinds.indices) {
-            if (kinds[i] == SlotKind.REF) {
-                referenceIndices[nextRef] = i
-                offsets[i] = nextRef++
-            } else {
-                offsets[i] = nextWord
-                nextWord += if (kinds[i] == SlotKind.V128) 2 else 1
-            }
-        }
-        words = nextWord
-        cost = GcHeapCost.layout(words, referenceIndices.size)
-    }
 }
 
 @ExperimentalKwasmApi

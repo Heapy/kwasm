@@ -1,7 +1,9 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.StorageType
+import io.heapy.kwasm.binary.StructLayout
 import io.heapy.kwasm.binary.StructType
+import io.heapy.kwasm.binary.slotKind
 
 /**
  * Deterministic guest charges, independent of host headers, pointer compression and GC timing.
@@ -12,10 +14,10 @@ public object GcHeapCost {
     private const val HEADER = 16L
 
     public fun array(storage: StorageType, size: Int): Long = HEADER + size.toLong() * storage.slotKind().width
-    public fun struct(type: StructType): Long = type.layout.cost
+    public fun struct(type: StructType): Long = struct(type.layout)
     public fun exception(arguments: Int): Long = HEADER + arguments * 16L
 
-    internal fun layout(words: Int, references: Int): Long = HEADER + 8L * (words + references)
+    internal fun struct(layout: StructLayout): Long = HEADER + 8L * (layout.words + layout.referenceIndices.size)
 }
 
 /**
@@ -154,7 +156,7 @@ internal class HeapTrace {
                 is StructObject -> {
                     structs++
                     val fields = node.fields
-                    bytes += fields.layout.cost
+                    bytes += GcHeapCost.struct(fields.layout)
                     for (i in fields.layout.referenceIndices) value(fields.reference(i))
                 }
                 is GuestException -> {

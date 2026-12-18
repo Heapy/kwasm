@@ -137,7 +137,7 @@ public data class StructType(
     override val isFinal: Boolean = true,
     override val supertypes: List<Int> = emptyList(),
 ) : DefinedType {
-    internal val layout by lazy { io.heapy.kwasm.StructLayout(this) }
+    internal val layout by lazy(LazyThreadSafetyMode.PUBLICATION) { StructLayout(this) }
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi

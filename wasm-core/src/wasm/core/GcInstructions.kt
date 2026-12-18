@@ -2,6 +2,8 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.Instr.Gc
+import io.heapy.kwasm.binary.SlotKind
+import io.heapy.kwasm.binary.slotKind
 
 /** Cast branches run in the control dispatcher. All other WasmGC operations finish synchronously. */
 internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: Gc) {
