@@ -109,37 +109,57 @@ public class RuntimeHostSnapshot(
     }
 }
 
+/** [start] and the entire [expected] range were checked by the reader. */
+internal expect fun snapshotRangeMatches(input: ByteArray, start: Int, expected: ByteArray): Boolean
+
 /**
- * Immutable bridge between the runtime and the optional `:snapshot` codec.
- *
- * These objects describe runtime state only; they deliberately do not define a
- * wire format. Mutable input is copied on entry and no getter exposes the
- * backing storage. Immutable snapshots can safely be shared across layers.
+ * Linear memory and data carried between the runtime and the snapshot codec.
+ * Constructors detach mutable input and no getter exposes the backing storage.
+ * Only [Store.restoreSnapshotBytes] can supply a view valid during that call.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
-public class RuntimeMemorySnapshot {
-    private val contents: ByteArray
-
+public class RuntimeMemorySnapshot private constructor(
+    private val owned: ByteArray?,
+    private val input: RestoreInput?,
+    private val start: Int,
+    public val size: Int,
+) {
     public constructor(bytes: ByteArray) : this(bytes, 0, bytes.size)
 
-    public constructor(bytes: ByteArray, startIndex: Int, endIndex: Int) {
-        contents = bytes.copyOfRange(startIndex, endIndex)
-    }
+    public constructor(bytes: ByteArray, startIndex: Int, endIndex: Int) :
+        this(bytes.copyOfRange(startIndex, endIndex), null, 0, endIndex - startIndex)
 
     // Module data is immutable. A drop replaces the segment and never modifies its bytes.
-    internal constructor(segment: DataSegment) {
-        contents = segment.rawInit
+    internal constructor(segment: DataSegment) : this(segment.rawInit, null, 0, segment.rawInit.size)
+
+    internal class RestoreInput(private var source: ByteArray?) {
+        val bytes: ByteArray get() = checkNotNull(source) { "snapshot restore input is closed" }
+
+        fun read(start: Int, end: Int): RuntimeMemorySnapshot {
+            require(start >= 0 && end >= start && end <= bytes.size)
+            return RuntimeMemorySnapshot(null, this, start, end - start)
+        }
+
+        fun close() {
+            source = null
+        }
     }
 
-    internal fun matches(segment: DataSegment): Boolean = contents.contentEquals(segment.rawInit)
+    private val contents: ByteArray get() = owned ?: checkNotNull(input).bytes
 
-    public val size: Int get() = contents.size
-    public fun bytes(): ByteArray = contents.copyOf()
+    internal fun matches(segment: DataSegment): Boolean {
+        val original = segment.rawInit
+        if (owned != null) return owned.contentEquals(original)
+        if (original.size != size) return false
+        return snapshotRangeMatches(contents, start, original)
+    }
+
+    public fun bytes(): ByteArray = contents.copyOfRange(start, start + size)
 
     /** Copy into a caller-owned buffer without exposing the captured bytes. */
     public fun copyInto(destination: ByteArray, destinationOffset: Int) {
-        contents.copyInto(destination, destinationOffset)
+        contents.copyInto(destination, destinationOffset, start, start + size)
     }
 }
 

@@ -572,6 +572,108 @@ class SnapshotTest {
     }
 
     @Test
+    fun restoreMemoryViewsExpireEvenOnFailureAndAreDisabledAroundCallbacks() {
+        val store = snapshotStore()
+        val module = Module.decode(WatComposer.compose("(module)"))
+        val instance = Instance(store, module, ResolvedImports())
+        val bytes = byteArrayOf(91, 1, 2, 3, 92)
+        lateinit var slice: RuntimeMemorySnapshot
+        for (fail in listOf(false, true)) {
+            fun read() = store.restoreSnapshotBytes(bytes, null) { readMemory ->
+                val view = checkNotNull(readMemory)
+                assertFailsWith<IllegalArgumentException> { view(-1, 1) }
+                assertFailsWith<IllegalArgumentException> { view(2, 1) }
+                assertFailsWith<IllegalArgumentException> { view(0, 6) }
+                slice = view(1, 4)
+                assertContentEquals(byteArrayOf(1, 2, 3), slice.bytes())
+                val destination = ByteArray(5)
+                slice.copyInto(destination, 1)
+                assertContentEquals(byteArrayOf(0, 1, 2, 3, 0), destination)
+                if (fail) throw SnapshotStateException("rejected state")
+                instance
+            }
+            if (fail) assertFailsWith<SnapshotStateException> { read() } else assertSame(instance, read())
+            assertFailsWith<IllegalStateException> { slice.bytes() }
+            assertFailsWith<IllegalStateException> { slice.copyInto(ByteArray(3), 0) }
+        }
+        store.restoreSnapshotBytes(bytes, integerHooks()) {
+            assertTrue(it == null)
+            instance
+        }
+        store.registerHostSnapshotParticipant(instance, snapshotParticipant("test.views") { HostSnapshotRestore {} })
+        store.restoreSnapshotBytes(bytes, null) {
+            assertTrue(it == null)
+            instance
+        }
+    }
+
+    @Test
+    fun onlyMatchingPassiveDataCanBeInstalledAndInputStorageIsNeverRetained(): Unit = runBlocking {
+        val module = Module.decode(
+            WatComposer.compose(
+                """(module (memory 1) (data "saved-payload")
+                    (func (export "run") (result i32) i32.const 77))""",
+            ),
+        )
+        val source = Instance(snapshotStore(), module, ResolvedImports())
+        source.memories.single().storeByte(11, 99)
+        val pause = source.store.requestPause()
+        val invocation = async { source.invoke("run") }
+        pause.awaitPaused()
+        source.store.awaitSnapshotCapturable()
+        val encoded = KwasmSnapshot.capture(source)
+        pause.resume()
+        assertEquals(listOf(Value.I32(77)), invocation.await())
+
+        val target = Instance(snapshotStore(), module, ResolvedImports())
+        target.memories.single().storeByte(11, 42)
+        val expected = encoded.copyOf()
+        val marker = "saved-payload".encodeToByteArray()
+        val offset = (0..encoded.size - marker.size).single { i ->
+            marker.indices.all { j -> encoded[i + j] == marker[j] }
+        }
+        for (i in listOf(offset, offset + marker.lastIndex)) {
+            val invalid = encoded.copyOf()
+            invalid[i] = 0
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(invalid, target) }
+            assertEquals(42, target.memories.single().loadByte(11))
+            assertEquals(StoreStatus.Idle, target.store.status.value)
+        }
+        val fresh = KwasmSnapshot.restore(encoded, module, snapshotStore())
+        KwasmSnapshot.restore(encoded, target)
+        encoded.fill(0)
+        for (instance in listOf(target, fresh)) {
+            assertContentEquals(expected, KwasmSnapshot.capture(instance))
+            assertEquals(99, instance.memories.single().loadByte(11))
+            assertEquals(listOf(Value.I32(77)), instance.resume())
+        }
+    }
+
+    @Test
+    fun aParticipantCanReuseInputStorageWithoutChangingPreparedGuestMemory(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose("""(module (memory 1) (func (export "run") nop))"""))
+        val source = Instance(snapshotStore(), module, ResolvedImports())
+        source.memories.single().storeByte(12, 72)
+        source.store.registerHostSnapshotParticipant(source, snapshotParticipant("test.bytes") { HostSnapshotRestore {} })
+        val pause = source.store.requestPause()
+        val invocation = async { source.invoke("run") }
+        pause.awaitPaused()
+        source.store.awaitSnapshotCapturable()
+        val encoded = KwasmSnapshot.capture(source)
+        pause.resume()
+        invocation.await()
+        val target = Instance(snapshotStore(), module, ResolvedImports())
+        target.store.registerHostSnapshotParticipant(
+            target,
+            snapshotParticipant("test.bytes") { HostSnapshotRestore { encoded.fill(0) } },
+        )
+        KwasmSnapshot.restore(encoded, target)
+        assertTrue(encoded.all { it == 0.toByte() })
+        assertEquals(72, target.memories.single().loadByte(12))
+        target.resume()
+    }
+
+    @Test
     fun multipleMemoriesKeepTheirWireLayoutAndExactEncodingLimits(): Unit = runBlocking {
         val module = Module.decode(
             WatComposer.compose(

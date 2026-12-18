@@ -146,7 +146,7 @@ public object KwasmSnapshot {
     ): SnapshotHeader = SnapshotBinary.inspect(bytes, limits)
 
     /**
-     * Restore into an already-created instance.
+     * Restore into an already-created instance. Keep [bytes] unchanged during this call.
      *
      * The runtime version, module hash and store configuration are checked
      * before copying memory or asking [hooks] to rehydrate external references.
@@ -159,20 +159,23 @@ public object KwasmSnapshot {
         limits: SnapshotLimits = SnapshotLimits(),
     ): Instance {
         requireSnapshotConfiguration(instance.store)
-        val decoded = SnapshotBinary.decode(bytes, hooks, limits) { header, config, _ ->
-            verifyCompatibility(header, config, instance.module, instance.store)
+        return instance.store.restoreSnapshotBytes(bytes, hooks) { readMemory ->
+            val decoded = SnapshotBinary.decode(bytes, hooks, limits, readMemory) { header, config, _ ->
+                verifyCompatibility(header, config, instance.module, instance.store)
+            }
+            instance.store.restoreSnapshotState(
+                instance = instance,
+                snapshot = decoded.state,
+                hostSnapshots = decoded.hostStates,
+                hooks = hooks,
+            )
+            instance
         }
-        instance.store.restoreSnapshotState(
-            instance = instance,
-            snapshot = decoded.state,
-            hostSnapshots = decoded.hostStates,
-            hooks = hooks,
-        )
-        return instance
     }
 
     /**
      * Instantiate [module] with [imports], then restore the captured state.
+     * Keep [bytes] unchanged during this call.
      *
      * Use the existing-instance overload when imported memories/tables/globals
      * must not be initialized before snapshot validation. Host modules such as
@@ -190,20 +193,22 @@ public object KwasmSnapshot {
         limits: SnapshotLimits = SnapshotLimits(),
     ): Instance {
         requireSnapshotConfiguration(store)
-        val decoded = SnapshotBinary.decode(bytes, hooks, limits) { header, config, hostCount ->
-            verifyCompatibility(header, config, module, store)
-            if (hostCount != 0) {
-                throw SnapshotStateException(
-                    "snapshot contains host-participant state; instantiate and attach host " +
-                        "modules, then use the existing-instance restore overload",
-                )
+        return store.restoreSnapshotBytes(bytes, hooks) { readMemory ->
+            val decoded = SnapshotBinary.decode(bytes, hooks, limits, readMemory) { header, config, hostCount ->
+                verifyCompatibility(header, config, module, store)
+                if (hostCount != 0) {
+                    throw SnapshotStateException(
+                        "snapshot contains host-participant state; instantiate and attach host " +
+                            "modules, then use the existing-instance restore overload",
+                    )
+                }
             }
+            store.instantiateAndRestoreSnapshot(
+                module = module,
+                imports = imports,
+                snapshot = decoded.state,
+            )
         }
-        return store.instantiateAndRestoreSnapshot(
-            module = module,
-            imports = imports,
-            snapshot = decoded.state,
-        )
     }
 
     private fun requireSnapshotConfiguration(store: Store) {

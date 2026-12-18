@@ -291,6 +291,7 @@ internal object SnapshotBinary {
         bytes: ByteArray,
         hooks: SnapshotHooks?,
         limits: SnapshotLimits,
+        readMemory: ((Int, Int) -> RuntimeMemorySnapshot)? = null,
         checkTarget: ((SnapshotHeader, SnapshotConfiguration, Int) -> Unit)? = null,
     ): DecodedSnapshot {
         val parsed = parseHeader(bytes, limits)
@@ -424,7 +425,7 @@ internal object SnapshotBinary {
         val externs = ExternDecoder(hooks)
         val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy.maxGcArrayElements) }
             ?: DecodedGraph.empty()
-        val memories = decodeMemories(memoriesPayload!!, limits)
+        val memories = decodeMemories(memoriesPayload!!, limits, readMemory)
         val tables = decodeTables(tablesPayload!!, externs, graph, limits)
         val globals = decodeValues(
             globalsPayload!!,
@@ -450,6 +451,7 @@ internal object SnapshotBinary {
         val segments = decodeSegments(
             segmentsPayload!!, externs, graph, limits,
             hasValues = header.featureFlags and FLAG_ELEMENT_VALUES != 0uL,
+            readMemory = readMemory,
         )
         val hostStates = hostStatePayload?.let { decodeHostStates(it, limits, hostCount) }
             ?: emptyList()
@@ -523,6 +525,7 @@ internal object SnapshotBinary {
     private fun decodeMemories(
         reader: SnapshotReader,
         limits: SnapshotLimits,
+        readMemory: ((Int, Int) -> RuntimeMemorySnapshot)?,
     ): List<RuntimeMemorySnapshot> {
         val count = reader.count("memory", limits.maxMemories, 8)
         var total = 0L
@@ -535,7 +538,7 @@ internal object SnapshotBinary {
                     "total memory bytes $total exceed limit ${limits.maxTotalMemoryBytes}",
                 )
             }
-            memories += reader.memory(size, "memory $index bytes")
+            memories += reader.memory(size, "memory $index bytes", readMemory)
         }
         reader.requireEof("memories section")
         return memories
@@ -884,6 +887,7 @@ internal object SnapshotBinary {
         graph: DecodedGraph,
         limits: SnapshotLimits,
         hasValues: Boolean,
+        readMemory: ((Int, Int) -> RuntimeMemorySnapshot)?,
     ): Segments {
         val elementCount = reader.count("element segment", limits.maxSegments, 1)
         val dropped = ArrayList<Boolean>(elementCount)
@@ -894,7 +898,7 @@ internal object SnapshotBinary {
         val data = ArrayList<RuntimeMemorySnapshot>(dataCount)
         repeat(dataCount) { index ->
             val size = reader.length("data segment $index bytes", limits.maxBlobBytes)
-            data += reader.memory(size, "data segment $index bytes")
+            data += reader.memory(size, "data segment $index bytes", readMemory)
         }
         val values = mutableMapOf<Int, RuntimeTableSnapshot>()
         if (hasValues) {
@@ -1548,9 +1552,14 @@ private class SnapshotReader(
         return count
     }
 
-    fun memory(length: Int, label: String): RuntimeMemorySnapshot {
+    fun memory(
+        length: Int,
+        label: String,
+        readMemory: ((Int, Int) -> RuntimeMemorySnapshot)? = null,
+    ): RuntimeMemorySnapshot {
         requireBytes(length, label)
-        val result = RuntimeMemorySnapshot(bytes, position, position + length)
+        val result = readMemory?.invoke(position, position + length)
+            ?: RuntimeMemorySnapshot(bytes, position, position + length)
         position += length
         return result
     }

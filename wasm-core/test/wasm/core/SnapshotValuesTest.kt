@@ -11,6 +11,24 @@ import kotlin.test.assertSame
 
 class SnapshotValuesTest {
     @Test
+    fun snapshotRangesCompareOnlyTheRequestedBytes() {
+        val input = ByteArray(4193) { (it * 31).toByte() }
+        for (start in listOf(0, 1, 13, 97, input.size)) {
+            for (size in listOf(0, 1, 7, 8, 15, 16, 63, 64, 65, 4096, input.size - start)) {
+                if (size > input.size - start) continue
+                val expected = input.copyOfRange(start, start + size)
+                assertEquals(true, snapshotRangeMatches(input, start, expected))
+                if (size == 0) continue
+                for (i in listOf(0, size / 2, size - 1)) {
+                    val changed = expected.copyOf()
+                    changed[i] = (changed[i].toInt() xor 1).toByte()
+                    assertEquals(false, snapshotRangeMatches(input, start, changed))
+                }
+            }
+        }
+    }
+
+    @Test
     fun capturedCollectionsCannotBeEditedThroughMutableCasts() {
         val refs = mutableListOf<Value.Ref>(Value.NULL_EXTERN, Value.Ref.I31(3))
         val table = RuntimeTableSnapshot(refs)
