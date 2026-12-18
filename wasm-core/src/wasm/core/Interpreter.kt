@@ -1788,7 +1788,7 @@ public class Interpreter : ResumableMachine {
     ): FastInstructionResult {
         when (instruction.opcode) {
             in 0x45..0xC4 -> {
-                if (instruction !is Simple) return FastInstructionResult.NotHandled
+                if (instruction !is Simple && instruction !is Plain) return FastInstructionResult.NotHandled
                 execSimple(instruction.opcode, stack)
             }
             0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26 -> {
@@ -1911,7 +1911,7 @@ public class Interpreter : ResumableMachine {
                 is MemoryCopy -> execMemoryCopy(instance, instruction, stack)
                 is MemoryFill -> execMemoryFill(instance, instruction, stack)
                 is MemoryInit -> execMemoryInit(instance, instruction, stack)
-                DataDrop -> Unit
+                DataDrop -> dataDrop(instance, 0)
                 else -> return FastInstructionResult.NotHandled
             }
         }
@@ -2114,12 +2114,8 @@ public class Interpreter : ResumableMachine {
             is MemoryCopy -> execMemoryCopy(instance, instruction, stack)
             is MemoryFill -> execMemoryFill(instance, instruction, stack)
             is MemoryInit -> execMemoryInit(instance, instruction, stack)
-            DataDrop -> Unit
-            is Simple -> execSimple(instruction.opcode, stack)
-            is Plain -> throw ExecutionTrap(
-                TrapKind.UNREACHABLE,
-                "unsupported plain opcode 0x${instruction.opcode.toString(16)}",
-            )
+            DataDrop -> dataDrop(instance, 0)
+            is Simple, is Plain -> execSimple(instruction.opcode, stack)
             is RawImmediate -> throw ExecutionTrap(
                 TrapKind.UNREACHABLE,
                 "unsupported deferred feature opcode 0x${instruction.opcode.toString(16)}",
@@ -3140,7 +3136,8 @@ public class Interpreter : ResumableMachine {
     }
 
     private fun elementDrop(instance: Instance, segIdx: Int) {
-        instance.elementSegments[segIdx] = emptyArray()
+        val segments = instance.elementSegments
+        if (segments[segIdx].isNotEmpty()) segments[segIdx] = emptyArray()
     }
 
     private fun tableCopy(
@@ -3183,7 +3180,7 @@ public class Interpreter : ResumableMachine {
 
     private fun dataDrop(instance: Instance, segIdx: Int) {
         val seg = instance.dataSegments[segIdx]
-        instance.dataSegments[segIdx] = seg.dropped()
+        if (seg.rawInit.isNotEmpty()) instance.dataSegments[segIdx] = seg.dropped()
     }
 
     private fun execMemoryCopy(instance: Instance, ins: MemoryCopy, stack: RuntimeValueStack) {

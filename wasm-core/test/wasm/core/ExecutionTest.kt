@@ -600,6 +600,83 @@ class ExecutionTest {
     }
 
     @Test
+    fun validatedPlainNumbersHaveTheSameResultsAndTrapsAsSimpleNumbers(): Unit = runBlocking {
+        fun numbers(numeric: (Int) -> Instr) = validatedModule {
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            functions += Function(0, emptyList(), listOf(I32Const(8), I32Const(3), numeric(0x6b)))
+            functions += Function(0, emptyList(), listOf(I32Const(8), I32Const(0), numeric(0x6d)))
+            exports += Export("sub", ExportDesc.Function(0))
+            exports += Export("div", ExportDesc.Function(1))
+        }
+        for (config in dispatchConfigs()) {
+            val simple = Instance(Store(config), numbers(::Simple), ResolvedImports())
+            val plain = Instance(Store(config), numbers(::Plain), ResolvedImports())
+            assertEquals(listOf(Value.I32(5)), simple.invoke("sub"))
+            assertEquals(simple.invoke("sub"), plain.invoke("sub"))
+            val expected = assertFailsWith<ExecutionTrap> { simple.invoke("div") }
+            val actual = assertFailsWith<ExecutionTrap> { plain.invoke("div") }
+            assertEquals(TrapKind.INTEGER_DIVIDE_BY_ZERO, actual.kind)
+            assertEquals(expected.message, actual.message)
+            assertEquals(expected.guestStack, actual.guestStack)
+        }
+    }
+
+    @Test
+    fun droppingASegmentTwiceKeepsItsEmptyStorageAndOtherSegmentsIntact(): Unit = runBlocking {
+        for (drop in listOf(DataDrop, FcIndex(0x09_FC, 0))) {
+            val module = validatedModule {
+                types += FuncType(emptyList(), emptyList())
+                memories += Memory(MemoryType(Limits(1u, 1u)))
+                dataSegments += DataSegment(DataMode.Passive, byteArrayOf(7))
+                dataSegments += DataSegment(DataMode.Passive, byteArrayOf(42))
+                dataCount = 2
+                elementSegments += ElementSegment(
+                    tableIndex = 0,
+                    offset = null,
+                    mode = ElementMode.Passive(FuncRefType),
+                    exprs = listOf(listOf(RefFunc(0))),
+                )
+                functions += Function(0, emptyList(), listOf(drop, FcIndex(0x0D_FC, 0)))
+                exports += Export("drop", ExportDesc.Function(0))
+                for ((name, index, length) in listOf(Triple("first", 0, 1), Triple("empty", 0, 0), Triple("other", 1, 1))) {
+                    functions += Function(
+                        0, emptyList(),
+                        listOf(I32Const(0), I32Const(0), I32Const(length), MemoryInit(index, 0)),
+                    )
+                    exports += Export(name, ExportDesc.Function(functions.lastIndex))
+                }
+            }
+            for (config in dispatchConfigs()) {
+                val guest = Instance(Store(config), module, ResolvedImports())
+                guest.invoke("first")
+                assertEquals(7, guest.memories.single().loadByte(0))
+                assertEquals(1, guest.elementSegments.single().size)
+                guest.invoke("drop")
+                val data = guest.dataSegments.first()
+                val elements = guest.elementSegments.single()
+                assertEquals(0, data.rawInit.size)
+                assertEquals(0, elements.size)
+                guest.invoke("drop")
+                assertSame(data, guest.dataSegments.first())
+                assertSame(elements, guest.elementSegments.single())
+                guest.invoke("empty")
+                guest.invoke("other")
+                assertEquals(42, guest.memories.single().loadByte(0))
+                val failure = assertFailsWith<ExecutionTrap> { guest.invoke("first") }
+                assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, failure.kind)
+                assertEquals(42, guest.memories.single().loadByte(0))
+                assertEquals(1, module.dataSegments.first().rawInit.size)
+            }
+        }
+    }
+
+    private fun dispatchConfigs(): List<StoreConfig> = listOf(
+        StoreConfig(),
+        StoreConfig(checkpointMode = CheckpointMode.CompiledOutEquivalent),
+        StoreConfig(fuelEnabled = true, initialFuel = 1_000, instructionCosts = InstructionCostTable { 1L }),
+    )
+
+    @Test
     fun memory64BulkOperationsUseWideAddressesAndLengths(): Unit = runBlocking {
         val module = validatedModule {
             types += FuncType(emptyList(), listOf(ValType.I32))
