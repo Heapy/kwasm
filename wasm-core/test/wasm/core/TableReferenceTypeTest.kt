@@ -13,8 +13,6 @@ import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleBuilder
-import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
@@ -238,7 +236,4 @@ class TableReferenceTypeTest {
         types += FuncType(emptyList(), emptyList())
         functions += Function(0, emptyList(), emptyList())
     }
-
-    private fun validatedModule(configure: ModuleBuilder.() -> Unit): Module =
-        ModuleBuilder().apply(configure).build(ByteArray(0)).also(ModuleValidator::validate)
 }

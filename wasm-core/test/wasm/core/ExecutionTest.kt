@@ -24,8 +24,6 @@ import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleBuilder
-import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
@@ -1105,13 +1103,8 @@ class ExecutionTest {
         exports += Export("host", ExportDesc.Function(0))
     }
 
-    private fun validatedModule(configure: ModuleBuilder.() -> Unit): Module =
-        ModuleBuilder().apply(configure).build(WASM_HEADER).also(ModuleValidator::validate)
-
     private companion object {
         val CHECKPOINT_INTERVALS = listOf(1, 3, 64, 16_384)
         const val FUEL_BUDGET: Long = 1_000_000
-        val WASM_HEADER: ByteArray =
-            byteArrayOf(0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00)
     }
 }

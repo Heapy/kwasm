@@ -17,8 +17,6 @@ import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.LegacyCatch
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleBuilder
-import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
@@ -537,7 +535,4 @@ class GcEhExecutionTest {
         tags += Tag(typeIndex = 0)
         functions += Function(1, emptyList(), listOf(body(0)))
     }
-
-    private fun validatedModule(configure: ModuleBuilder.() -> Unit): Module =
-        ModuleBuilder().apply(configure).build(ByteArray(0)).also(ModuleValidator::validate)
 }

@@ -123,7 +123,7 @@ The [executor](../wasm-core/src/wasm/core/I32Execution.kt) can compute
 operators are pure and neither can trap. The plan still accounts for the
 original instruction count and the peak of three operands. A pending
 pause at the next loop back edge must expose the original branch and
-the updated locals. See [the execution tests](../wasm-core/test/wasm/core/I32ProgramTest.kt)
+the updated locals. See [the arithmetic tests](../wasm-core/test/wasm/core/I32ArithmeticTest.kt)
 for comparisons against the ordinary interpreter.
 
 The outer XOR still uses the normal binary instruction. Its first

@@ -18,8 +18,6 @@ import io.heapy.kwasm.binary.Instr.Nop
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Instr.TryTable
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleBuilder
-import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -614,16 +612,5 @@ class SuspensionSemanticsTest {
         types += type
         imports += Import("host", "function", ImportDesc.Function(0))
         exports += Export("host", ExportDesc.Function(0))
-    }
-
-    private fun validatedModule(configure: ModuleBuilder.() -> Unit): Module =
-        ModuleBuilder()
-            .apply(configure)
-            .build(WASM_HEADER)
-            .also(ModuleValidator::validate)
-
-    private companion object {
-        val WASM_HEADER: ByteArray =
-            byteArrayOf(0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00)
     }
 }

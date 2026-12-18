@@ -9,8 +9,6 @@ import io.heapy.kwasm.binary.Instr.LocalGet
 import io.heapy.kwasm.binary.Instr.LocalSet
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleBuilder
-import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.Fusion
 import kotlin.test.Test
@@ -131,9 +129,6 @@ class I32ExpressionPlanTest {
         exports += Export("depth3", ExportDesc.Function(1))
     }
 
-    private fun validatedModule(configure: ModuleBuilder.() -> Unit): Module =
-        ModuleBuilder().apply(configure).build(WASM_HEADER).also(ModuleValidator::validate)
-
     private data class ExecutionTrace(
         val result: Int,
         val checkpoints: List<Pair<Int?, Int?>>,
@@ -146,8 +141,5 @@ class I32ExpressionPlanTest {
             } else {
                 Fusion.encode(Fusion.EXPRESSION, 6)
             }
-
-        val WASM_HEADER: ByteArray =
-            byteArrayOf(0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00)
     }
 }

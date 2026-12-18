@@ -22,8 +22,6 @@ import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleBuilder
-import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
 import kotlin.random.Random
 import kotlin.test.Test
@@ -149,10 +147,10 @@ private fun Random.program(): Module {
             base,
         ),
     )
-    return ModuleBuilder().apply {
+    return validatedModule {
         types += FuncType(listOf(ValType.I32), listOf(ValType.I32))
         memories += Memory(MemoryType(Limits(1u, 1u)))
         functions += Function(0, List(3) { ValType.I32 }, body)
         exports += Export("run", ExportDesc.Function(0))
-    }.build(byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)).also(ModuleValidator::validate)
+    }
 }

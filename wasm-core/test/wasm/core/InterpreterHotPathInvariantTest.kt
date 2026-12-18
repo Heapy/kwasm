@@ -22,8 +22,6 @@ import io.heapy.kwasm.binary.Instr.LocalTee
 import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleBuilder
-import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.freezeInstructions
 import io.heapy.kwasm.ir.Fusion
@@ -1138,7 +1136,7 @@ class InterpreterHotPathInvariantTest {
     }
 
     private fun unvalidatedFusedFunctionBranchModule(depth: Int): Module =
-        ModuleBuilder().apply {
+        unvalidatedModule {
             types += FuncType(listOf(ValType.I32), emptyList())
             functions += Function(
                 typeIndex = 0,
@@ -1151,20 +1149,12 @@ class InterpreterHotPathInvariantTest {
                 ),
             )
             exports += Export("branch", ExportDesc.Function(0))
-        }.build(WASM_HEADER)
+        }
 
     private fun moduleReturning(body: List<Instr>): Module = validatedModule {
         types += FuncType(emptyList(), listOf(ValType.I32))
         functions += Function(0, emptyList(), body)
         exports += Export("value", ExportDesc.Function(0))
-    }
-
-    private fun validatedModule(configure: ModuleBuilder.() -> Unit): Module =
-        ModuleBuilder().apply(configure).build(WASM_HEADER).also(ModuleValidator::validate)
-
-    private companion object {
-        val WASM_HEADER: ByteArray =
-            byteArrayOf(0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00)
     }
 
     private data class CompareBranchTrace(
