@@ -5,18 +5,18 @@ internal class HostSnapshotRegistry {
     private val scopes = mutableMapOf<Instance?, MutableMap<String, HostSnapshotParticipant>>()
     val hasState: Boolean get() = scopes.isNotEmpty()
 
-    fun register(instance: Instance?, participant: HostSnapshotParticipant): Boolean {
+    /** Check the id before claiming storage. No host code may run between preparation and publication. */
+    fun prepareRegistration(instance: Instance?, participant: HostSnapshotParticipant): (() -> Unit)? {
         val id = participant.id
         require(id.isNotBlank()) { "host snapshot participant id must not be blank" }
         require('\u0000' !in id) { "host snapshot participant id must not contain NUL" }
         val existing = scopes[instance]?.get(id)
-        if (existing === participant) return false
+        if (existing === participant) return null
         val shadows = if (instance == null) scopes.values.any { id in it } else scopes[null]?.containsKey(id) == true
         if (existing != null || shadows) {
             throw SnapshotStateException("host snapshot participant '$id' is already registered by a different owner")
         }
-        scopes.getOrPut(instance) { mutableMapOf() }[id] = participant
-        return true
+        return { scopes.getOrPut(instance) { mutableMapOf() }[id] = participant }
     }
 
     fun lookup(instance: Instance?, id: String): HostSnapshotParticipant? =

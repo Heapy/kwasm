@@ -192,8 +192,12 @@ public class Store(
         storage.preflight(module, imports)
     }
 
-    internal fun register(instance: Instance) {
+    internal fun register(instance: Instance, participant: InstanceScopedHostSnapshotParticipant?) {
+        // Initializers can call allocation listeners. Recheck both the id and storage limits
+        // after their last callback, before publishing any part of the instance.
+        val publish = participant?.let { participants.prepareRegistration(instance, it) }
         storage.attach(instance)
+        publish?.invoke()
         ownedInstances.add(instance)
         gcHeap.guard?.valid = false
         stateRevision++
@@ -231,7 +235,9 @@ public class Store(
         if (capturing != null || storage.restoring) {
             throw SnapshotStateException("cannot register host state during snapshot capture or restore")
         }
-        if (participants.register(instance, participant)) stateRevision++
+        val publish = participants.prepareRegistration(instance, participant) ?: return
+        publish()
+        stateRevision++
     }
 
     /**

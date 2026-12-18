@@ -32,6 +32,7 @@ public class WasiPreview1(
     private var process: WasiProcess? = WasiProcess(config)
     private val bindings = mutableMapOf<String, HostImport>()
     private var owner: Instance? = null
+    private var binding = false
     private val snapshotParticipant: InstanceScopedHostSnapshotParticipant =
         object : InstanceScopedHostSnapshotParticipant {
             override val id: String = "io.heapy.kwasm.wasi.preview1-descriptors"
@@ -85,6 +86,7 @@ public class WasiPreview1(
      */
     public suspend fun close() {
         val current = process ?: return
+        requireNotBinding()
         owner?.store?.requireHostShutdownAllowed()
         process = null
         owner = null
@@ -106,8 +108,13 @@ public class WasiPreview1(
         owner = instance
     }
 
+    private fun requireNotBinding() {
+        if (binding) throw SnapshotStateException("WASI process is being attached")
+    }
+
     private fun requireUnbound() {
         requireOpen()
+        requireNotBinding()
         if (owner != null) {
             throw SnapshotStateException("one WasiPreview1 process cannot be attached to multiple instances")
         }
@@ -188,6 +195,13 @@ public class WasiPreview1(
         if (store.hostSnapshotParticipant(snapshotParticipant.id) != null) {
             throw SnapshotStateException("store-wide state already owns the WASI descriptor id")
         }
-        return Instance.instantiate(store, module, imports).also(::attach)
+        binding = true
+        try {
+            val guest = Instance.instantiateWithHostState(store, module, imports, snapshotParticipant)
+            owner = guest
+            return guest
+        } finally {
+            binding = false
+        }
     }
 }

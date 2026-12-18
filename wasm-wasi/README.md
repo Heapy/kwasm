@@ -44,6 +44,11 @@ follow the final link. Native filestat/timestamp requests that would follow a
 final symlink fail closed with `NOTCAPABLE`; Native hard-link requests with
 `LOOKUP_SYMLINK_FOLLOW` report `NOTSUP`.
 
+`WasiPreview1.instantiate` binds one process to one guest. Allocation
+listeners may run during initialization. They cannot close or rebind the
+process. A failed launch leaves the process available for retry and the
+rejected guest holds no storage or heap roots in the store.
+
 Call `WasiPreview1.close()` in the host’s `finally` block, including after
 `proc_exit` or a trap. It closes all remaining files once, even in a cancelled
 coroutine, and permanently disables this process’s imports. The host owns the

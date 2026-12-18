@@ -1,7 +1,9 @@
 package io.heapy.kwasm.wasi
 
 import io.heapy.kwasm.ExecutionLimits
+import io.heapy.kwasm.ExecutionListener
 import io.heapy.kwasm.Instance
+import io.heapy.kwasm.InstantiationFailure
 import io.heapy.kwasm.LinkException
 import io.heapy.kwasm.SnapshotStateException
 import io.heapy.kwasm.Store
@@ -9,6 +11,7 @@ import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.TrapKind
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.WasmTrap
+import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
@@ -116,6 +119,106 @@ class WasiBindingTest {
         } finally {
             store.cancel()
             conflicting.cancel()
+        }
+    }
+
+    private fun allocatingGuest() = module("""
+        (type (array (mut i32)))
+        (memory 1) (table 1 funcref)
+        (global (ref 0) (array.new_default 0 (i32.const 5)))
+    """)
+
+    @Test
+    fun aDescriptorConflictDuringInitializationDoesNotPublishTheInstance(): Unit = runBlocking {
+        val donor = Store()
+        val other = WasiPreview1()
+        val existing = other.instantiate(donor, module("(memory 1)"))
+        val id = "io.heapy.kwasm.wasi.preview1-descriptors"
+        val participant = checkNotNull(donor.hostSnapshotParticipant(id, existing))
+        lateinit var store: Store
+        val listener = object : ExecutionListener {
+            override fun onArrayAllocated(type: ArrayType, length: Int) {
+                store.registerHostSnapshotParticipant(participant)
+            }
+        }
+        val limits = ExecutionLimits(maxMemoryPages = 1, maxTableElements = 1, maxGcHeapBytes = 36)
+        store = Store(StoreConfig(limits = limits, listener = listener))
+        val wasi = WasiPreview1()
+        val guest = allocatingGuest()
+        try {
+            val empty = store.storageStats()
+            assertFailsWith<SnapshotStateException> { wasi.instantiate(store, guest) }
+            assertEquals(empty, store.storageStats())
+            assertEquals(0L, store.gcHeapStats().liveBytes)
+            // The listener's registration persists. The rejected guest consumes no quota.
+            Instance.instantiate(store, guest)
+            assertEquals(36L, store.gcHeapStats().liveBytes)
+            wasi.instantiate(donor, guest)
+        } finally {
+            store.cancel()
+            donor.cancel()
+            wasi.close()
+            other.close()
+        }
+    }
+
+    @Test
+    fun aFailedStorageCheckDoesNotPublishTheDescriptorId(): Unit = runBlocking {
+        val sibling = module("(memory 1)")
+        lateinit var store: Store
+        val listener = object : ExecutionListener {
+            override fun onArrayAllocated(type: ArrayType, length: Int) {
+                Instance.instantiate(store, sibling)
+            }
+        }
+        store = Store(StoreConfig(limits = ExecutionLimits(maxMemoryPages = 1), listener = listener))
+        val retry = Store()
+        val wasi = WasiPreview1()
+        val guest = allocatingGuest()
+        try {
+            assertFailsWith<InstantiationFailure> { wasi.instantiate(store, guest) }
+            assertEquals(1, store.storageStats().memories)
+            assertEquals(0L, store.gcHeapStats().liveBytes)
+            // A leaked scoped id would block a store-wide registration.
+            val attached = wasi.instantiate(retry, guest)
+            val id = "io.heapy.kwasm.wasi.preview1-descriptors"
+            store.registerHostSnapshotParticipant(checkNotNull(retry.hostSnapshotParticipant(id, attached)))
+        } finally {
+            store.cancel()
+            retry.cancel()
+            wasi.close()
+        }
+    }
+
+    @Test
+    fun failedInitializersReleaseTheProcessAfterRejectingReentry(): Unit = runBlocking {
+        val wasi = WasiPreview1()
+        val other = Instance(module("(memory 1)"))
+        var failOnce = true
+        val listener = object : ExecutionListener {
+            override fun onArrayAllocated(type: ArrayType, length: Int) {
+                if (!failOnce) return
+                failOnce = false
+                assertFailsWith<SnapshotStateException> { wasi.attach(other) }
+                assertFailsWith<SnapshotStateException> { wasi.instantiate(other.store, other.module) }
+                assertFailsWith<SnapshotStateException> { runBlocking { wasi.close() } }
+                throw IllegalStateException("initialization stopped")
+            }
+        }
+        val store = Store(StoreConfig(listener = listener))
+        val guest = allocatingGuest()
+        try {
+            assertFailsWith<InstantiationFailure> { wasi.instantiate(store, guest) }
+            assertEquals(0, store.storageStats().memories)
+            assertEquals(0L, store.gcHeapStats().liveBytes)
+            val attached = wasi.instantiate(store, guest)
+            wasi.attach(attached)
+            assertEquals(1, store.storageStats().memories)
+            assertEquals(36L, store.gcHeapStats().liveBytes)
+        } finally {
+            store.cancel()
+            other.store.cancel()
+            wasi.close()
         }
     }
 

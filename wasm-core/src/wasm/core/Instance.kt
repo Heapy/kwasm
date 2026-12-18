@@ -23,9 +23,10 @@ public class Instance private constructor(
     public val module: Module,
     public val imports: ResolvedImports,
     initialize: Boolean,
+    participant: InstanceScopedHostSnapshotParticipant?,
 ) {
     public constructor(store: Store, module: Module, imports: ResolvedImports) :
-        this(store, module, imports, initialize = true)
+        this(store, module, imports, initialize = true, participant = null)
 
     public constructor(module: Module, imports: ResolvedImports = ResolvedImports()) :
         this(Store(), module, imports)
@@ -68,7 +69,7 @@ public class Instance private constructor(
 
     init {
         if (initialize) initializeState()
-        store.register(this)
+        store.register(this, participant)
         if (initialize) markImportsBound()
     }
 
@@ -316,7 +317,16 @@ public class Instance private constructor(
     public companion object {
         /** Restore installs all globals, tables, memory and segments from the checked snapshot. */
         internal fun forSnapshot(store: Store, module: Module, imports: ResolvedImports): Instance =
-            Instance(store, module, imports, initialize = false)
+            Instance(store, module, imports, initialize = false, participant = null)
+
+        /** Publish a process and its snapshot binding together, after constant evaluation. */
+        @InternalKwasmApi
+        public fun instantiateWithHostState(
+            store: Store,
+            module: Module,
+            imports: ResolvedImports,
+            participant: InstanceScopedHostSnapshotParticipant,
+        ): Instance = Instance(store, module, imports, initialize = true, participant = participant)
 
         public fun instantiate(
             store: Store,
