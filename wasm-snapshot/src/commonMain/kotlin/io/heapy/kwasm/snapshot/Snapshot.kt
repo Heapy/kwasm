@@ -148,8 +148,9 @@ public object KwasmSnapshot {
     /**
      * Restore into an already-created instance.
      *
-     * The module hash and deterministic store configuration are checked before
-     * runtime state is mutated.
+     * The runtime version, module hash and store configuration are checked
+     * before copying memory or asking [hooks] to rehydrate external references.
+     * Later validation can still fail after a hook has run.
      */
     public fun restore(
         bytes: ByteArray,
@@ -158,8 +159,9 @@ public object KwasmSnapshot {
         limits: SnapshotLimits = SnapshotLimits(),
     ): Instance {
         requireSnapshotConfiguration(instance.store)
-        val decoded = SnapshotBinary.decode(bytes, hooks, limits, instance.store.config.limits)
-        verifyCompatibility(decoded, instance.module, instance.store)
+        val decoded = SnapshotBinary.decode(bytes, hooks, limits) { header, config, _ ->
+            verifyCompatibility(header, config, instance.module, instance.store)
+        }
         instance.store.restoreSnapshotState(
             instance = instance,
             snapshot = decoded.state,
@@ -176,7 +178,8 @@ public object KwasmSnapshot {
      * must not be initialized before snapshot validation. Host modules such as
      * WASI that register snapshot participants during instance attachment also
      * require the existing-instance overload so the target participant exists
-     * before restoration is prepared.
+     * before restoration is prepared. This overload rejects snapshots with
+     * host-participant state before rehydrating external references.
      */
     public fun restore(
         bytes: ByteArray,
@@ -187,13 +190,14 @@ public object KwasmSnapshot {
         limits: SnapshotLimits = SnapshotLimits(),
     ): Instance {
         requireSnapshotConfiguration(store)
-        val decoded = SnapshotBinary.decode(bytes, hooks, limits, store.config.limits)
-        verifyCompatibility(decoded, module, store)
-        if (decoded.hostStates.isNotEmpty()) {
-            throw SnapshotStateException(
-                "snapshot contains host-participant state; instantiate and attach host " +
-                    "modules, then use the existing-instance restore overload",
-            )
+        val decoded = SnapshotBinary.decode(bytes, hooks, limits) { header, config, hostCount ->
+            verifyCompatibility(header, config, module, store)
+            if (hostCount != 0) {
+                throw SnapshotStateException(
+                    "snapshot contains host-participant state; instantiate and attach host " +
+                        "modules, then use the existing-instance restore overload",
+                )
+            }
         }
         return store.instantiateAndRestoreSnapshot(
             module = module,
@@ -221,22 +225,22 @@ public object KwasmSnapshot {
     }
 
     private fun verifyCompatibility(
-        decoded: DecodedSnapshot,
+        header: SnapshotHeader,
+        stored: SnapshotConfiguration,
         module: Module,
         store: Store,
     ) {
-        if (decoded.header.runtimeVersion != WASM_RUNTIME_VERSION) {
+        if (header.runtimeVersion != WASM_RUNTIME_VERSION) {
             throw SnapshotFormatException(
-                "snapshot runtime ${decoded.header.runtimeVersion} is incompatible with " +
+                "snapshot runtime ${header.runtimeVersion} is incompatible with " +
                     "runtime $WASM_RUNTIME_VERSION",
             )
         }
         val actualHash = module.encodedSha256()
-        val expectedHash = decoded.header.moduleHash()
+        val expectedHash = header.moduleHash()
         if (!expectedHash.contentEquals(actualHash)) {
             throw SnapshotModuleMismatch(expectedHash, actualHash)
         }
-        val stored = decoded.configuration
         val actual = store.config
         if (
             stored.limits != actual.limits ||

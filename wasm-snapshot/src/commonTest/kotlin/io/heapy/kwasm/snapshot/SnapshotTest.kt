@@ -444,6 +444,88 @@ class SnapshotTest {
     }
 
     @Test
+    fun incompatibleRestoreDoesNotRehydrateExternRefs(): Unit = runBlocking {
+        val module = Module.decode(suspendModuleBytes())
+        val source = Instance(snapshotStore(), module, noOpImports())
+        source.globals[0].set(Value.Ref.Extern(77))
+        val pause = source.store.requestPause()
+        val invocation = async { source.invoke("run") }
+        pause.awaitPaused()
+        source.store.awaitSnapshotCapturable()
+        val codec = integerHooks()
+        val encoded = KwasmSnapshot.capture(source, codec)
+        invocation.cancelAndJoin()
+
+        var calls = 0
+        val hooks = object : SnapshotHooks by codec {
+            override fun rehydrateExternRef(key: ByteArray): Int? {
+                calls++
+                return codec.rehydrateExternRef(key)
+            }
+        }
+        val other = Module.decode(
+            suspendModuleBytes() + byteArrayOf(0x00, 0x02, 0x01, 'x'.code.toByte()),
+        )
+        val target = Instance(snapshotStore(), other, noOpImports())
+        assertFailsWith<SnapshotModuleMismatch> { KwasmSnapshot.restore(encoded, target, hooks) }
+        assertEquals(0, calls)
+        // The mismatch must remain visible even without a hook for the reference.
+        assertFailsWith<SnapshotModuleMismatch> {
+            KwasmSnapshot.restore(encoded, other, snapshotStore(), noOpImports())
+        }
+        val runtimeMismatch = encoded.copyOf().apply {
+            // 8-byte magic, format u16, flags u64, length u16, then the runtime version.
+            this[20] = 'x'.code.toByte()
+        }
+        val compatible = Instance(snapshotStore(), module, noOpImports())
+        assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(runtimeMismatch, compatible, hooks) }
+        assertEquals(0, calls)
+        for (config in listOf(
+            StoreConfig(canonicalizeNaNs = true, checkpointInterval = 17),
+            StoreConfig(canonicalizeNaNs = true, fuelEnabled = true),
+            StoreConfig(canonicalizeNaNs = true, fuelExhaustionPolicy = FuelExhaustionPolicy.Suspend),
+        )) {
+            val store = Store(config)
+            assertFailsWith<SnapshotStateException> {
+                KwasmSnapshot.restore(encoded, module, store, noOpImports(), hooks)
+            }
+            assertEquals(0, calls)
+            assertEquals(StoreStatus.Idle, store.status.value)
+        }
+        assertEquals(StoreStatus.Idle, compatible.store.status.value)
+        KwasmSnapshot.restore(encoded, compatible, hooks)
+        assertEquals(1, calls)
+        assertEquals(Value.Ref.Extern(77), compatible.globals[0].value)
+        assertEquals(emptyList(), compatible.resume())
+    }
+
+    @Test
+    fun hostParticipantStateRequiresAnAttachedInstanceBeforeRehydration(): Unit = runBlocking {
+        val module = Module.decode(suspendModuleBytes())
+        val source = Instance(snapshotStore(), module, noOpImports())
+        source.globals[0].set(Value.Ref.Extern(27))
+        val participant = snapshotParticipant("test.hooks") { HostSnapshotRestore {} }
+        source.store.registerHostSnapshotParticipant(source, participant)
+        val pause = source.store.requestPause()
+        val invocation = async { source.invoke("run") }
+        pause.awaitPaused()
+        source.store.awaitSnapshotCapturable()
+        val encoded = KwasmSnapshot.capture(source, integerHooks())
+        invocation.cancelAndJoin()
+
+        // No hooks were provided. Report the incompatible overload first.
+        val failure = assertFailsWith<SnapshotStateException> {
+            KwasmSnapshot.restore(encoded, module, snapshotStore(), noOpImports())
+        }
+        assertTrue(failure.message.orEmpty().contains("existing-instance"), failure.message)
+        val target = Instance(snapshotStore(), module, noOpImports())
+        target.store.registerHostSnapshotParticipant(target, participant)
+        KwasmSnapshot.restore(encoded, target, integerHooks())
+        assertEquals(Value.Ref.Extern(27), target.globals[0].value)
+        assertEquals(emptyList(), target.resume())
+    }
+
+    @Test
     fun externRefsRequireExplicitPortableHooks(): Unit = runBlocking {
         val module = Module.decode(suspendModuleBytes())
         val release = CompletableDeferred<Unit>()

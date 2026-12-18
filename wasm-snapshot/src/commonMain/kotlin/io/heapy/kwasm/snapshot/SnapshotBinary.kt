@@ -291,7 +291,7 @@ internal object SnapshotBinary {
         bytes: ByteArray,
         hooks: SnapshotHooks?,
         limits: SnapshotLimits,
-        targetLimits: ExecutionLimits? = null,
+        checkTarget: ((SnapshotHeader, SnapshotConfiguration, Int) -> Unit)? = null,
     ): DecodedSnapshot {
         val parsed = parseHeader(bytes, limits)
         val header = parsed.header
@@ -416,9 +416,11 @@ internal object SnapshotBinary {
         val checkpointCountdown = configReader.int("checkpoint countdown")
         configReader.requireEof("configuration section")
 
-        if (targetLimits != null && targetLimits != policy) {
-            throw SnapshotStateException("store configuration differs from snapshot: execution limits must match")
-        }
+        // The directory, configuration and host count are sufficient to reject
+        // an incompatible target before copying memory or invoking host hooks.
+        val hostCount = hostStatePayload?.count("host participant", limits.maxHostParticipants, 10) ?: 0
+        checkTarget?.invoke(header, configuration, hostCount)
+
         val externs = ExternDecoder(hooks)
         val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy.maxGcArrayElements) }
             ?: DecodedGraph.empty()
@@ -449,7 +451,7 @@ internal object SnapshotBinary {
             segmentsPayload!!, externs, graph, limits,
             hasValues = header.featureFlags and FLAG_ELEMENT_VALUES != 0uL,
         )
-        val hostStates = hostStatePayload?.let { decodeHostStates(it, limits) }
+        val hostStates = hostStatePayload?.let { decodeHostStates(it, limits, hostCount) }
             ?: emptyList()
         fun checkFlag(flag: ULong, actual: Boolean, label: String) {
             if (actual != (header.featureFlags and flag != 0uL)) {
@@ -924,12 +926,8 @@ internal object SnapshotBinary {
     private fun decodeHostStates(
         reader: SnapshotReader,
         limits: SnapshotLimits,
+        count: Int,
     ): List<RuntimeHostSnapshot> {
-        val count = reader.count(
-            "host participant",
-            limits.maxHostParticipants,
-            10,
-        )
         val seen = mutableSetOf<String>()
         val snapshots = ArrayList<RuntimeHostSnapshot>(count)
         repeat(count) { index ->
