@@ -7,6 +7,7 @@ import io.heapy.kwasm.SnapshotStateException
 import io.heapy.kwasm.StoreStatus
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.snapshot.KwasmSnapshot
+import io.heapy.kwasm.snapshot.SnapshotHooks
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -179,9 +180,11 @@ class WasiVectorReplayTest {
             }
         } finally {
             source.store.cancel()
+            wasi.close()
         }
         if (checkTargets) checkRestoreTargets(module, bytes, hooks)
-        val targetWasi = WasiPreview1()
+        val exact = WasiLimits(maxDescriptors = 5, maxIovecs = 2, maxTransferBytes = 2)
+        val targetWasi = WasiPreview1(WasiConfig(limits = exact))
         val target = targetWasi.instantiate(snapshotStore(), module)
         try {
             KwasmSnapshot.restore(bytes, target, hooks)
@@ -201,11 +204,32 @@ class WasiVectorReplayTest {
             assertEquals(if (positioned) 0uL else transferred.toULong(), memory.u64(56))
         } finally {
             target.store.cancel()
+            targetWasi.close()
         }
     }
 
-    private fun checkRestoreTargets(module: Module, bytes: ByteArray, hooks: ResourceHooks) {
-        val limited = WasiPreview1(WasiConfig(maxIovecs = 1)).instantiate(snapshotStore(), module)
+    private suspend fun checkRestoreTargets(module: Module, bytes: ByteArray, hooks: ResourceHooks) {
+        val noResources = object : SnapshotHooks by hooks, WasiSnapshotResourceHooks by hooks {
+            override fun rehydrateInput(fd: Int, key: ByteArray): WasiInput =
+                error("a rejected snapshot must not rehydrate descriptor $fd")
+        }
+        for (limits in listOf(
+            WasiLimits(maxDescriptors = 4),
+            WasiLimits(maxIovecs = 1),
+            WasiLimits(maxTransferBytes = 1),
+        )) {
+            val limited = WasiPreview1(WasiConfig(limits = limits))
+            val guest = limited.instantiate(snapshotStore(), module)
+            try {
+                assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(bytes, guest, noResources) }
+                assertEquals(StoreStatus.Idle, guest.store.status.value)
+                assertEquals(0u, guest.memories.single().u32(0))
+            } finally {
+                guest.store.cancel()
+                limited.close()
+            }
+        }
+
         val wrongWasi = WasiPreview1()
         val wrong = Instance.instantiate(
             snapshotStore(),
@@ -213,15 +237,12 @@ class WasiVectorReplayTest {
             ResolvedImports(functions = listOf(wrongWasi.hostImport("fd_write"))),
         ).also(wrongWasi::attach)
         try {
-            assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(bytes, limited, hooks) }
-            assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, wrong, hooks) }
-            for (guest in listOf(limited, wrong)) {
-                assertEquals(StoreStatus.Idle, guest.store.status.value)
-                assertEquals(0u, guest.memories.single().u32(0))
-            }
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, wrong, noResources) }
+            assertEquals(StoreStatus.Idle, wrong.store.status.value)
+            assertEquals(0u, wrong.memories.single().u32(0))
         } finally {
-            limited.store.cancel()
             wrong.store.cancel()
+            wrongWasi.close()
         }
     }
 }

@@ -281,49 +281,6 @@ public class FixedWasiClock(
         }
 }
 
-/** One explicit directory capability exposed to the guest. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public data class WasiPreopen(
-    public val guestPath: String,
-    public val directory: WasiDirectory,
-    public val rightsBase: ULong = WasiRights.DIRECTORY_DEFAULT,
-    public val rightsInheriting: ULong =
-        WasiRights.DIRECTORY_DEFAULT or WasiRights.REGULAR_FILE_DEFAULT,
-) {
-    init {
-        require(guestPath.isNotEmpty()) { "preopen guestPath must not be empty" }
-        require('\u0000' !in guestPath) { "preopen guestPath must not contain NUL" }
-    }
-}
-
-/** Configuration and explicit capabilities for one WASI process instance. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public data class WasiConfig(
-    public val arguments: List<String> = emptyList(),
-    public val environment: Map<String, String> = emptyMap(),
-    public val preopens: List<WasiPreopen> = emptyList(),
-    public val standardInput: WasiInput = ByteArrayWasiInput(ByteArray(0)),
-    public val standardOutput: WasiOutput = BufferWasiOutput(),
-    public val standardError: WasiOutput = BufferWasiOutput(),
-    public val clock: WasiClock = SystemWasiClock(),
-    public val random: WasiRandom = SystemWasiRandom,
-    public val maxPathBytes: Int = 4096,
-    public val maxIovecs: Int = 1024,
-) {
-    init {
-        require(maxPathBytes > 0) { "maxPathBytes must be positive" }
-        require(maxIovecs > 0) { "maxIovecs must be positive" }
-        arguments.forEach { require('\u0000' !in it) { "arguments must not contain NUL" } }
-        environment.forEach { (name, value) ->
-            require(name.isNotEmpty()) { "environment names must not be empty" }
-            require('=' !in name) { "environment names must not contain '='" }
-            require('\u0000' !in name && '\u0000' !in value) {
-                "environment entries must not contain NUL"
-            }
-        }
-    }
-}
-
 /**
  * Non-trapping control transfer produced by `proc_exit`.
  *

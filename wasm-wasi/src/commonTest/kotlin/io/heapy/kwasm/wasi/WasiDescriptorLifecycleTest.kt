@@ -107,7 +107,7 @@ class WasiDescriptorLifecycleTest {
             }
         }
         val descriptor = FileDescriptor(file, 0uL, 0uL, 0)
-        val fd = table.add(descriptor)
+        val fd = table.open { descriptor }
         assertFailsWith<CancellationException> { table.close(fd) }
         assertSame(descriptor, table.getOrNull(fd))
         table.close(fd)

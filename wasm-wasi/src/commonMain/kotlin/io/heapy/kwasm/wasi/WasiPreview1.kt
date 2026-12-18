@@ -53,10 +53,15 @@ public class WasiPreview1(
                 requireAttachedInstance(target.instance)
                 val process = requireOpen()
                 process.descriptors.requirePristine()
-                val state = WasiSnapshotStateCodec.decode(payload, config.maxIovecs)
+                val state = WasiSnapshotStateCodec.decode(payload, config.limits)
                 val transfer = state.transfer
                 if (transfer != null) {
-                    transfer.validateReplay(target, bindings[transfer.operation.nameInWasi], state.descriptors)
+                    transfer.validateReplay(
+                        target,
+                        bindings[transfer.operation.nameInWasi],
+                        state.descriptors,
+                        config.limits,
+                    )
                 }
                 val restore = process.descriptors.prepareRestore(state.descriptors, hooks)
                 return HostSnapshotRestore {

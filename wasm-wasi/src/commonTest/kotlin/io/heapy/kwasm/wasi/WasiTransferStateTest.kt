@@ -97,7 +97,7 @@ class WasiTransferStateTest {
         } finally {
             source.store.cancel()
         }
-        val state = WasiSnapshotStateCodec.decode(host.payload(), 1)
+        val state = WasiSnapshotStateCodec.decode(host.payload(), WasiLimits(maxIovecs = 1))
         val target = WasiPreview1().instantiate(snapshotStore(), module)
         try {
             fun reject(transfer: WasiTransfer, descriptors: List<WasiSnapshotDescriptor> = state.descriptors) {
@@ -132,8 +132,8 @@ class WasiTransferStateTest {
     fun vectorCountsAreBoundedBeforeAllocation() {
         val bytes = WasiSnapshotStateCodec.encode(emptyList(), WasiTransfer(VectorOperation.Write, longArrayOf(0)))
         val truncated = bytes.copyOf(bytes.size - 1)
-        assertFailsWith<SnapshotFormatException> { WasiSnapshotStateCodec.decode(truncated, Int.MAX_VALUE) }
-        assertFailsWith<SnapshotFormatException> { WasiSnapshotStateCodec.decode(bytes + 0.toByte(), 1) }
-        assertFailsWith<SnapshotFormatException> { WasiSnapshotStateCodec.decode(bytes, 0) }
+        assertFailsWith<SnapshotFormatException> { WasiSnapshotStateCodec.decode(truncated, WasiLimits(maxIovecs = Int.MAX_VALUE)) }
+        assertFailsWith<SnapshotFormatException> { WasiSnapshotStateCodec.decode(bytes + 0.toByte(), WasiLimits(maxIovecs = 1)) }
+        assertFailsWith<SnapshotFormatException> { WasiSnapshotStateCodec.decode(bytes, WasiLimits(maxIovecs = 0)) }
     }
 }

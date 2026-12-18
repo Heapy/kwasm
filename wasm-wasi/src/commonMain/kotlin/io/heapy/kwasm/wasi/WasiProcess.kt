@@ -17,7 +17,7 @@ internal class WasiOperation(
 /** Owns descriptors and process data. The caller supplies memory for each operation. */
 internal class WasiProcess(private val config: WasiConfig) {
     val descriptors = WasiDescriptorTable(config)
-    val vectorIo = WasiVectorIo(descriptors, config.maxIovecs)
+    val vectorIo = WasiVectorIo(descriptors, config.limits)
     private val encodedArguments: List<ByteArray> =
         config.arguments.map { (it.encodeToByteArray() + 0) }
     private val encodedEnvironment: List<ByteArray> =
@@ -568,20 +568,20 @@ internal class WasiProcess(private val config: WasiConfig) {
         if (truncate) directory.requireRight(WasiRights.PATH_FILESTAT_SET_SIZE)
         if (openFlags and WasiOpenFlags.EXCLUSIVE != 0 && !create) fail(WasiErrno.INVAL)
 
-        val opened = directory.directory.open(
-            path = path,
-            options = WasiPathOpenOptions(
-                create = create,
-                exclusive = openFlags and WasiOpenFlags.EXCLUSIVE != 0,
-                truncate = truncate,
-                requireDirectory =
-                    openFlags and WasiOpenFlags.DIRECTORY != 0 || path.hasDirectorySuffix(),
-                read = rightsBase and WasiRights.FD_READ != 0uL,
-                write = rightsBase and FILE_MUTATION_RIGHTS != 0uL,
-                followSymlinks = lookupFlags and LOOKUP_FLAGS_SYMLINK_FOLLOW != 0,
-            ),
-        )
-        val descriptor =
+        val newFd = descriptors.open {
+            val opened = directory.directory.open(
+                path = path,
+                options = WasiPathOpenOptions(
+                    create = create,
+                    exclusive = openFlags and WasiOpenFlags.EXCLUSIVE != 0,
+                    truncate = truncate,
+                    requireDirectory =
+                        openFlags and WasiOpenFlags.DIRECTORY != 0 || path.hasDirectorySuffix(),
+                    read = rightsBase and WasiRights.FD_READ != 0uL,
+                    write = rightsBase and FILE_MUTATION_RIGHTS != 0uL,
+                    followSymlinks = lookupFlags and LOOKUP_FLAGS_SYMLINK_FOLLOW != 0,
+                ),
+            )
             when (opened) {
                 is WasiOpenedFile -> FileDescriptor(
                     file = opened.file,
@@ -603,7 +603,7 @@ internal class WasiProcess(private val config: WasiConfig) {
                     )
                 }
             }
-        val newFd = descriptors.add(descriptor)
+        }
         memory.writeU32(resultAddress, newFd.toUInt())
         return WasiErrno.SUCCESS
     }
@@ -613,7 +613,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         pathAddress: Long,
         pathLength: Int,
     ): String {
-        if (pathLength > config.maxPathBytes) fail(WasiErrno.NAMETOOLONG)
+        if (pathLength > config.limits.maxPathBytes) fail(WasiErrno.NAMETOOLONG)
         return memory.readUtf8(pathAddress, pathLength)
     }
 
@@ -647,7 +647,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         subscriptionCount: Int,
         resultAddress: Long,
     ): WasiErrno {
-        if (subscriptionCount == 0) fail(WasiErrno.INVAL)
+        if (subscriptionCount !in 1..config.limits.maxPollSubscriptions) fail(WasiErrno.INVAL)
         val subscriptionsBytes = checkedProduct(subscriptionCount, SUBSCRIPTION_SIZE)
         val eventsBytes = checkedProduct(subscriptionCount, EVENT_SIZE)
         memory.check(subscriptionsAddress, subscriptionsBytes)
@@ -778,6 +778,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         length: Int,
     ): WasiErrno {
         memory.check(address, length)
+        if (length > config.limits.maxTransferBytes) fail(WasiErrno.TOOBIG)
         val bytes = ByteArray(length)
         try {
             config.random.fill(bytes)

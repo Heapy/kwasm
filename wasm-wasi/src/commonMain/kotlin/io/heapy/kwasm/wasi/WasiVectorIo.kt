@@ -45,6 +45,7 @@ internal class WasiTransfer(
         target: HostRestoreTarget,
         binding: HostImport?,
         descriptors: List<WasiSnapshotDescriptor>,
+        limits: WasiLimits,
     ) {
         val pending = target.pendingImport
         if (pending == null || binding == null || target.instance.imports.functions[pending.functionIndex] !== binding) {
@@ -69,7 +70,9 @@ internal class WasiTransfer(
         }
         checkRange(ptr(args, 1), vectors.size * 8)
         checkRange(ptr(args, args.lastIndex), 4)
-        vectors.validate(::checkRange) { throw SnapshotFormatException("WASI transfer length overflow") }
+        vectors.validate(limits, ::checkRange) { reason ->
+            throw SnapshotFormatException("WASI transfer length is invalid ($reason)")
+        }
         if (operation.positioned && i64(args, 3) !in 0L..(Long.MAX_VALUE - prefixLength())) {
             throw SnapshotFormatException("WASI transfer offset overflow")
         }
@@ -120,19 +123,24 @@ internal class WasiTransfer(
     }
 }
 
-private inline fun LongArray.validate(checkRange: (Long, Int) -> Unit, overflow: () -> Nothing) {
+private inline fun LongArray.validate(
+    limits: WasiLimits,
+    checkRange: (Long, Int) -> Unit,
+    reject: (WasiErrno) -> Nothing,
+) {
     var capacity = 0L
     for (bits in this) {
         val vector = GuestIovec(bits)
         capacity += vector.length
-        if (vector.length < 0 || capacity > UInt.MAX_VALUE.toLong()) overflow()
+        if (vector.length < 0 || capacity > UInt.MAX_VALUE.toLong()) reject(WasiErrno.OVERFLOW)
         checkRange(vector.address, vector.length)
     }
+    if (capacity > limits.maxTransferBytes) reject(WasiErrno.TOOBIG)
 }
 
 internal class WasiVectorIo(
     private val descriptors: WasiDescriptorTable,
-    private val maxIovecs: Int,
+    private val limits: WasiLimits,
 ) {
     private var replay: HostRestoreTarget? = null
 
@@ -158,11 +166,11 @@ internal class WasiVectorIo(
         descriptor.requireRight(operation.rights)
         if (operation.positioned) descriptor.regularFile()
         val transfer = pending ?: run {
-            if (count > maxIovecs) fail(WasiErrno.INVAL)
+            if (count > limits.maxIovecs) fail(WasiErrno.INVAL)
             val address = ptr(args, 1)
             memory.check(address, checkedProduct(count, 8))
             val vectors = LongArray(count) { index -> memory.readU64(address + index * 8L).toLong() }
-            vectors.validate(memory::check) { fail(WasiErrno.OVERFLOW) }
+            vectors.validate(limits, memory::check, ::fail)
             WasiTransfer(operation, vectors)
         }
         val start = if (operation.positioned) signedFileSize(i64(args, 3).toULong(), WasiErrno.OVERFLOW) else null

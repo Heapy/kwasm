@@ -61,15 +61,14 @@ internal class WasiSnapshotState(
 
 internal object WasiSnapshotStateCodec {
     private const val VERSION: Int = 2
-    private const val MAX_DESCRIPTORS: Int = 65_536
     private const val MAX_RESOURCE_KEY_BYTES: Int = 1 * 1024 * 1024
     private const val MAX_PREOPEN_NAME_BYTES: Int = 65_535
     private const val MAX_STATE_BYTES: Int = 64 * 1024 * 1024
 
     fun encode(descriptors: List<WasiSnapshotDescriptor>, transfer: WasiTransfer?): ByteArray {
-        if (descriptors.size > MAX_DESCRIPTORS) {
+        if (descriptors.size > MAX_WASI_DESCRIPTORS) {
             throw SnapshotStateException(
-                "WASI descriptor count ${descriptors.size} exceeds limit $MAX_DESCRIPTORS",
+                "WASI descriptor count ${descriptors.size} exceeds limit $MAX_WASI_DESCRIPTORS",
             )
         }
         val writer = Writer(MAX_STATE_BYTES)
@@ -107,7 +106,7 @@ internal object WasiSnapshotStateCodec {
         return writer.toByteArray()
     }
 
-    fun decode(bytes: ByteArray, maxIovecs: Int): WasiSnapshotState {
+    fun decode(bytes: ByteArray, limits: WasiLimits): WasiSnapshotState {
         if (bytes.size > MAX_STATE_BYTES) {
             throw SnapshotFormatException(
                 "WASI descriptor state has ${bytes.size} bytes; limit is $MAX_STATE_BYTES",
@@ -120,7 +119,7 @@ internal object WasiSnapshotStateCodec {
                 "unsupported WASI descriptor-state version $version",
             )
         }
-        val count = reader.count("WASI descriptor", MAX_DESCRIPTORS, 40)
+        val count = reader.count("WASI descriptor", limits.maxDescriptors, 40)
         val descriptors = ArrayList<WasiSnapshotDescriptor>(count)
         val seen = mutableSetOf<Int>()
         repeat(count) { index ->
@@ -183,7 +182,7 @@ internal object WasiSnapshotStateCodec {
             val operation = VectorOperation.entries.getOrNull(kind - 1)
                 ?: throw SnapshotFormatException("unknown WASI transfer operation $kind")
             val next = reader.int("WASI pending vector")
-            val size = reader.count("WASI vector", maxIovecs, 8)
+            val size = reader.count("WASI vector", limits.maxIovecs, 8)
             val vectors = LongArray(size) { reader.i64("WASI vector") }
             WasiTransfer(operation, vectors, next)
         }

@@ -56,6 +56,14 @@ This also permits disposal of an unresumed snapshot. An interrupted
 after cancellation. During restore, keep newly rehydrated files under host
 ownership until the descriptor table commits.
 
+Set [`WasiConfig.limits`](src/commonMain/kotlin/io/heapy/kwasm/wasi/WasiConfig.kt)
+for each process. The defaults allow 65,536 open descriptors including streams
+and preopens, 4 KiB paths, 1,024 vectors or poll subscriptions and 64 MiB per
+vector call or `random_get`. A full table returns `MFILE` before creation or
+truncation. A request over the transfer budget returns `TOOBIG` before I/O.
+Restore checks the receiving host’s limits before acquiring resources.
+Use `BufferWasiOutput.bounded` to also limit output retained across calls.
+
 These capabilities constrain path traversal, not the host directory's
 contents. Use a minimally privileged directory and an OS process sandbox when
 untrusted host users can rename mount points or modify the preopen tree.
@@ -69,7 +77,7 @@ ineligible.
 A suspended `fd_close` still owns the handle. For `fd_read`, `fd_write`,
 `fd_pread` and `fd_pwrite`, the snapshot preserves the original iovecs and
 the completed prefix, even if a read overwrote the iovec table. Restore checks
-the actual import binding, descriptor rights, `maxIovecs` and projected memory
+the actual import binding, descriptor rights, transfer limits and projected memory
 size before resource hooks run. Only the in-flight vector is retried before
 processing the remaining vectors. The host must make an in-flight operation
 safe to replay and rehydrate streams at the captured position.

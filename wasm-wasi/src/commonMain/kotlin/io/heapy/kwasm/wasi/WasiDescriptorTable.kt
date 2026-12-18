@@ -5,18 +5,20 @@ import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.SnapshotStateException
 import kotlinx.coroutines.CancellationException
 
-private const val FIRST_PREOPEN_FD = 3
-
 internal class WasiDescriptorTable(config: WasiConfig) {
+    private val maximum = config.limits.maxDescriptors
     private var descriptors = linkedMapOf<Int, Descriptor>()
     private var pristine = true
 
     init {
+        require(config.preopens.size <= maximum - STANDARD_DESCRIPTOR_COUNT) {
+            "standard streams and preopens exceed maxDescriptors"
+        }
         descriptors[0] = InputDescriptor(config.standardInput)
         descriptors[1] = OutputDescriptor(config.standardOutput)
         descriptors[2] = OutputDescriptor(config.standardError)
         config.preopens.forEachIndexed { index, preopen ->
-            descriptors[index + FIRST_PREOPEN_FD] = DirectoryDescriptor(
+            descriptors[index + STANDARD_DESCRIPTOR_COUNT] = DirectoryDescriptor(
                 directory = preopen.directory,
                 preopenName = preopen.guestPath.encodeToByteArray(),
                 rightsBase = preopen.rightsBase,
@@ -27,7 +29,10 @@ internal class WasiDescriptorTable(config: WasiConfig) {
 
     fun getOrNull(fd: Int): Descriptor? = descriptors[fd]
 
-    fun add(descriptor: Descriptor): Int {
+    /** The caller is confined even while acquiring a file. Failed opens consume no slot. */
+    inline fun open(acquire: () -> Descriptor): Int {
+        if (descriptors.size >= maximum) fail(WasiErrno.MFILE)
+        val descriptor = acquire()
         val fd = allocateFd()
         descriptors[fd] = descriptor
         pristine = false
@@ -108,15 +113,15 @@ internal class WasiDescriptorTable(config: WasiConfig) {
     operator fun get(fd: Int): Descriptor =
         descriptors[fd] ?: fail(WasiErrno.BADF)
 
-    // Everything below nextFd (from FIRST_PREOPEN_FD) is occupied, except
+    // Everything below nextFd (from STANDARD_DESCRIPTOR_COUNT) is occupied, except
     // possibly one released slot. The initial scan also covers preopens and
     // restored descriptors, without ever indexing an array by a sparse fd.
-    private var nextFd = FIRST_PREOPEN_FD
+    private var nextFd = STANDARD_DESCRIPTOR_COUNT
     private var releasedFd = -1
 
     private fun remove(fd: Int) {
         descriptors.remove(fd) ?: fail(WasiErrno.BADF)
-        if (fd >= FIRST_PREOPEN_FD && fd < nextFd) {
+        if (fd >= STANDARD_DESCRIPTOR_COUNT && fd < nextFd) {
             if (releasedFd < 0) {
                 releasedFd = fd
             } else {
@@ -135,11 +140,9 @@ internal class WasiDescriptorTable(config: WasiConfig) {
             return fd
         }
         var fd = nextFd
-        while (descriptors.containsKey(fd)) {
-            if (fd == Int.MAX_VALUE) fail(WasiErrno.MFILE)
-            fd++
-        }
-        nextFd = if (fd == Int.MAX_VALUE) fd else fd + 1
+        // A free slot exists within maximum + STANDARD_DESCRIPTOR_COUNT even after a sparse restore.
+        while (descriptors.containsKey(fd)) fd++
+        nextFd = fd + 1
         return fd
     }
 
