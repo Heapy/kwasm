@@ -78,6 +78,23 @@ optimized slot, host address, code cache or host stack. Reload a memory's
 backing storage and **live** bound after growth, restore or any call that could
 perform either operation.
 
+### Lowering a conditional branch
+
+In [StackMapTest](test/wasm/core/StackMapTest.kt), a loop takes an `i32`
+parameter and returns an `i64`. The enclosing function keeps an `f32`
+below the loop’s stack base. Both `br_if 0` instructions consume an `i32` condition.
+The label determines which other values reach the taken successor.
+
+| Branch | Values before the condition | Taken edge | Fallthrough |
+| --- | --- | --- | --- |
+| Loop PC 1 | `f32 i32` | Keep the loop, pass its `i32` parameter to loop PC 0 and poll | Loop PC 2 |
+| Inner block PC 2 | `f32 i64 f64` | Pop the block and pass its `f64` result to loop PC 4 | Block end at PC 3 |
+
+Build a taken edge from the prefix below `stackBase` and the last
+`arguments.size` values after removing the condition. Fallthrough keeps
+all values except the condition. Check both edges against the destination
+maps before allocating slots.
+
 ## Next tier design
 
 Start with a bounded function-local control-flow graph for a measured hot region.

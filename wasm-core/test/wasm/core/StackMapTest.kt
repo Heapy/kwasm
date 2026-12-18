@@ -93,6 +93,40 @@ class StackMapTest {
     }
 
     @Test
+    fun bothSuccessorsOfEachConditionalBranchAcceptThePublishedState() {
+        val module = program()
+        val root = module.functions[0].body
+        val loop = (root[5] as Instr.Loop).body
+        val block = (loop[3] as Instr.Block).body
+
+        fun checkBranch(body: List<Instr>, pc: Int, targetPc: Int, backedge: Boolean) {
+            val branch = body[pc] as Instr.BrIf
+            val sites = listOf(
+                sourcePosition(0, body, pc),
+                sourcePosition(0, body, pc + 1),
+                sourcePosition(0, loop, targetPc),
+            )
+            val maps = arrayOfNulls<InstructionState>(sites.size)
+            module.visitStackMaps(sites) { index, state -> maps[index] = state.detach() }
+            val (source, fallthrough, taken) = maps.requireNoNulls()
+            val edge = source.branchTarget(branch.depth)
+            assertEquals(ValType.I32, source.operands.last())
+            val values = source.operands.dropLast(1)
+            assertEquals(values, fallthrough.operands)
+            assertEquals(source.controls.size, fallthrough.controls.size)
+
+            assertEquals(taken.position, edge.continuation)
+            assertEquals(edge.arguments, values.takeLast(edge.arguments.size))
+            assertEquals(values.take(edge.stackBase) + edge.arguments, taken.operands)
+            assertEquals(source.controls.size - edge.controlsToPop, taken.controls.size)
+            assertEquals(backedge, edge.loopCheckpoint)
+        }
+
+        checkBranch(loop, pc = 1, targetPc = 0, backedge = true)
+        checkBranch(block, pc = 2, targetPc = 4, backedge = false)
+    }
+
+    @Test
     fun anotherModulesBodyCannotHitTheSameOrdinalInTheCacheOrTheWalk() {
         val module = program()
         val source = module.functions.first().body
