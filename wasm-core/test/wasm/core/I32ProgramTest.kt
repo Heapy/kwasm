@@ -1,6 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.BlockType
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FrozenInstructions
@@ -994,7 +995,7 @@ class I32ProgramTest {
                 snapshot = store.captureSnapshotState(fast)
                 // Racing startup may stop at entry or an earlier call. Resume
                 // until we reach the backedge in the innermost active frame.
-                if (snapshot.frames.last().controls.last().kind == RuntimeControlKind.Loop) {
+                if (snapshot.frames.last().controls.last().kind == ControlKind.Loop) {
                     fast.memories.single().storeByte(0, 1)
                     pause.resume()
                     break

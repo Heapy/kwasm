@@ -13,7 +13,6 @@ import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.RuntimeBodyBranch
 import io.heapy.kwasm.RuntimeBodyPathBuilder
 import io.heapy.kwasm.RuntimeBodyStep
-import io.heapy.kwasm.RuntimeControlKind
 import io.heapy.kwasm.RuntimeControlSnapshot
 import io.heapy.kwasm.RuntimeFrameSnapshot
 import io.heapy.kwasm.RuntimeHostSnapshot
@@ -31,6 +30,7 @@ import io.heapy.kwasm.TagInstance
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.WASM_RUNTIME_VERSION
 import io.heapy.kwasm.binary.ArrayType
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.externalizeAny
@@ -673,7 +673,7 @@ internal object SnapshotBinary {
             var path = emptyList<RuntimeBodyStep>()
             repeat(controlCount) { controlIndex ->
                 val kindCode = reader.u8("frame $frameIndex control $controlIndex kind")
-                val kind = RuntimeControlKind.entries.getOrNull(kindCode)
+                val kind = ControlKind.entries.getOrNull(kindCode)
                     ?: throw SnapshotFormatException(
                         "frame $frameIndex control $controlIndex has unknown kind $kindCode",
                     )

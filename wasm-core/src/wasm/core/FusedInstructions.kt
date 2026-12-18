@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.Fusion

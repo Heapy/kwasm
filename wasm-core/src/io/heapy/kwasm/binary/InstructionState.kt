@@ -1,5 +1,16 @@
 package io.heapy.kwasm.binary
 
+@io.heapy.kwasm.ExperimentalKwasmApi
+@io.heapy.kwasm.InternalKwasmApi
+public enum class ControlKind {
+    Function,
+    Block,
+    Loop,
+    If,
+    TryTable,
+    LegacyTry,
+}
+
 /** PC is the next instruction, including the end of a body. Body identity scopes a site to one module. */
 internal data class SourcePosition(val functionIndex: Int, val body: BodyId, val pc: Int)
 

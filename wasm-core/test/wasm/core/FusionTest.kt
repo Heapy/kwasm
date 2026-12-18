@@ -1,6 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.BlockType
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function

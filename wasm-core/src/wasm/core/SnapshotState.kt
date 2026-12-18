@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.DataSegment
 import io.heapy.kwasm.binary.frozen
 
@@ -270,19 +271,8 @@ public enum class RuntimeBodyBranch {
 
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
-public enum class RuntimeControlKind {
-    Function,
-    Block,
-    Loop,
-    If,
-    TryTable,
-    LegacyTry,
-}
-
-@io.heapy.kwasm.ExperimentalKwasmApi
-@io.heapy.kwasm.InternalKwasmApi
 public class RuntimeControlSnapshot(
-    public val kind: RuntimeControlKind,
+    public val kind: ControlKind,
     bodyPath: List<RuntimeBodyStep>,
     public val pc: Int,
     public val stackBase: Int,

@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.ir.IrInstruction
 

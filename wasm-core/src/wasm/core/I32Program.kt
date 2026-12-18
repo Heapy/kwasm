@@ -1,5 +1,7 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ControlKind
+
 /**
  * Runs a closed i32 function or loop without touching the boxed API between operations.
  * Scratch storage belongs to the store, under the same execution gate as its stacks.

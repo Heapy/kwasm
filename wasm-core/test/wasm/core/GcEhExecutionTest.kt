@@ -3,6 +3,7 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.CatchClause
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FieldType

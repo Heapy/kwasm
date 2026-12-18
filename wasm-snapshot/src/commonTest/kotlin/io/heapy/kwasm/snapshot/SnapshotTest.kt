@@ -1,8 +1,6 @@
 package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ArrayObject
-import io.heapy.kwasm.binary.ArrayType
-import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.ExecutionListener
 import io.heapy.kwasm.FuelExhaustionPolicy
@@ -15,7 +13,6 @@ import io.heapy.kwasm.InstanceScopedHostSnapshotParticipant
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.PauseHandle
 import io.heapy.kwasm.ResolvedImports
-import io.heapy.kwasm.RuntimeControlKind
 import io.heapy.kwasm.RuntimeHostSnapshot
 import io.heapy.kwasm.RuntimeInstanceSnapshot
 import io.heapy.kwasm.RuntimeMemorySnapshot
@@ -29,14 +26,17 @@ import io.heapy.kwasm.StoreStatus
 import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.UncaughtWasmException
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.binary.ArrayType
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.externalizeAny
 import io.heapy.kwasm.externalizedGuestOrNull
-import io.heapy.kwasm.wat.WatComposer
 import io.heapy.kwasm.snapshotSha256
+import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -1323,7 +1323,7 @@ class SnapshotTest {
         memory.borrowBytes()[0] = 77
         for ((offset, value) in listOf(
             root + 16 to 1, // wrong result arity
-            block to RuntimeControlKind.TryTable.ordinal,
+            block to ControlKind.TryTable.ordinal,
             block + 12 to 1, // wrong parameter count
             nested + 20 to 1, // wrong label arity
             root + 4 to 2, // valid pc but inconsistent with the active child

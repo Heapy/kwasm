@@ -1,16 +1,8 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr
-
-internal enum class ControlKind {
-    Function,
-    Block,
-    Loop,
-    If,
-    TryTable,
-    LegacyTry,
-}
 
 internal class GuestControlFrame(
     var kind: ControlKind,

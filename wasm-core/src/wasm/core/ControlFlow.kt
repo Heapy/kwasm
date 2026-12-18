@@ -1,5 +1,7 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ControlKind
+
 internal fun branch(store: Store, frame: GuestCallFrame, depth: Int): Boolean {
     if (depth < 0 || depth >= frame.controls.size) {
         throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "invalid branch depth $depth")

@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.Instr
 
 /** Each parent has already advanced past the instruction which installed the child. */
@@ -109,7 +110,7 @@ internal fun prepareSnapshotControls(
                 else -> invalid("does not refer to a control instruction")
             }
         }
-        if (control.kind != kind.toRuntimeKind()) invalid("kind disagrees with $kind")
+        if (control.kind != kind) invalid("kind disagrees with $kind")
         if (inCatch != (control.caughtException != null)) invalid("has inconsistent caught exception state")
         if (control.pc !in 0..body.size) invalid("pc ${control.pc} is outside 0..${body.size}")
         val base = parent?.stackBase ?: frame.stackBase
@@ -144,7 +145,7 @@ internal fun ExecutionStack.snapshotFrames(instance: Instance): List<RuntimeFram
             val control = frame.controls[controlIndex]
             controlSnapshots.add(
                 RuntimeControlSnapshot(
-                    kind = control.kind.toRuntimeKind(),
+                    kind = control.kind,
                     bodyPath = if (controlIndex == 0) {
                         if (function.body !== control.body) {
                             throw SnapshotStateException("unknown root body in function ${frame.functionIndex}")
@@ -172,13 +173,4 @@ internal fun ExecutionStack.snapshotFrames(instance: Instance): List<RuntimeFram
         )
     }
     return frameSnapshots
-}
-
-internal fun ControlKind.toRuntimeKind(): RuntimeControlKind = when (this) {
-    ControlKind.Function -> RuntimeControlKind.Function
-    ControlKind.Block -> RuntimeControlKind.Block
-    ControlKind.Loop -> RuntimeControlKind.Loop
-    ControlKind.If -> RuntimeControlKind.If
-    ControlKind.TryTable -> RuntimeControlKind.TryTable
-    ControlKind.LegacyTry -> RuntimeControlKind.LegacyTry
 }
