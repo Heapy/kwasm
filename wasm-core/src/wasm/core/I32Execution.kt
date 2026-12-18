@@ -27,33 +27,20 @@ internal fun I32Plan.execute(store: Store, frame: GuestCallFrame): Boolean {
     if (enabled && store.meter.remaining <= frameCost) return false
     for (i in 0 until locals) slots[i] = store.stack.locals.getI32(frame.localsBase + i)
     val memory = if (usesMemory) frame.instance.memories[0] else null
-    if (!recursive && !usesMemory) return runArithmetic(store, frame, enabled)
-    if (USE_SEPARATE_I32_READ_LOOP && readOnlyFunction) return runReading(store, frame, memory, enabled)
+    if (!recursive) return runLeaf(store, frame, memory, enabled)
+
+    // Bound the instructions in the chain of returns after the last call checkpoint.
+    val depth = if (enabled) minOf(depthLimit, (store.config.checkpointInterval - 1) / frameCost) else depthLimit
     return if (enabled) {
-        // Each self-call and backedge resets the countdown. Reserve enough
-        // instructions to unwind all scratch frames without crossing a poll.
-        val checkedDepth = if (recursive) minOf(depthLimit, (store.config.checkpointInterval - 1) / frameCost) else 1
-        run(store, frame, memory, checkedDepth, checkpoints = true, calls = true)
+        run(store, frame, memory, depth, checkpoints = true, calls = true)
     } else {
-        run(store, frame, memory, depthLimit, checkpoints = false, calls = true)
+        run(store, frame, memory, depth, checkpoints = false, calls = true)
     }
 }
 
-// Whole functions that only read memory use absolute slots. Keep this
-// loop separate from arithmetic-only plans and the general dispatcher
-// for recursive calls, stores and memory loops with outer branch targets.
-// The memory array is refreshed on each invocation, including after growth.
-private fun I32Plan.runReading(store: Store, frame: GuestCallFrame, memory: MemoryInstance?, enabled: Boolean): Boolean =
-    if (enabled) {
-        run(store, frame, memory, 1, checkpoints = true, calls = false)
-    } else {
-        run(store, frame, memory, 1, checkpoints = false, calls = false)
-    }
-
-// Share one arithmetic dispatcher across checkpoint modes. Expanding
-// the whole loop twice here makes HotSpot compilation less predictable.
-private fun I32Plan.runArithmetic(store: Store, frame: GuestCallFrame, enabled: Boolean): Boolean =
-    run(store, frame, null, 1, checkpoints = enabled, calls = false)
+// Without self-calls all slots are absolute and exits have only one frame to publish.
+private fun I32Plan.runLeaf(store: Store, frame: GuestCallFrame, memory: MemoryInstance?, enabled: Boolean): Boolean =
+    run(store, frame, memory, 1, checkpoints = enabled, calls = false)
 
 /** Keep the checkpoint-free benchmark control on exactly the same instruction stream. */
 @Suppress("NOTHING_TO_INLINE")
@@ -65,9 +52,11 @@ private inline fun I32Plan.run(
     checkpoints: Boolean,
     calls: Boolean,
 ): Boolean {
-    val data = memory?.buffer
-    val limit = memory?.byteSize ?: 0
     val code = code
+    // Frame dimensions are invariant across all self-calls and signal polls.
+    val stride = stride
+    val parameters = parameters
+    val locals = locals
     val slots = store.code.i32.slots
     val callers = store.code.i32.callers
     val signals = store.controller.signals
@@ -89,20 +78,22 @@ private inline fun I32Plan.run(
             I32Op.CONST -> slots[base + dest] = a
             I32Op.CALL -> {
                 check(calls)
-                if (a != 0) {
+                // A fused single argument goes straight to the callee unless we must publish the call.
+                val argument = if (a != 0) {
                     val left = slots[base + (a and 255)]
                     val right = if (word and I32Op.IMMEDIATE != 0) b else slots[base + b]
-                    slots[base + dest] = executeI32Binary(a ushr 8, left, right)
-                }
+                    executeI32Binary(a ushr 8, left, right)
+                } else 0
                 if (depth + 1 == depthLimit || (checkpoints && signals.pending)) {
+                    if (a != 0) slots[base + dest] = argument
                     val costBeforeCall = charged + (word shr I32Op.COST_SHIFT)
                     return publish(store, frame, depth, pc, interval - costBeforeCall)
                 }
                 if (checkpoints) charged = 0
                 callers[depth++] = pc
                 val next = base + stride
-                if (parameters == 1) {
-                    slots[next] = slots[base + dest]
+                if (a != 0) {
+                    slots[next] = argument
                 } else {
                     for (i in 0 until parameters) slots[next + i] = slots[base + dest + i]
                 }
@@ -175,29 +166,10 @@ private inline fun I32Plan.run(
                 }
             }
             I32Op.LOAD, I32Op.STORE -> {
-                val bytes = checkNotNull(data)
                 val address = slots[base + if (op == I32Op.LOAD) a ushr 8 else dest]
-                val opcode = a and 255
-                val width = when (opcode) {
-                    0x28, 0x36 -> 4
-                    0x2c, 0x2d, 0x3a -> 1
-                    else -> 2
-                }
-                if (address < 0 || b > limit - width || address > limit - width - b) {
-                    // Run the faulting operation in the normal interpreter for an exact trap.
+                if (!checkNotNull(memory).tryAccessI32(slots, base + dest, address, a and 255, b)) {
+                    // Replay the original source operation to report an exact trap.
                     return publish(store, frame, depth, pc, interval - (charged + sites[pc].offset))
-                }
-                if (op == I32Op.LOAD) {
-                    slots[base + dest] = load(bytes, opcode, address + b)
-                } else {
-                    val value = slots[base + dest + 1]
-                    val start = address + b
-                    bytes[start] = value.toByte()
-                    if (width > 1) bytes[start + 1] = (value ushr 8).toByte()
-                    if (width == 4) {
-                        bytes[start + 2] = (value ushr 16).toByte()
-                        bytes[start + 3] = (value ushr 24).toByte()
-                    }
                 }
             }
             else -> {
@@ -206,7 +178,7 @@ private inline fun I32Plan.run(
                     word and I32Op.IMMEDIATE == 0 -> slots[base + b]
                     a < 256 -> b
                     else -> {
-                        // Only non-recursive arithmetic plans combine two rows.
+                        // Only non-recursive plans combine adjacent arithmetic rows.
                         // A direct branch to the second row still executes it.
                         pc++
                         executeI32Binary(a ushr 16, slots[(a ushr 8) and 255], b)
@@ -235,15 +207,35 @@ private inline fun I32Plan.run(
     }
 }
 
-private fun load(bytes: ByteArray, opcode: Int, address: Int): Int {
-    val low = bytes[address].toInt()
-    if (opcode == 0x2c) return low
-    if (opcode == 0x2d) return low and 255
-    val half = (low and 255) or (bytes[address + 1].toInt() shl 8)
-    if (opcode == 0x2e) return half
-    if (opcode == 0x2f) return half and 0xffff
-    return (half and 0xffff) or ((bytes[address + 2].toInt() and 255) shl 16) or
-        (bytes[address + 3].toInt() shl 24)
+/** On failure leave both slots and memory untouched for the interpreter. */
+private fun MemoryInstance.tryAccessI32(
+    slots: IntArray,
+    slot: Int,
+    address: Int,
+    opcode: Int,
+    displacement: Int,
+): Boolean {
+    val width = when (opcode) {
+        0x28, 0x36 -> 4
+        0x2c, 0x2d, 0x3a -> 1
+        0x2e, 0x2f, 0x3b -> 2
+        else -> return false
+    }
+    val start = address.toUInt().toLong() + displacement
+    if (start + width > byteSize) return false
+    val offset = start.toInt()
+    val bytes = buffer
+    when (opcode) {
+        0x28 -> slots[slot] = bytes.readWord(offset)
+        0x2c -> slots[slot] = bytes[offset].toInt()
+        0x2d -> slots[slot] = bytes[offset].toInt() and 255
+        0x2e -> slots[slot] = bytes.readHalfWord(offset).toShort().toInt()
+        0x2f -> slots[slot] = bytes.readHalfWord(offset)
+        0x36 -> bytes.writeWord(offset, slots[slot + 1])
+        0x3a -> bytes[offset] = slots[slot + 1].toByte()
+        0x3b -> bytes.writeHalfWord(offset, slots[slot + 1])
+    }
+    return true
 }
 
 /**

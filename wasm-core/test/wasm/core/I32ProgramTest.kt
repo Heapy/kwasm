@@ -72,7 +72,7 @@ class I32ProgramTest {
         )
         val cached = lower(ExecutableBody(body))
         val lazy = lower(null)
-        assertTrue(cached.readOnlyFunction)
+        assertTrue(cached.usesMemory && !cached.recursive)
         assertContentEquals(cached.code, lazy.code)
         assertEquals(cached.sites.map { it.pc }, lazy.sites.map { it.pc })
         val sites = cached.sites.map { sourcePosition(0, it.scope.body, it.pc) }
@@ -745,6 +745,39 @@ class I32ProgramTest {
     }
 
     @Test
+    fun aFusedArgumentSurvivesRestoringTheLastCallThatDidNotFitInScratch(): Unit = runBlocking {
+        val module = module(parameters = 1, body = listOf(
+            get(0), If(
+                BlockType.Single(ValType.I32),
+                listOf(get(0), get(0), I32Const(1), Numeric(0x6b), Call(0), Numeric(0x6a)),
+                listOf(I32Const(0)),
+            ),
+        ))
+        val body = module.functions.single().body
+        val cost = checkNotNull(module.planI32Body(0, body, ControlKind.Function, null, false)).frameCost
+        // Admit the root and one child. The grandchild must start in ordinary VM state.
+        val config = StoreConfig(checkpointInterval = 2 * cost + 1)
+        val guest = instance(module, config)
+        guest.prepareCall(0, tail = false, arguments = listOf(Value.I32(7)))
+        val store = guest.store
+        val frame = store.stack.frames.last()
+        val program = checkNotNull(store.code.i32.plan(frame, frame.controls.last()))
+        assertEquals(false, program.execute(store, frame))
+
+        val state = RuntimeStoreSnapshot(
+            guest.captureRuntimeSnapshot(copyMemories = true), store.stack.values.toList(),
+            store.stack.snapshotFrames(guest), null, store.fuel, store.meter.remaining,
+        )
+        assertEquals(listOf(5, 4), state.frames.map { it.controls.last().pc })
+        assertEquals(listOf(Value.I32(7), Value.I32(6), Value.I32(5)), state.valueStack())
+        val restored = instance(module, config)
+        restored.store.restoreSnapshotState(restored, state)
+        val reference = instance(module, observed.copy(checkpointInterval = config.checkpointInterval))
+        assertEquals(reference.run(7), restored.resume())
+        assertEquals(reference.store.meter.remaining, restored.store.meter.remaining)
+    }
+
+    @Test
     fun countdownSurvivesRecursiveArgumentsReturnsAndEarlyExits(): Unit = runBlocking {
         for (rhs in listOf(I32Const(1), get(1))) {
             val module = module(
@@ -904,6 +937,49 @@ class I32ProgramTest {
                 assertEquals(reference.run(65_536), guest.run(65_536))
             }
         }
+    }
+
+    @Test
+    fun arithmeticBetweenALoadAndAStoreKeepsBothTrapSitesAndTheStackPeak(): Unit = runBlocking {
+        val module = module(
+            parameters = 2,
+            pages = 1u,
+            body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
+                get(0), get(1), get(0), Instr.Load(0x2d, 0, 0u),
+                I32Const(5), Numeric(0x77), Numeric(0x73),
+                Instr.Store(0x36, 0, 1u),
+                get(0), Instr.Load(0x28, 0, 1u),
+            ))),
+        )
+        val body = module.functions.single().body
+        val plan = checkNotNull(module.planI32Body(0, body, ControlKind.Function, null, false))
+        assertTrue((plan.code.indices step I32Op.WIDTH).any { row ->
+            plan.code[row] and 255 == 0x73 && plan.code[row + 2] ushr 16 == 0x77
+        })
+        for (mode in CheckpointMode.entries) {
+            val ordinary = instance(module, observed)
+            val fast = instance(module, StoreConfig(checkpointMode = mode))
+            for (guest in listOf(ordinary, fast)) guest.memories.single().storeByte(11, 0xb5)
+            assertEquals(ordinary.run(11, -42), fast.run(11, -42))
+            assertTrue(fast.store.code.i32.usedWords > 0)
+            for (address in listOf(65_533, 65_535, -1)) {
+                val expected = assertFailsWith<ExecutionTrap> { ordinary.run(address, 43) }
+                val actual = assertFailsWith<ExecutionTrap> { fast.run(address, 43) }
+                assertEquals(expected.kind, actual.kind)
+                assertEquals(expected.guestStack, actual.guestStack)
+                if (mode == CheckpointMode.Enabled) {
+                    assertEquals(ordinary.store.meter.remaining, fast.store.meter.remaining)
+                }
+            }
+            assertContentEquals(ordinary.memories.single().borrowBytes(), fast.memories.single().borrowBytes())
+        }
+        val limits = ExecutionLimits(maxValueStackSlots = 3)
+        val ordinary = instance(module, observed.copy(limits = limits))
+        val fast = instance(module, StoreConfig(limits = limits))
+        val expected = assertFailsWith<ExecutionTrap> { ordinary.run(11, -42) }
+        val actual = assertFailsWith<ExecutionTrap> { fast.run(11, -42) }
+        assertEquals(expected.kind, actual.kind)
+        assertEquals(expected.guestStack, actual.guestStack)
     }
 
     @Test

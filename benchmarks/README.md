@@ -129,9 +129,12 @@ for comparisons against the ordinary interpreter.
 The outer XOR still uses the normal binary instruction. Its first
 operand also encodes the rotation and second input slot. After the
 interpreter computes the combined result, it skips the next row. That
-row is still available to a branch that enters it directly. Both
-checkpoint modes share the arithmetic loop, with polling conditional
-on the mode at control transfers.
+row is still available to a branch that enters it directly. Plans
+without self-calls use absolute slots for arithmetic and memory access.
+Both checkpoint modes share this loop, with polling conditional on the
+mode at control transfers. A load or store checks the live memory size
+before touching a slot or byte. On failure the source instruction runs
+in the interpreter to report the original trap.
 
 For wrapping addition, multiplication, AND, OR and XOR, the planner can
 also use that instruction for `(a op b) op constant`. Associativity lets
@@ -146,7 +149,9 @@ The workloads exercise different parts of this path:
 - The rotate/xor/add loop benefits from combining arithmetic operations.
 - Recursive Fibonacci still makes every recursive call. An eligible
   self-call saves a return position and advances to the next group of
-  slots. On a slow exit, the executor reconstructs the ordinary frames.
+  slots. A fused argument goes directly into the callee's first slot.
+  If the call must pause or exceeds scratch space, the executor rebuilds
+  the ordinary frames with the argument on the caller's stack.
 - `PackedOpcodeDispatchBenchmark.localTransferCheckpointEnabled` reuses a
   prepared instance. `firstInvokeCheckpointEnabled` creates a store and
   instance and includes plan construction. An optimization that saves

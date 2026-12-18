@@ -23,9 +23,6 @@ internal class I32Plan(
     val tables: Array<IntArray>,
 ) {
     val codeWords: Int = code.size + tables.sumOf { it.size }
-    val readOnlyFunction: Boolean = usesMemory && !recursive &&
-        sites.last().scope.kind == ControlKind.Function &&
-        (code.indices step I32Op.WIDTH).none { code[it] and 255 == I32Op.STORE }
 }
 
 internal class I32Scope(

@@ -117,10 +117,6 @@ private class I32Planner(
         // branches, and only a taken exit restores the original instruction.
         val code = IntArray((rows.size + exits) * I32Op.WIDTH)
         var nextExit = rows.size
-        // Only pure arithmetic plans use the combined dispatcher.
-        // Match while writing each row. Preserve all original indices
-        // so other branches and checkpoint offsets need no adjustment.
-        val pairs = !recursive && !usesMemory
         for ((i, row) in rows.withIndex()) {
             val pos = i * I32Op.WIDTH
             val after = row.offset + (row.operation ushr I32Op.COST_SHIFT)
@@ -161,7 +157,9 @@ private class I32Planner(
             code[pos + 1] = if (branch) checkNotNull(target) else row.destination
             code[pos + 2] = row.left
             code[pos + 3] = if (branch) row.right else target ?: row.right
-            if (pairs && row.destination >= locals && row.target == null && i < rows.lastIndex) {
+            // Keep each row addressable for branches and checkpoint offsets.
+            // Paired inputs use absolute slots, including in plans with memory accesses.
+            if (!recursive && row.destination >= locals && row.target == null && i < rows.lastIndex) {
                 joinArithmetic(code, pos, row, rows[i + 1])
             }
         }
