@@ -21,6 +21,7 @@ import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.binary.sha256
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -32,6 +33,14 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class ModuleImmutabilityTest {
+    @Test
+    fun sha256MatchesPublishedTestVector() {
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            sha256("abc".encodeToByteArray()).toHexString(),
+        )
+    }
+
     @Test
     fun exportNamesAreSharedButResolveToEachInstancesOwnState() {
         val builder = ModuleBuilder().apply {

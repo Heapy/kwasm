@@ -1,6 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.sha256
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -9,13 +10,13 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertNotSame
 
-class SnapshotHashJvmTest {
+class ModuleDigestJvmTest {
     @Test
     fun fullBlocksAndBothPaddingPathsAgreeWithTheJdk() {
         for (size in listOf(0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1_000_000)) {
             val input = ByteArray(size) { (it * 127 + 11).toByte() }
             val expected = MessageDigest.getInstance("SHA-256").digest(input)
-            assertContentEquals(expected, snapshotSha256(input), "length $size")
+            assertContentEquals(expected, sha256(input), "length $size")
         }
     }
 

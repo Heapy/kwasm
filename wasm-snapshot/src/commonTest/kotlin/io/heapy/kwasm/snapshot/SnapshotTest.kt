@@ -34,9 +34,9 @@ import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.StructType
+import io.heapy.kwasm.binary.sha256
 import io.heapy.kwasm.externalizeAny
 import io.heapy.kwasm.externalizedGuestOrNull
-import io.heapy.kwasm.snapshotSha256
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -206,10 +206,10 @@ class SnapshotTest {
         val header = KwasmSnapshot.inspect(encoded)
 
         assertEquals(KwasmSnapshot.FORMAT_VERSION, header.formatVersion)
-        assertContentEquals(snapshotSha256(module.encodedBytes()), header.moduleHash())
+        assertContentEquals(sha256(module.encodedBytes()), header.moduleHash())
         assertEquals(
             GOLDEN_SUSPENDED_SNAPSHOT_SHA256,
-            snapshotSha256(encoded).hex(),
+            sha256(encoded).toHexString(),
             "the portable suspended-state fixture must encode identically on every target",
         )
         invocation.cancelAndJoin()
@@ -1448,14 +1448,6 @@ class SnapshotTest {
         assertEquals(listOf(Value.I32(42)), failure.exception.arguments)
     }
 
-    @Test
-    fun sha256MatchesPublishedTestVector() {
-        assertEquals(
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            snapshotSha256("abc".encodeToByteArray()).hex(),
-        )
-    }
-
     private suspend fun assertPauseSnapshotMatchesUninterrupted(
         wat: String,
         checkpointInterval: Int,
@@ -1653,17 +1645,6 @@ class SnapshotTest {
                 ((key[1].toInt() and 0xFF) shl 8) or
                 ((key[2].toInt() and 0xFF) shl 16) or
                 ((key[3].toInt() and 0xFF) shl 24)
-        }
-    }
-
-    private fun ByteArray.hex(): String {
-        val alphabet = "0123456789abcdef"
-        return buildString(size * 2) {
-            this@hex.forEach { byte ->
-                val value = byte.toInt() and 0xFF
-                append(alphabet[value ushr 4])
-                append(alphabet[value and 15])
-            }
         }
     }
 

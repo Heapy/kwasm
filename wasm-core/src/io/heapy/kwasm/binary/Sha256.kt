@@ -1,11 +1,14 @@
 @file:OptIn(ExperimentalUnsignedTypes::class)
 
-package io.heapy.kwasm
+package io.heapy.kwasm.binary
 
-/** Small dependency-free SHA-256 used to bind snapshots to exact module bytes. */
+import io.heapy.kwasm.ExperimentalKwasmApi
+import io.heapy.kwasm.InternalKwasmApi
+
+/** Portable SHA-256 over the exact bytes of a module or snapshot. */
 @ExperimentalKwasmApi
 @InternalKwasmApi
-public fun snapshotSha256(input: ByteArray): ByteArray = Sha256().apply { update(input) }.finish()
+public fun sha256(input: ByteArray): ByteArray = Sha256().apply { update(input) }.finish()
 
 private class Sha256 {
     private val state = uintArrayOf(

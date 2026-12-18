@@ -81,14 +81,14 @@ public class Module internal constructor(
     public val customSections: List<CustomSection> = customSections.frozen()
     private val encodedModule: ByteArray = originalBytes
 
-    // Encoded bytes never change. Avoid hashing them for modules that never use snapshots.
-    private val snapshotDigest: ByteArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        io.heapy.kwasm.snapshotSha256(encodedModule)
+    // Validation and lowering can run without computing a digest.
+    private val encodedDigest: ByteArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        sha256(encodedModule)
     }
 
     /** The digest is shared across stores. Only a detached copy may leave the module. */
     @io.heapy.kwasm.InternalKwasmApi
-    public fun encodedSha256(): ByteArray = snapshotDigest.copyOf()
+    public fun encodedSha256(): ByteArray = encodedDigest.copyOf()
 
     /** A defensive copy of the exact bytes used to create this module. */
     public fun encodedBytes(): ByteArray = encodedModule.copyOf()

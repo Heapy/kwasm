@@ -21,6 +21,11 @@ fall back to on-demand lowering.
 
 ## Current pipeline
 
+The [binary](src/io/heapy/kwasm/binary) package decodes, validates and hashes
+modules. [IR](src/io/heapy/kwasm/ir) depends on it. Both compile with just the
+Kotlin standard library and kwasm opt-in annotations. Keep linking, coroutine
+suspension and mutable execution state on the runtime side of this boundary.
+
 1. Validation checks typed source instructions. The validator and IR share
    [numeric signatures and trap flags](src/io/heapy/kwasm/binary/NumericOperators.kt).
 2. [Lowering](src/io/heapy/kwasm/ir/ExecutableBody.kt) keeps one 64-bit word per
