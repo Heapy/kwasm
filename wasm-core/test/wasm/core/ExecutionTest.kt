@@ -181,7 +181,7 @@ class ExecutionTest {
                 "value",
                 listOf(
                     Value.Ref.Gc(
-                        StructObject(importedInstance, typeIndex = 0, fields = mutableListOf()),
+                        importedInstance.newStruct(0, defaults = true),
                     ),
                 ),
             ),

@@ -274,6 +274,11 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         }
     }
 
+    fun visitReferences(trace: HeapTrace) {
+        val slots = objects ?: return
+        for (i in 0 until size) if (tags[i] == OBJECT) trace.value(slots[i])
+    }
+
     fun last(): Value = valueAt(checkedLastIndex())
 
     operator fun get(index: Int): Value {

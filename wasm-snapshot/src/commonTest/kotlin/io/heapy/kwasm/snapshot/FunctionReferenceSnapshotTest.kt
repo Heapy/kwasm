@@ -1,6 +1,8 @@
 package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ArrayObject
+import io.heapy.kwasm.GcArrayElements
+import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.GuestException
 import io.heapy.kwasm.HostImport
 import io.heapy.kwasm.Instance
@@ -106,7 +108,9 @@ class FunctionReferenceSnapshotTest {
         val source = Instance(store(), module, imports())
         val reference = Value.Ref.Func(1, source)
         source.globals[2].set(Value.Ref.Exn(GuestException(source.tags[0], listOf(reference), tagIndex = 0)))
-        source.globals[3].set(Value.Ref.Gc(ArrayObject(source, 2, mutableListOf(reference))))
+        val elements = GcArrayElements((module.types[2] as ArrayType).field.storage, 1)
+        elements[0] = reference
+        source.globals[3].set(Value.Ref.Gc(ArrayObject(source, 2, elements)))
         val bytes = capture(source, "park")
         val restored = KwasmSnapshot.restore(bytes, module, store(), imports { })
         val exception = checkNotNull((restored.globals[2].value as Value.Ref.Exn).value)

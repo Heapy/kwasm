@@ -142,9 +142,11 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 `[EXEC-7]` Tail calls MUST reuse/replace the current heap frame (O(1) space per tail call).
 
-`[EXEC-8]` GC: precise collection of guest GC objects is delegated to the host GC (guest objects are host objects); `i31ref` MUST be unboxed. Weak/finalization semantics: none in v1 (matches core GC MVP).
+`[EXEC-8]` The host GC reclaims guest objects. The runtime MUST store numeric arrays in primitive storage and keep `i31ref` unboxed on the operand stack. Guest weak references and finalization are outside the current scope.
 
 `[EXEC-9]` Determinism switch `canonicalizeNaNs: Boolean` (default `false`; forced `true` when snapshots are enabled) — all f32/f64 results with NaN payloads are canonicalized as in the deterministic profile guidance of the core spec.
+
+`[EXEC-10]` A finite `ExecutionLimits.maxGcHeapBytes` MUST bound the reachable guest arrays, structs and exceptions across the store using the [portable charge model](README.md#wasmgc-memory-and-reference-lifetime). Aliases and cycles count once. Allocation beyond this limit traps with `GC_HEAP_EXHAUSTED`. Embedders can inspect live and cumulative allocations while execution is idle or parked.
 
 ### 5.4 Suspension, cancellation, fuel `[SUSP]`
 

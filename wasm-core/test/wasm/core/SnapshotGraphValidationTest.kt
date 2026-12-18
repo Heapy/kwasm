@@ -24,18 +24,20 @@ class SnapshotGraphValidationTest {
         values.toList(), emptyList(), null, 0, 1,
     )
 
-    private fun link(child: Value) = Value.Ref.Gc(StructObject(null, 0, mutableListOf(child)))
+    private fun link(child: Value) = Value.Ref.Gc(
+        StructObject(null, 0, GcStructFields(module.types[0] as StructType).apply { this[0] = child }),
+    )
 
     @Test
     fun deepFailureKeepsTheRootAndLastEdgeInABoundedMessage() {
-        var root = link(Value.I32(42))
+        var root = link(Value.Ref.Extern(42))
         repeat(512) { root = link(root) }
         val error = assertFailsWith<SnapshotStateException> {
             instance.rebindAndValidateSnapshotGraph(snapshot(Value.I32(0), root))
         }
         val message = error.message.orEmpty()
         assertContains(message, "value stack slot 1")
-        assertContains(message, "field 0 has i32")
+        assertContains(message, "field 0 has (ref null extern)")
         assertTrue(message.length < 512, "diagnostic length was ${message.length}")
     }
 

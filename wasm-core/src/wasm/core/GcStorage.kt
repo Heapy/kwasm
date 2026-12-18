@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
@@ -338,4 +339,41 @@ public class GcStructFields @InternalKwasmApi constructor(type: StructType) : Gc
         words!![offset] = value.bytes.readDoubleWord(0)
         words[offset + 1] = value.bytes.readDoubleWord(8)
     }
+}
+
+internal fun Instance.newStruct(typeIndex: Int, defaults: Boolean, constants: List<Value>? = null): StructObject {
+    val type = module.types[typeIndex] as StructType
+    store.gcHeap.reserve(GcHeapCost.struct(type), this, constants)
+    val fields = GcStructFields(type)
+    if (defaults) {
+        for (index in type.layout.referenceIndices) {
+            val storage = type.fields[index].storage as StorageType.Value
+            fields.putReference(index, zeroOf(storage.type, module) as Value.Ref)
+        }
+    }
+    val struct = StructObject(this, typeIndex, fields)
+    store.config.listener?.onStructAllocated(type)
+    return struct
+}
+
+internal fun Instance.newArray(
+    typeIndex: Int,
+    size: Int,
+    defaults: Boolean = false,
+    constants: List<Value>? = null,
+): ArrayObject {
+    val type = module.types[typeIndex] as ArrayType
+    val storage = type.field.storage
+    store.config.limits.checkedArrayLength(size)
+    if (size > Int.MAX_VALUE / 16 && storage.slotKind() == SlotKind.V128) {
+        throw ExecutionTrap(TrapKind.ARRAY_TOO_LARGE)
+    }
+    store.gcHeap.reserve(GcHeapCost.array(storage, size), this, constants)
+    val elements = GcArrayElements(storage, size)
+    if (defaults && !elements.isNumeric) {
+        elements.fill(zeroOf((storage as StorageType.Value).type, module))
+    }
+    val array = ArrayObject(this, typeIndex, elements)
+    store.config.listener?.onArrayAllocated(type, size)
+    return array
 }

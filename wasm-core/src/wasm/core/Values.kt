@@ -107,18 +107,18 @@ public sealed class GcObject(owner: Instance?, public val typeIndex: Int) {
     public fun belongsTo(instance: Instance): Boolean = owner === instance.gcOwner
 }
 
-@io.heapy.kwasm.ExperimentalKwasmApi
-public class StructObject(
+@ExperimentalKwasmApi
+public class StructObject @InternalKwasmApi constructor(
     owner: Instance?,
     typeIndex: Int,
-    public val fields: MutableList<Value>,
+    public val fields: GcStructFields,
 ) : GcObject(owner, typeIndex)
 
-@io.heapy.kwasm.ExperimentalKwasmApi
-public class ArrayObject(
+@ExperimentalKwasmApi
+public class ArrayObject @InternalKwasmApi constructor(
     owner: Instance?,
     typeIndex: Int,
-    public val elements: MutableList<Value>,
+    public val elements: GcArrayElements,
 ) : GcObject(owner, typeIndex)
 
 /** Guest exception payload coupled to its nominal cross-module tag identity. */

@@ -1,8 +1,10 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.StructType
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.minusAssign
@@ -61,22 +63,22 @@ public enum class CheckpointMode {
 }
 
 /** Guest-owned execution ceilings. */
-@OptIn(ExperimentalVersionOverloading::class)
 @io.heapy.kwasm.ExperimentalKwasmApi
 public data class ExecutionLimits(
     public val maxFrames: Int = 65_536,
     public val maxValueStackSlots: Int = 1_048_576,
     /** Maximum length of one guest GC array, measured in elements regardless of storage type. */
-    @IntroducedAt("0.1.0")
     public val maxGcArrayElements: Int = 10_000_000,
     /** Live parameters and declared locals across all guest frames, separate from the operand stack. */
-    @IntroducedAt("0.1.1")
     public val maxLocalStackSlots: Int = 1_048_576,
+    /** Store-wide reachable WasmGC data and exception budget in logical bytes. */
+    public val maxGcHeapBytes: Long = Long.MAX_VALUE,
 ) {
     init {
         require(maxFrames > 0) { "maxFrames must be positive" }
         require(maxValueStackSlots > 0) { "maxValueStackSlots must be positive" }
         require(maxLocalStackSlots >= 0) { "maxLocalStackSlots must be non-negative" }
+        require(maxGcHeapBytes >= 0) { "maxGcHeapBytes must be non-negative" }
         require(maxGcArrayElements >= 0) { "maxGcArrayElements must be non-negative" }
     }
 }
@@ -139,6 +141,9 @@ public enum class StoreStatus {
 /** Optional low-overhead execution observer. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public interface ExecutionListener {
+    /** Includes constant initializers. Restores and references received from the host are excluded. */
+    public fun onArrayAllocated(type: ArrayType, length: Int) {}
+    public fun onStructAllocated(type: StructType) {}
     public fun onCallStarted(instance: Instance, functionIndex: Int, arguments: List<Value>) {}
     public fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {}
     public fun onCallFinished(instance: Instance, functionIndex: Int, results: List<Value>) {}
@@ -398,6 +403,7 @@ public class Store(
     public val hasRestoredExecution: Boolean get() = restoredInstance != null
 
     private val statusState = MutableStateFlow(StoreStatus.Idle)
+    internal val gcHeap = GcHeap(this)
     private val ownedInstances = mutableListOf<Instance>()
     private val hostSnapshotParticipants = mutableListOf<RegisteredHostSnapshotParticipant>()
     private val executionGate = StoreExecutionGate()
@@ -471,6 +477,30 @@ public class Store(
     public fun cancel() {
         controller.signals.cancelStore()
         scope.cancel("kwasm store lifetime ended")
+    }
+
+    /** Trace this store while idle or parked. This does not trigger a host GC. */
+    public fun gcHeapStats(): GcHeapStats {
+        check(executionGate.tryAcquireCapture()) { "guest execution must be parked before heap inspection" }
+        try {
+            return gcHeap.stats()
+        } finally {
+            executionGate.releaseCapture()
+        }
+    }
+
+    internal fun visitHeapRoots(trace: HeapTrace, replacing: Instance? = null) {
+        for (instance in ownedInstances) {
+            if (instance !== replacing) trace.instance(instance, replacing)
+        }
+        if (replacing != null) return
+        valueStack.visitReferences(trace)
+        localStack.visitReferences(trace)
+        for (i in 0 until frames.size) {
+            val controls = frames[i].controls
+            for (j in 0 until controls.size) trace.exception(controls[j].caughtException)
+        }
+        currentPendingImport?.let { trace.values(it.arguments()) }
     }
 
     internal fun register(instance: Instance) {
@@ -1030,6 +1060,7 @@ public class Store(
         statusState.value = StoreStatus.Paused
         controller.awaitResume()
         ensureInvocationActive()
+        gcHeap.checkBoundary()
         statusState.value = StoreStatus.Running
     }
 
@@ -1044,6 +1075,7 @@ public class Store(
                 statusState.value = StoreStatus.WaitingForFuel
                 controller.awaitFuel(requiredFuel)
                 ensureInvocationActive()
+                gcHeap.checkBoundary()
                 statusState.value = StoreStatus.Running
             }
         }
@@ -1548,6 +1580,7 @@ public class Store(
         requireOwned(instance)
         requireRestoreTarget()
         instance.rebindAndValidateSnapshotGraph(snapshot)
+        gcHeap.validateRestore(instance, snapshot)
         return validateRuntimeSnapshot(instance, snapshot)
     }
 

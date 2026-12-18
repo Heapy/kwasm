@@ -62,7 +62,7 @@ class LocalStackLimitsTest {
         assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, target) }
         assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, module, store(5), imports()) }
 
-        val encodedLimit = sectionPayloadOffset(bytes, 1) + 8
+        val encodedLimit = sectionPayloadOffset(bytes, 1) + 12
         assertEquals(4, bytes[encodedLimit].toInt())
         val forged = bytes.copyOf().apply { this[encodedLimit] = 3 }
         assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(forged, target) }
@@ -77,7 +77,7 @@ class LocalStackLimitsTest {
             assertFailsWith<SnapshotFormatException> { SnapshotBinary.decode(invalid, null, SnapshotLimits()) }
         }
         // A limit of one is valid in isolation, but too small for each of these stacks.
-        for (offset in listOf(configuration, configuration + 4, configuration + 8)) {
+        for (offset in listOf(configuration, configuration + 4, configuration + 12)) {
             val invalid = bytes.copyOf().apply {
                 fill(0, offset, offset + 4)
                 this[offset] = 1

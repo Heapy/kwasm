@@ -1,6 +1,10 @@
 package io.heapy.kwasm.tck
 
 import io.heapy.kwasm.ArrayObject
+import io.heapy.kwasm.GcArrayElements
+import io.heapy.kwasm.GcStructFields
+import io.heapy.kwasm.binary.StorageType
+import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
@@ -132,8 +136,8 @@ class HarnessTest {
 
     @Test
     fun omittedReferenceResultsCheckNonNullShapeAndExplicitIdentitiesAreExact() {
-        val array = Value.Ref.Gc(ArrayObject(null, 0, mutableListOf()))
-        val struct = Value.Ref.Gc(StructObject(null, 1, mutableListOf()))
+        val array = Value.Ref.Gc(ArrayObject(null, 0, GcArrayElements(StorageType.I8, 0)))
+        val struct = Value.Ref.Gc(StructObject(null, 1, GcStructFields(StructType(emptyList()))))
         val i31 = Value.Ref.I31(24)
         val external = Value.Ref.Extern(7)
         val internal = Value.Ref.AnyExtern(external)

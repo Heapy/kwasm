@@ -113,6 +113,7 @@ public class Instance private constructor(
 
     private fun initializeState() {
         try {
+            store.gcHeap.checkBoundary(initializing = this)
             initializeGlobals()
             initializeTables()
             initializeDataSegments()
@@ -257,20 +258,32 @@ public class Instance private constructor(
                     // an imported table remain visible after instantiation
                     // fails, but a failing segment must not leave a partial
                     // prefix behind.
-                    val values = seg.exprs.map { expr ->
-                        evaluator.evalRef(expr, seg.activeType ?: FuncRefType)
-                    }
+                    val values = evaluateElementRoots(segmentIndex, seg, seg.activeType ?: FuncRefType, evaluator)
+                    elementSegments[segmentIndex] = emptyArray()
                     values.forEachIndexed { i, refValue ->
                         table.set((offset + i.toULong()).toInt(), refValue)
                     }
                 }
                 is ElementMode.Passive -> {
-                    elementSegments[segmentIndex] = evaluateElements(seg, mode, evaluator)
+                    evaluateElementRoots(segmentIndex, seg, mode.type, evaluator)
                 }
                 // Active and declarative segments remain empty after instantiation.
                 is ElementMode.Declarative -> Unit
             }
         }
+    }
+
+    // Keep the initialized prefix visible to a pressure trace during the next constant expression.
+    private fun evaluateElementRoots(
+        index: Int,
+        segment: ElementSegment,
+        type: RefType,
+        evaluator: ConstExprEvaluator,
+    ): Array<Value.Ref> {
+        val values = Array<Value.Ref>(segment.exprs.size) { Value.NULL_GC }
+        elementSegments[index] = values
+        for (i in values.indices) values[i] = evaluator.evalRef(segment.exprs[i], type)
+        return values
     }
 
     private fun evaluateElements(
@@ -583,7 +596,11 @@ public class Instance private constructor(
                                         "type ${objectValue.typeIndex} has ${type.fields.size}",
                                 )
                             }
-                            objectValue.fields.forEachIndexed { index, raw ->
+                            if (!objectValue.fields.hasLayoutOf(type)) {
+                                throw SnapshotStateException("$location has an incompatible struct layout")
+                            }
+                            for (index in type.layout.referenceIndices) {
+                                val raw = objectValue.fields.reference(index)
                                 val fieldValue = raw.bindSnapshotFunction(this)
                                 if (fieldValue !== raw) objectValue.fields[index] = fieldValue
                                 val expected = type.fields[index].storage.snapshotValueType()
@@ -605,6 +622,10 @@ public class Instance private constructor(
                                 ?: throw SnapshotStateException(
                                     "$location refers to non-array type ${objectValue.typeIndex}",
                                 )
+                            if (objectValue.elements.storage != type.field.storage) {
+                                throw SnapshotStateException("$location has incompatible array storage")
+                            }
+                            if (objectValue.elements.isNumeric) continue
                             val expected = type.field.storage.snapshotValueType()
                             objectValue.elements.forEachIndexed { index, raw ->
                                 val element = raw.bindSnapshotFunction(this)

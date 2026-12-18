@@ -206,6 +206,7 @@ suspend fun add(wasmBytes: ByteArray): Int {
                 maxValueStackSlots = 262_144,
                 maxLocalStackSlots = 262_144,
                 maxGcArrayElements = 1_000_000,
+                maxGcHeapBytes = 32L * 1024 * 1024,
             ),
             checkpointInterval = 4_096,
             fuelEnabled = true,
@@ -253,10 +254,12 @@ Tail calls release the previous frame before reserving locals for the next
 one. Snapshot restore requires the same limits.
 
 The per-array limit defaults to 10,000,000 elements. A larger guest GC
-allocation traps with `ARRAY_TOO_LARGE`. Constant-expression failures are
-reported as instantiation failures. Snapshot restore requires the same
-limit. This setting bounds each array individually. The guest can still
-allocate many arrays.
+allocation traps with `ARRAY_TOO_LARGE`. Set `maxGcHeapBytes` to cap the
+reachable WasmGC graph across **all instances in the store**. It defaults
+to `Long.MAX_VALUE` (unlimited). A request that still exceeds the budget
+after tracing live objects traps with `GC_HEAP_EXHAUSTED`. A trap during
+constant evaluation causes instantiation to fail. Restore requires matching
+limits and checks the graph that would remain after replacing the target.
 
 If pause requests overlap, the guest stays parked until the newest handle
 resumes. A new handle can observe a guest that is already parked.
@@ -270,9 +273,51 @@ imports, fuel waits and pauses wake up. A blocking host operation must
 cooperate with cancellation to stop promptly. Once the store lifetime ends,
 use a fresh store to restore a snapshot.
 
-Cancellation deliberately poisons a store. After a timeout or cancelled
-invocation, discard the instance/store pair or restore a compatible snapshot;
-do not retry the same store.
+Cancelling an invocation poisons the store. Discard the instance and its
+store or restore a compatible snapshot before executing more guest code.
+
+### WasmGC memory and reference lifetime
+
+Call `store.gcHeapStats()` when the store is idle or parked to get
+`liveBytes`, counts of reachable arrays, structs and exceptions, and the
+cumulative `allocatedObjects` and `allocatedBytes` from guest execution
+and initialization. Restored and imported objects count toward the live
+budget. Only new guest allocations increase the cumulative counters.
+To count the types and lengths being allocated, implement
+`ExecutionListener.onStructAllocated` and `onArrayAllocated` and pass the
+listener to `StoreConfig`.
+
+| Guest data | Logical charge |
+| --- | --- |
+| Each array, struct or exception | 16 bytes, including empty objects |
+| Numeric array elements | 1, 2, 4, 8 or 16 bytes each, according to storage type |
+| Reference array elements | 8 bytes each |
+| Struct fields | 8 bytes each, or 16 for a vector |
+| Exception arguments | 16 bytes each |
+
+For example, an array of five million `i64` elements costs 40,000,016
+bytes. With a 64 MiB limit, keeping the array in a global while allocating
+a second one traps. Clear the global and drop the last reference first,
+and both allocations can succeed. The store then reports 80,000,032
+cumulative bytes and 40,000,016 live bytes while it holds the second array.
+
+These portable charges exclude host object headers, opaque host resources,
+linear memory, tables, stack buffers and the cost of tracing. They cannot
+predict process memory or host GC pauses. A finite budget adds a traversal
+on guest entry, return from host code, resumption and allocation pressure.
+If the host writes a reference directly into a table or global, the runtime
+checks the graph at the next execution boundary. Explicit inspection also
+traces the graph. The walk follows guest references from
+tables, globals, element segments, stacks, caught exceptions and pending
+imports. It counts aliases and cycles once and skips numeric array payloads.
+
+The store keeps its instances alive. A plain exported array or struct keeps
+its data and type information, with no back-reference to the whole instance.
+A function reference or a host payload inside that graph can still retain
+the instance. A value held only by the host stops counting against the
+store until it comes back into the guest. Release host handles when their
+owning request, UI or plugin ends. Use a fresh store for an independent
+lifetime.
 
 ### Host globals and tables
 

@@ -37,8 +37,8 @@ class ExternalReferenceTest {
         val interpreter = Interpreter()
         suspend fun convert(index: Int, ref: Value): Value =
             interpreter.invoke(instance, index, listOf(ref)).single()
-        val struct = Value.Ref.Gc(StructObject(instance, 0, mutableListOf()))
-        val array = Value.Ref.Gc(ArrayObject(instance, 1, mutableListOf()))
+        val struct = Value.Ref.Gc(instance.newStruct(0, defaults = true))
+        val array = Value.Ref.Gc(instance.newArray(1, 0))
         for (ref in listOf(struct, array, Value.Ref.I31(-1), Value.Ref.I31(0))) {
             val external = convert(0, ref)
             assertIs<Value.Ref.Host>(external)

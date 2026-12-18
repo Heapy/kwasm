@@ -43,7 +43,7 @@ class TableReferenceTypeTest {
         assertEquals(Value.NULL_GC, Value.NULL_EXTERN.internalizeExtern())
         for (invalid in listOf(
             Value.NULL_EXTERN, Value.Ref.Host(null), Value.Ref.Extern(-2), Value.Ref.Func(1),
-            Value.NULL_FUNC, guest, Value.NULL_GC, Value.Ref.Gc(StructObject(null, 0, mutableListOf())),
+            Value.NULL_FUNC, guest, Value.NULL_GC, Value.Ref.Gc(StructObject(null, 0, GcStructFields(StructType(emptyList())))),
             Value.NULL_EXN, externalized, Value.Ref.AnyExtern(token),
         )) {
             assertFailsWith<IllegalArgumentException>(invalid.toString()) { Value.Ref.AnyExtern(invalid) }
@@ -53,8 +53,8 @@ class TableReferenceTypeTest {
     @Test
     fun abstractTableTypesEnforceTheReferenceHierarchy() {
         val owner = Instance(gcOwnerModule())
-        val struct = Value.Ref.Gc(StructObject(owner, 0, mutableListOf()))
-        val array = Value.Ref.Gc(ArrayObject(owner, 1, mutableListOf()))
+        val struct = Value.Ref.Gc(owner.newStruct(0, defaults = true))
+        val array = Value.Ref.Gc(owner.newArray(1, 0))
         val exception = Value.Ref.Exn(
             GuestException(TagInstance(FuncType(emptyList(), emptyList())), emptyList()),
         )
@@ -156,16 +156,16 @@ class TableReferenceTypeTest {
             module,
         )
 
-        val derived = Value.Ref.Gc(StructObject(owner, 2, mutableListOf()))
+        val derived = Value.Ref.Gc(owner.newStruct(2, defaults = true))
         baseTable.set(0, derived)
         assertEquals(derived, baseTable.get(0))
         baseTable.set(0, Value.NULL_GC)
 
         assertWrongType {
-            baseTable.set(0, Value.Ref.Gc(ArrayObject(owner, 1, mutableListOf())))
+            baseTable.set(0, Value.Ref.Gc(owner.newArray(1, 0)))
         }
         val equivalentForeign =
-            Value.Ref.Gc(StructObject(foreignOwner, 2, mutableListOf()))
+            Value.Ref.Gc(foreignOwner.newStruct(2, defaults = true))
         baseTable.set(0, equivalentForeign)
         assertEquals(equivalentForeign, baseTable.get(0))
 
@@ -200,7 +200,7 @@ class TableReferenceTypeTest {
     fun growAndSnapshotRestoreCannotBypassElementTyping() {
         val table = table(StructRefType, maximum = 3u)
         val owner = Instance(gcOwnerModule())
-        val struct = Value.Ref.Gc(StructObject(owner, 0, mutableListOf()))
+        val struct = Value.Ref.Gc(owner.newStruct(0, defaults = true))
 
         assertWrongType { table.grow(0, Value.Ref.I31(2)) }
         assertWrongType { table.grow(1, Value.Ref.I31(2)) }

@@ -1,6 +1,10 @@
 package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ArrayObject
+import io.heapy.kwasm.GcArrayElements
+import io.heapy.kwasm.GcStructFields
+import io.heapy.kwasm.binary.ArrayType
+import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.ExecutionListener
 import io.heapy.kwasm.FuelExhaustionPolicy
@@ -1066,12 +1070,12 @@ class SnapshotTest {
         val module = Module.decode(graphModuleBytes())
         val sourceStore = snapshotStore()
         val source = Instance(sourceStore, module, ResolvedImports())
-        val structFields = mutableListOf<Value>()
-        val arrayElements = mutableListOf<Value>()
+        val structFields = GcStructFields(module.types[0] as StructType)
+        val arrayElements = GcArrayElements((module.types[1] as ArrayType).field.storage, 1)
         val struct = StructObject(source, 0, structFields)
         val array = ArrayObject(source, 1, arrayElements)
-        structFields += Value.Ref.Gc(array)
-        arrayElements += Value.Ref.Gc(struct)
+        structFields[0] = Value.Ref.Gc(array)
+        arrayElements[0] = Value.Ref.Gc(struct)
         val exception = GuestException(
             source.tags.single(),
             listOf(Value.Ref.Gc(struct)),
@@ -1161,6 +1165,7 @@ class SnapshotTest {
                 encoded,
                 hooks,
                 SnapshotLimits(maxReferenceNesting = 0),
+                module = module,
             )
         }
 
@@ -1226,7 +1231,9 @@ class SnapshotTest {
     fun externalizedGuestReferencesRemainPartOfTheGraphWithoutHostHooks() {
         val module = Module.decode(graphModuleBytes())
         val source = Instance(snapshotStore(), module, ResolvedImports())
-        val reference = Value.Ref.Gc(StructObject(source, 0, mutableListOf(Value.NULL_GC)))
+        val reference = Value.Ref.Gc(StructObject(source, 0, GcStructFields(module.types[0] as StructType).apply {
+            this[0] = Value.NULL_GC
+        }))
 
         fun encode(box: Value.Ref, alias: Value.Ref = Value.NULL_GC): ByteArray = SnapshotBinary.encode(
             source,
@@ -1710,7 +1717,7 @@ class SnapshotTest {
 
     private companion object {
         const val GOLDEN_SUSPENDED_SNAPSHOT_SHA256: String =
-            "09d1c73b9c5fda0dffcc147611fab8428808cf95a9d4cf32e8ea80f3be9c9b34"
+            "2c089066db7cae27b595058cf763a4398897f098fe044ab263656380d668211a"
     }
 
     /**

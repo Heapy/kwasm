@@ -64,6 +64,7 @@ public enum class TrapKind(public val specMessage: String) {
     OUT_OF_FUEL("out of fuel"),
     UNREACHABLE_PARENT("unreachable parent"),
     ARRAY_TOO_LARGE("array too large"),
+    GC_HEAP_EXHAUSTED("guest heap exhausted"),
 }
 
 /**
@@ -75,7 +76,7 @@ public enum class TrapKind(public val specMessage: String) {
 @io.heapy.kwasm.ExperimentalKwasmApi
 public sealed class WasmTrap(
     public val kind: TrapKind,
-    detail: String? = null,
+    internal val detail: String? = null,
     public val functionIndex: Int? = null,
     public val functionName: String? = null,
     public val guestStack: List<GuestStackFrame> = emptyList(),

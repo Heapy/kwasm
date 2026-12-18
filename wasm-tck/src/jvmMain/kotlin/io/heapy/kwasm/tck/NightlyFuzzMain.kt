@@ -1540,6 +1540,7 @@ internal fun canonicalTrap(kind: TrapKind): String =
         TrapKind.NULL_REFERENCE -> "null_reference"
         TrapKind.CAST_FAILURE -> "cast_failure"
         TrapKind.ARRAY_OUT_OF_BOUNDS -> "array_out_of_bounds"
+        TrapKind.GC_HEAP_EXHAUSTED -> "gc_heap_exhausted"
         TrapKind.ARRAY_TOO_LARGE -> "array_too_large"
         // Wasmtime reports "undefined element: out of bounds table access"
         // for both call_indirect and table.get. A null slot is a distinct trap.
@@ -1571,6 +1572,7 @@ private fun canonicalTrap(diagnostic: String): String? =
         "null function reference" in diagnostic -> "null_function_reference"
         "null reference" in diagnostic -> "null_reference"
         "cast failure" in diagnostic -> "cast_failure"
+        "guest heap exhausted" in diagnostic -> "gc_heap_exhausted"
         "array too large" in diagnostic -> "array_too_large"
         "out of bounds array access" in diagnostic ||
             "array out of bounds" in diagnostic -> "array_out_of_bounds"

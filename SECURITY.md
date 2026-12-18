@@ -70,12 +70,15 @@ filesystem access grants that authority to the guest by design.
 
 ## Resource exhaustion and process isolation
 
-Fuel, validation limits, stack limits, and coroutine deadlines reduce denial
+Fuel, validation limits, stack limits, WasmGC budgets and coroutine deadlines reduce denial
 of service, but they are cooperative in-process controls. They do not form a
 hard CPU, memory, or multi-tenant boundary:
 
 - checkpoints occur at defined VM safe points, not at every host CPU cycle;
 - allocations for module/runtime state consume the containing process;
+- `ExecutionLimits.maxGcHeapBytes` defaults to unlimited and covers logical
+  live guest data only. Host-only references, native buffers, linear memory,
+  temporary allocations, and host garbage collection need separate budgets;
 - a trusted host import can block a thread, ignore cancellation, or allocate
   without VM accounting;
 - an implementation defect can crash or stall the application even when it

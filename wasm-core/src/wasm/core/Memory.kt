@@ -196,6 +196,10 @@ public class TableInstance(
         }
     }
 
+    internal fun visitReferences(trace: HeapTrace) {
+        for (i in 0 until size) trace.value(entries[i])
+    }
+
     public fun get(i: Int): Value.Ref {
         if (i < 0 || i >= size) throw ExecutionTrap.oobTable(i, size)
         val value = entries[i]
@@ -320,6 +324,8 @@ public class GlobalInstance(
             "a global with concrete type ${type.type} requires its defining module and type"
         }
     }
+
+    internal val heapReference: Value.Ref? get() = stored as? Value.Ref
 
     public val value: Value
         get() = checkNotNull(stored) { "global ${type.type} has not been initialized" }.copyVector()

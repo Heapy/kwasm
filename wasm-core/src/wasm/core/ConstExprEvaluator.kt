@@ -1,13 +1,10 @@
 package io.heapy.kwasm
 
-import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.RefType
-import io.heapy.kwasm.binary.StorageType
-import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.ValType
 
 /**
@@ -71,75 +68,22 @@ public class ConstExprEvaluator(private val instance: Instance) {
 
     private fun evalGc(instruction: Gc, stack: ArrayDeque<Value>) {
         when (instruction.subOpcode) {
-            0 -> {
-                val type = structType(instruction.firstIndex)
-                val fields = MutableList<Value>(type.fields.size) { Value.I32(0) }
-                for (index in type.fields.indices.reversed()) {
-                    fields[index] = coerceStoredValue(
-                        type.fields[index].storage,
-                        stack.removeLast(),
-                    )
+            0, 1 -> {
+                val defaults = instruction.subOpcode == 1
+                val struct = instance.newStruct(instruction.firstIndex, defaults, stack)
+                if (!defaults) {
+                    for (i in struct.fields.indices.reversed()) struct.fields[i] = stack.removeLast()
                 }
-                stack.addLast(
-                    Value.Ref.Gc(
-                        StructObject(instance, instruction.firstIndex, fields),
-                    ),
-                )
+                stack.addLast(Value.Ref.Gc(struct))
             }
-            1 -> {
-                val type = structType(instruction.firstIndex)
-                val fields = type.fields.map {
-                    defaultStorageValue(it.storage)
-                }.toMutableList()
-                stack.addLast(
-                    Value.Ref.Gc(
-                        StructObject(instance, instruction.firstIndex, fields),
-                    ),
-                )
-            }
-            6 -> {
-                val type = arrayType(instruction.firstIndex)
-                val length = instance.store.config.limits.checkedArrayLength(stack.removeLastI32())
-                val initial = coerceStoredValue(type.field.storage, stack.removeLast())
-                stack.addLast(
-                    Value.Ref.Gc(
-                        ArrayObject(
-                            instance,
-                            instruction.firstIndex,
-                            MutableList(length) { initial },
-                        ),
-                    ),
-                )
-            }
-            7 -> {
-                val type = arrayType(instruction.firstIndex)
-                val length = instance.store.config.limits.checkedArrayLength(stack.removeLastI32())
-                val initial = defaultStorageValue(type.field.storage)
-                stack.addLast(
-                    Value.Ref.Gc(
-                        ArrayObject(
-                            instance,
-                            instruction.firstIndex,
-                            MutableList(length) { initial },
-                        ),
-                    ),
-                )
-            }
-            8 -> {
-                val type = arrayType(instruction.firstIndex)
-                val count = instance.store.config.limits.checkedArrayLength(instruction.count)
-                val elements = MutableList<Value>(count) { Value.I32(0) }
-                for (index in elements.indices.reversed()) {
-                    elements[index] = coerceStoredValue(
-                        type.field.storage,
-                        stack.removeLast(),
-                    )
+            6, 7, 8 -> {
+                val length = if (instruction.subOpcode == 8) instruction.count else stack.removeLastI32()
+                val array = instance.newArray(instruction.firstIndex, length, defaults = instruction.subOpcode == 7, constants = stack)
+                when (instruction.subOpcode) {
+                    6 -> array.elements.fill(stack.removeLast())
+                    8 -> for (i in array.elements.indices.reversed()) array.elements[i] = stack.removeLast()
                 }
-                stack.addLast(
-                    Value.Ref.Gc(
-                        ArrayObject(instance, instruction.firstIndex, elements),
-                    ),
-                )
+                stack.addLast(Value.Ref.Gc(array))
             }
             26 -> stack.addLast((stack.removeLast() as Value.Ref).internalizeExtern())
             27 -> stack.addLast((stack.removeLast() as Value.Ref).externalizeAny())
@@ -151,25 +95,6 @@ public class ConstExprEvaluator(private val instance: Instance) {
                 "non-constant GC instruction 0xfb/${instruction.subOpcode}",
             )
         }
-    }
-
-    private fun structType(index: Int): StructType =
-        instance.module.types.getOrNull(index) as? StructType
-            ?: throw IllegalArgumentException("constant expression type $index is not a struct")
-
-    private fun arrayType(index: Int): ArrayType =
-        instance.module.types.getOrNull(index) as? ArrayType
-            ?: throw IllegalArgumentException("constant expression type $index is not an array")
-
-    private fun defaultStorageValue(storage: StorageType): Value = when (storage) {
-        StorageType.I8, StorageType.I16 -> Value.I32(0)
-        is StorageType.Value -> zeroOf(storage.type, instance.module)
-    }
-
-    private fun coerceStoredValue(storage: StorageType, value: Value): Value = when (storage) {
-        StorageType.I8 -> Value.I32(value.asI32() and 0xFF)
-        StorageType.I16 -> Value.I32(value.asI32() and 0xFFFF)
-        is StorageType.Value -> value
     }
 
     private fun ArrayDeque<Value>.removeLastI32(): Int = (removeLast() as Value.I32).v
