@@ -20,7 +20,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
@@ -35,7 +34,6 @@ class ExecutableBodyTest {
             Instr.Gc(0), Instr.FcIndex(0x0FFC, 0), Instr.FcIndex(0x07FC, 0),
         ))
         val ir = ExecutableBody(source)
-        assertSame(source.id, ir.id)
         assertEquals(source.size, ir.size)
         for (pc in source.indices) {
             assertEquals(ir[pc], null.operation(source, pc))

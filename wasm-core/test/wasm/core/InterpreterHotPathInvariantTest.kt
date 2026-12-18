@@ -73,7 +73,7 @@ class InterpreterHotPathInvariantTest {
         assertTrue(first === firstAfterOtherBody)
         val firstIr = assertNotNull(first.ir)
         val secondIr = assertNotNull(equalButDistinct.ir)
-        assertTrue(firstIr.id !== secondIr.id)
+        assertTrue(first.id !== equalButDistinct.id)
         body.indices.forEach { assertEquals(firstIr[it], secondIr[it]) }
         assertContentEquals(first.fusions, equalButDistinct.fusions)
         assertHotCodeIsAligned(body, first)
@@ -118,7 +118,7 @@ class InterpreterHotPathInvariantTest {
 
     @Test
     fun planCapacityBoundsBothObjectsAndBytesAndPreservesEarlierEntries() {
-        val planner = LinearCodePlanner(maxInstructions = 3, maxBodies = 2)
+        val planner = ExecutionCode(maxInstructions = 3, maxBodies = 2)
         val body = freezeInstructions(listOf(I32Const(7)))
         val first = planner.planFor(body)
         assertSame(EMPTY_BODY_PLAN, planner.planFor(freezeInstructions(List(3) { Instr.Nop })))
@@ -130,6 +130,26 @@ class InterpreterHotPathInvariantTest {
         assertEquals(1, planner.irBodies)
         assertEquals(1, planner.irInstructions)
         assertEquals(0, planner.fusionBytes)
+    }
+
+    @Test
+    fun planPagesDoNotConfuseModuleOrdinalsOrAllocateFromSparseSourceIds() {
+        val bodies = FrozenInstructions.Builder()
+        val low = bodies.freeze(listOf(I32Const(1)))
+        val collision = FrozenInstructions.Builder().freeze(listOf(I32Const(2)))
+        repeat(MAX_PLANNED_BODIES_PER_STORE) { bodies.freeze(emptyList()) }
+        val high = bodies.freeze(listOf(I32Const(3)))
+        val code = ExecutionCode(maxBodies = 3)
+        val plans = listOf(low, collision, high).map { code.planFor(it) }
+        assertEquals(3, code.stats().plannedBodies)
+        repeat(2) {
+            for ((index, body) in listOf(low, collision, high).withIndex()) {
+                val plan = code.planFor(body)
+                assertSame(plans[index], plan)
+                assertSame(body.id, plan.id)
+                assertEquals(index + 1, plan.ir!![0].immediate)
+            }
+        }
     }
 
     @Test

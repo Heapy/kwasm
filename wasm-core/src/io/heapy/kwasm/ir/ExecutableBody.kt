@@ -1,6 +1,5 @@
 package io.heapy.kwasm.ir
 
-import io.heapy.kwasm.binary.BodyId
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.numericSignature
@@ -11,9 +10,9 @@ import kotlin.jvm.JvmInline
  * at runtime exits. Wide literals, GC descriptors and structured control payloads borrow
  * the frozen source at that PC. No entry contains an instance or a host address.
  */
-internal class ExecutableBody(source: FrozenInstructions) {
-    val id: BodyId = source.id
-    private val words = LongArray(source.size) { lower(source[it]).bits }
+@JvmInline
+internal value class ExecutableBody private constructor(private val words: LongArray) {
+    constructor(source: FrozenInstructions) : this(LongArray(source.size) { lower(source[it]).bits })
     val size: Int get() = words.size
     operator fun get(pc: Int): IrInstruction = IrInstruction(words[pc])
 }

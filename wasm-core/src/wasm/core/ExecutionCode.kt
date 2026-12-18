@@ -18,27 +18,8 @@ public data class CodeCacheStats(
     public val i32ProgramAndScratchBytes: Int,
 )
 
-/** One store owns both the immutable code and the scratch space of its specializations. */
-internal class ExecutionCode {
-    private val planner = LinearCodePlanner()
-    val i32 = I32Specializer()
-    val expressionScratch = IntArray(MAX_LINEAR_I32_EXPRESSION_DEPTH)
-
-    fun planFor(body: List<Instr>): BodyPlan = planner.planFor(body)
-
-    fun stats(): CodeCacheStats = CodeCacheStats(
-        plannedBodies = planner.plannedBodies,
-        fusionBytes = planner.fusionBytes,
-        irBodies = planner.irBodies,
-        irBytes = planner.irInstructions * Long.SIZE_BYTES,
-        i32Candidates = i32.attempts,
-        i32Programs = i32.programs,
-        i32ProgramAndScratchBytes = i32.usedWords * Int.SIZE_BYTES,
-    )
-}
-
 /** Store-local decisions. Ineligible bodies need no extra cache entries. */
-internal class BodyPlan(val ir: ExecutableBody?) {
+internal class BodyPlan(val id: BodyId?, val ir: ExecutableBody?) {
     var fusions: ByteArray? = null
         private set
     var checkedI32 = false
@@ -72,17 +53,18 @@ internal class IrBudget(
     }
 }
 
-internal val EMPTY_BODY_PLAN: BodyPlan = BodyPlan(null)
+internal val EMPTY_BODY_PLAN: BodyPlan = BodyPlan(null, null)
 
 /** Bound the byte-per-instruction plan separately from the optional IR words. */
 internal const val MAX_PLAN_INSTRUCTIONS_PER_STORE: Int = 1_048_576
 internal const val MAX_PLANNED_BODIES_PER_STORE: Int = 16_384
+private const val PAGE_SIZE = 128
 
 /**
  * One cache per store. The module supplies immutable body keys, never a cache slot.
  * Lookups cannot recurse into nested instruction lists or scan other functions.
  */
-internal class LinearCodePlanner(
+internal class ExecutionCode(
     private val maxInstructions: Int = MAX_PLAN_INSTRUCTIONS_PER_STORE,
     private val maxBodies: Int = MAX_PLANNED_BODIES_PER_STORE,
 ) {
@@ -90,39 +72,67 @@ internal class LinearCodePlanner(
         maxInstructions = MAX_IR_INSTRUCTIONS_PER_STORE,
         maxBodies = MAX_IR_BODIES_PER_STORE,
     )
-    private val plans = HashMap<BodyId, BodyPlan>()
-    private var lastId: BodyId? = null
+    val i32 = I32Specializer()
+    val expressionScratch = IntArray(MAX_LINEAR_I32_EXPRESSION_DEPTH)
+
+    // The usual single module needs one reference lookup per level and no hash entries.
+    // Allocate only touched pages. Aliases at the same ordinal in other modules and sparse,
+    // high ordinals use the identity map. A large source ordinal cannot size an allocation.
+    private val pages = arrayOfNulls<Array<BodyPlan?>>(MAX_PLANNED_BODIES_PER_STORE / PAGE_SIZE)
+    private var overflow: HashMap<BodyId, BodyPlan>? = null
     private var lastCode: BodyPlan = EMPTY_BODY_PLAN
     var plannedInstructions: Int = 0
         private set
     var fusionBytes: Int = 0
         private set
-    val plannedBodies: Int get() = plans.size
+    var plannedBodies: Int = 0
+        private set
     val irInstructions: Int get() = budget.usedInstructions
     val irBodies: Int get() = budget.usedBodies
+
+    fun stats(): CodeCacheStats = CodeCacheStats(
+        plannedBodies = plannedBodies,
+        fusionBytes = fusionBytes,
+        irBodies = irBodies,
+        irBytes = irInstructions * Long.SIZE_BYTES,
+        i32Candidates = i32.attempts,
+        i32Programs = i32.programs,
+        i32ProgramAndScratchBytes = i32.usedWords * Int.SIZE_BYTES,
+    )
 
     fun planFor(body: List<Instr>): BodyPlan {
         if (body.isEmpty()) return EMPTY_BODY_PLAN
         val id = (body as FrozenInstructions).id
-        if (lastId === id) return lastCode
-        val code = plans[id] ?: run {
-            if (plans.size >= maxBodies || body.size > maxInstructions - plannedInstructions) {
-                return EMPTY_BODY_PLAN
-            }
-            val built = build(body)
-            plans[id] = built
-            plannedInstructions += body.size
-            fusionBytes += built.fusions?.size ?: 0
-            built
+        if (lastCode.id === id) return lastCode
+        val page = id.ordinal / PAGE_SIZE
+        val slot = id.ordinal % PAGE_SIZE
+        val entry = pages.getOrNull(page)?.get(slot)
+        val cached = if (entry?.id === id) entry else overflow?.get(id)
+        if (cached != null) {
+            lastCode = cached
+            return cached
         }
-        lastId = id
-        lastCode = code
-        return code
+        if (plannedBodies >= maxBodies || body.size > maxInstructions - plannedInstructions) {
+            return EMPTY_BODY_PLAN
+        }
+        val built = build(body)
+        if (entry == null && page < pages.size) {
+            val entries = pages[page] ?: arrayOfNulls<BodyPlan>(PAGE_SIZE).also { pages[page] = it }
+            entries[slot] = built
+        } else {
+            val extra = overflow ?: HashMap<BodyId, BodyPlan>().also { overflow = it }
+            extra[id] = built
+        }
+        plannedBodies++
+        plannedInstructions += body.size
+        fusionBytes += built.fusions?.size ?: 0
+        lastCode = built
+        return built
     }
 
     private fun build(body: FrozenInstructions): BodyPlan {
         val ir = if (body.shouldLower() && budget.tryReserve(body.size)) ExecutableBody(body) else null
-        val plan = BodyPlan(ir)
+        val plan = BodyPlan(body.id, ir)
         for (index in 0 until body.lastIndex) {
             val first = body[index]
             val second = body[index + 1]
