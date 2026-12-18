@@ -134,6 +134,7 @@ benchmark {
         val shortProfiles = mapOf(
             "wasmGc" to listOf("WasmGcBenchmark"),
             "moduleReuse" to listOf("ModuleReuseBenchmark"),
+            "guestCalls" to listOf("GuestCallBenchmark"),
             "resources" to listOf("LinearMemoryBenchmark", "HeapBoundaryBenchmark"),
             "dispatch" to listOf(
                 "TypedNumericStackBenchmark",

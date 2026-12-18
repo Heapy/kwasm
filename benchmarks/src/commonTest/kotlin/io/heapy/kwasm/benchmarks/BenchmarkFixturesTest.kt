@@ -10,6 +10,23 @@ import kotlinx.coroutines.runBlocking
 
 class BenchmarkFixturesTest {
     @Test
+    fun guestCallsPreserveMixedArgumentsAcrossEveryCallForm() {
+        val calls = GuestCallBenchmark()
+        calls.prepare()
+        try {
+            val expected = (1..4096).sum() + 4096 * (11 + 13 + 17)
+            assertEquals(expected, calls.direct())
+            assertEquals(expected, calls.indirect())
+            assertEquals(expected, calls.reference())
+            assertEquals(expected, calls.tailDirect())
+            assertEquals(expected, calls.tailIndirect())
+            assertEquals(expected, calls.tailReference())
+        } finally {
+            calls.cleanup()
+        }
+    }
+
+    @Test
     fun moduleReuseResolvesTheLastExportAndVisitsEveryBodyAcrossStores() {
         val reuse = ModuleReuseBenchmark()
         reuse.prepare()
