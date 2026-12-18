@@ -211,9 +211,9 @@ class TableReferenceTypeTest {
         assertIs<Value.Ref.Gc>(table.get(1))
 
         assertFailsWith<SnapshotStateException> {
-            table.validateSnapshotRefs(listOf(struct, Value.Ref.I31(2)))
+            table.prepareSnapshotRefs(listOf(struct, Value.Ref.I31(2)))
         }
-        table.restoreSnapshotRefs(listOf(struct))
+        table.prepareSnapshotRefs(listOf(struct)).install()
         assertEquals(struct, table.get(0))
 
         val defensiveView = table.refs

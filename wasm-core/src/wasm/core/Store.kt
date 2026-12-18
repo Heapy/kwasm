@@ -822,7 +822,7 @@ public class Store(
     ): Unit = storage.duringRestore {
         requireOwned(instance)
         requireRestoreTarget()
-        val prepared = prepareExecution(instance, snapshot)
+        val prepared = prepareExecution(instance, snapshot, freshInstance)
         val hostRestore = prepareHostSnapshotRestore(
             snapshots = hostSnapshots,
             instance = instance,
@@ -833,7 +833,7 @@ public class Store(
         // the store inside commit, as does a failure after successful commit.
         hostRestore.commit()
         try {
-            installRuntimeSnapshot(prepared, expectedFuel, freshInstance)
+            installRuntimeSnapshot(prepared, expectedFuel)
         } catch (failure: Throwable) {
             poison()
             throw failure
@@ -895,14 +895,12 @@ public class Store(
     private fun installRuntimeSnapshot(
         prepared: PreparedExecution,
         expectedFuel: Long,
-        freshInstance: Boolean,
     ) {
         requireRestoreTarget()
         val instance = prepared.instance
         val snapshot = prepared.snapshot
         controller.restoreFuel(expectedFuel, snapshot.fuel)
-        instance.restoreRuntimeSnapshot(snapshot.instance, freshInstance)
-        stack = prepared.linkCode()
+        stack = prepared.install()
         currentPendingImport = prepared.pendingImport
         pendingImportOwner = if (currentPendingImport != null) instance else null
         unsettledFuelBurn = 0

@@ -126,8 +126,7 @@ class GlobalInstanceTest {
         }
         val instance = Linker().defineGlobal("m", "g", global).instantiate(consumer)
         val snapshot = instance.captureRuntimeSnapshot(copyMemories = true)
-        instance.validateRuntimeSnapshot(snapshot)
-        instance.restoreRuntimeSnapshot(snapshot, freshInstance = false)
+        instance.prepareSnapshotStorage(snapshot, freshInstance = false).install()
         assertEquals(Value.NULL_FUNC, global.value)
         assertFailsWith<IllegalArgumentException> { global.init(Value.NULL_FUNC) }
         assertFailsWith<IllegalArgumentException> { GlobalInstance(actual) }

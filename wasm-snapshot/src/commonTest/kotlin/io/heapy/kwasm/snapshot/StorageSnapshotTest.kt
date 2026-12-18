@@ -9,6 +9,8 @@ import io.heapy.kwasm.Instance
 import io.heapy.kwasm.InstantiationFailure
 import io.heapy.kwasm.ResolvedImports
 import io.heapy.kwasm.RuntimeHostSnapshot
+import io.heapy.kwasm.RuntimeInstanceSnapshot
+import io.heapy.kwasm.RuntimeMemorySnapshot
 import io.heapy.kwasm.RuntimeStoreSnapshot
 import io.heapy.kwasm.SnapshotFormatException
 import io.heapy.kwasm.SnapshotStateException
@@ -140,6 +142,44 @@ class StorageSnapshotTest {
         val guest = target.instantiateAndRestoreSnapshot(module, imports(), state)
         assertEquals(listOf(Value.I32(2), Value.I32(2)), guest.resume())
         assertEquals(StorageStats(1, 2, 1, 2, 2), target.storageStats())
+    }
+
+    @Test
+    fun anExpiredMemoryViewFailsBeforeAnyParticipantOrRuntimeUpdate(): Unit = runBlocking {
+        val state = parked(pages = 2) { it.store.captureSnapshotState(it) }
+        val guest = Instance(store(), module, imports())
+        val store = guest.store
+        val original = guest.memories.single().data()
+        original[0] = 77
+        val bytes = state.instance.memories.single().bytes()
+        lateinit var stale: RuntimeMemorySnapshot
+        store.restoreSnapshotBytes(bytes, null) { read ->
+            stale = checkNotNull(read)(0, bytes.size)
+            guest
+        }
+        val invalid = RuntimeStoreSnapshot(
+            RuntimeInstanceSnapshot(listOf(stale), state.instance.tables, emptyList(), emptyList(), emptyList()),
+            state.valueStack(), state.frames, state.pendingImport, state.fuel, state.instructionsUntilCheckpoint,
+        )
+        val calls = mutableListOf<String>()
+        val participant = object : HostSnapshotParticipant {
+            override val id = "test.storage"
+            override fun capture(hooks: HostSnapshotHooks?) = byteArrayOf()
+            override fun prepareRestore(payload: ByteArray, hooks: HostSnapshotHooks?): HostSnapshotRestore {
+                calls += "prepare"
+                return HostSnapshotRestore { calls += "commit" }
+            }
+        }
+        val host = listOf(RuntimeHostSnapshot(participant.id, byteArrayOf()))
+        store.registerHostSnapshotParticipant(participant)
+        assertFailsWith<IllegalStateException> { store.restoreSnapshotState(guest, invalid, host) }
+        assertTrue(calls.isEmpty())
+        assertEquals(StoreStatus.Idle, store.status.value)
+        assertSame(original, guest.memories.single().data())
+        assertEquals(77, guest.memories.single().loadByte(0))
+        store.restoreSnapshotState(guest, state, host)
+        assertEquals(listOf("prepare", "commit"), calls)
+        assertEquals(listOf(Value.I32(2), Value.I32(1)), guest.resume())
     }
 
     @Test

@@ -6,9 +6,10 @@ internal class PreparedExecution(
     val snapshot: RuntimeStoreSnapshot,
     val pendingImport: RuntimePendingImportSnapshot?,
     private val stack: ExecutionStack,
+    private val storage: PreparedStorage,
 ) {
     /** Failed preparations must not consume the target's planning budget. */
-    fun linkCode(): ExecutionStack {
+    fun install(): ExecutionStack {
         val code = instance.store.code
         for (index in 0 until stack.frames.size) {
             val controls = stack.frames[index].controls
@@ -17,13 +18,18 @@ internal class PreparedExecution(
                 control.bodyPlan = code.planFor(control.body)
             }
         }
+        storage.install()
         return stack
     }
 }
 
 internal class BoundFrame(val guest: GuestCallFrame, val locals: List<Value>)
 
-internal fun prepareExecution(instance: Instance, snapshot: RuntimeStoreSnapshot): PreparedExecution {
+internal fun prepareExecution(
+    instance: Instance,
+    snapshot: RuntimeStoreSnapshot,
+    freshInstance: Boolean,
+): PreparedExecution {
     val store = instance.store
     val config = store.config
     instance.imports.aliases.requireMatch(snapshot.instance.aliases)
@@ -117,7 +123,7 @@ internal fun prepareExecution(instance: Instance, snapshot: RuntimeStoreSnapshot
         RuntimePendingImportSnapshot(pending.functionIndex, arguments)
     }
     instance.validateSnapshotOperands(frames, values, pendingImport)
-    instance.validateRuntimeSnapshot(snapshot.instance)
+    val storage = instance.prepareSnapshotStorage(snapshot.instance, freshInstance)
 
     val stack = ExecutionStack(config.limits, store.code)
     stack.values.reserve(values.size)
@@ -127,5 +133,5 @@ internal fun prepareExecution(instance: Instance, snapshot: RuntimeStoreSnapshot
         frame.locals.forEach(stack.locals::addLast)
         stack.frames.addLast(frame.guest)
     }
-    return PreparedExecution(instance, snapshot, pendingImport, stack)
+    return PreparedExecution(instance, snapshot, pendingImport, stack, storage)
 }

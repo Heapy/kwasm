@@ -27,7 +27,15 @@ internal fun Instance.captureRuntimeSnapshot(copyMemories: Boolean): RuntimeInst
         },
     )
 
-internal fun Instance.validateRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot) {
+/** Owns all replacement buffers so installing a checked snapshot requires only swaps and counters. */
+internal fun interface PreparedStorage {
+    fun install()
+}
+
+internal fun Instance.prepareSnapshotStorage(
+    snapshot: RuntimeInstanceSnapshot,
+    freshInstance: Boolean,
+): PreparedStorage {
     val memories = snapshotMemories
     val tables = snapshotTables
     val globals = snapshotGlobals
@@ -56,7 +64,7 @@ internal fun Instance.validateRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot)
     if (snapshot.elementValues.keys.any { it !in elementSegments.indices }) {
         throw SnapshotStateException("unknown element segment in snapshot")
     }
-    snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
+    val elements = snapshot.elementSegmentsDropped.mapIndexed { index, dropped ->
         val original = module.elementSegments[index]
         val saved = snapshot.elementValues[index]
         if (!dropped && (original.mode !is ElementMode.Passive || original.exprs.isEmpty())) {
@@ -65,16 +73,23 @@ internal fun Instance.validateRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot)
         if ((saved != null) != (!dropped && original.requiresValues())) {
             throw SnapshotStateException("inconsistent passive values for element segment $index")
         }
-        if (saved != null) {
-            val type = (original.mode as ElementMode.Passive).type
+        if (dropped) return@mapIndexed emptyArray<Value.Ref>()
+        val type = (original.mode as ElementMode.Passive).type
+        if (saved == null) {
+            // The compact form is only used for local functions and nulls.
+            val evaluator = ConstExprEvaluator(this)
+            Array(original.exprs.size) { evaluator.evalRef(original.exprs[it], type) }
+        } else {
             if (saved.size != original.exprs.size) {
                 throw SnapshotStateException("element segment $index has the wrong number of values")
             }
-            saved.values(this).forEachIndexed { slot, value ->
+            val values = saved.values(this)
+            values.forEachIndexed { slot, value ->
                 if (!value.matches(type, module)) {
                     throw SnapshotStateException("element segment $index value $slot does not match $type")
                 }
             }
+            values.toTypedArray()
         }
     }
     val snapshotDataSegments = snapshot.dataPayloads
@@ -87,12 +102,12 @@ internal fun Instance.validateRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot)
     snapshot.memories.forEachIndexed { index, memory ->
         memories[index].validateSnapshotMemory(memory)
     }
-    snapshot.tables.forEachIndexed { index, table ->
+    val tableUpdates = snapshot.tables.mapIndexed { index, table ->
         val values = table.values(this)
-        tables[index].validateSnapshotRefs(values)
         values.forEachIndexed { elementIndex, value ->
             validateSnapshotValue(value) { "table $index element $elementIndex" }
         }
+        tables[index].prepareSnapshotRefs(values)
     }
     snapshotGlobals.forEachIndexed { index, value ->
         if (!globals[index].accepts(value)) {
@@ -105,55 +120,33 @@ internal fun Instance.validateRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot)
             throw SnapshotStateException("immutable imported global $index differs from the snapshot")
         }
     }
-    snapshotDataSegments.forEachIndexed { index, bytes ->
+    val data = snapshotDataSegments.mapIndexed { index, bytes ->
         val original = module.dataSegments[index]
         if (bytes.size != 0 && (original.mode !is DataMode.Passive || !bytes.matches(original))) {
             throw SnapshotStateException(
                 "data segment $index must be dropped or contain its exact passive payload",
             )
         }
+        if (bytes.size == 0) original.dropped() else original
+    }
+    // Allocate the largest buffers last, after checking smaller sections and all memory sizes.
+    val memoryUpdates = snapshot.memories.mapIndexed { index, memory ->
+        memories[index].prepareSnapshotBytes(memory, freshInstance)
+    }
+    return PreparedStorage {
+        for (update in memoryUpdates) update.install()
+        for (update in tableUpdates) update.install()
+        snapshotGlobals.forEachIndexed { index, value ->
+            val global = globals[index]
+            if (!isImportedConstant(index, global)) global.installSnapshotValue(value)
+        }
+        elements.forEachIndexed { index, values -> elementSegments[index] = values }
+        data.forEachIndexed { index, segment -> dataSegments[index] = segment }
     }
 }
 
 private fun Instance.isImportedConstant(index: Int, global: GlobalInstance): Boolean =
     index < imports.globals.size - imports.aliases.globals.size && global.type.mutability == Mutability.CONST
-
-internal fun Instance.restoreRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot, freshInstance: Boolean) {
-    val memories = snapshotMemories
-    val tables = snapshotTables
-    val globals = snapshotGlobals
-    snapshot.memories.forEachIndexed { index, memory ->
-        memories[index].restoreSnapshotMemory(memory, freshInstance)
-    }
-    snapshot.tables.forEachIndexed { index, table ->
-        tables[index].restoreSnapshotRefs(table.values(this))
-    }
-    snapshot.globals(this).forEachIndexed { index, value ->
-        val global = globals[index]
-        if (!isImportedConstant(index, global)) global.restoreSnapshotValue(value)
-    }
-    snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
-        val original = module.elementSegments[index]
-        val saved = snapshot.elementValues[index]
-        elementSegments[index] = when {
-            dropped -> emptyArray()
-            saved != null -> saved.values(this).toTypedArray()
-            // Validation restricts this path to local functions and nulls.
-            else -> evaluateElements(original, original.mode as ElementMode.Passive, ConstExprEvaluator(this))
-        }
-    }
-    snapshot.dataPayloads.forEachIndexed { index, bytes ->
-        val original = module.dataSegments[index]
-        dataSegments[index] = if (bytes.size == 0) original.dropped() else original
-    }
-}
-
-private fun evaluateElements(
-    segment: ElementSegment,
-    mode: ElementMode.Passive,
-    evaluator: ConstExprEvaluator,
-): Array<Value.Ref> =
-    Array(segment.exprs.size) { evaluator.evalRef(segment.exprs[it], mode.type) }
 
 private fun ElementSegment.requiresValues(): Boolean = exprs.any { expression ->
     when (expression.singleOrNull()) {

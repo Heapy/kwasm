@@ -116,18 +116,19 @@ public class MemoryInstance(initial: MemoryType) {
         }
     }
 
-    internal fun restoreSnapshotMemory(snapshot: RuntimeMemorySnapshot, freshInstance: Boolean) {
-        validateSnapshotMemory(snapshot)
-        // Only a freshly instantiated module without imported memories has
-        // backing storage that no embedder can have obtained through data().
-        if (freshInstance && bytes.size == snapshot.size) {
-            snapshot.copyInto(bytes, 0)
+    /** Only an unpublished instance can reuse its private initial allocation. */
+    internal fun prepareSnapshotBytes(snapshot: RuntimeMemorySnapshot, freshInstance: Boolean): PreparedStorage {
+        val replacement = if (freshInstance && bytes.size == snapshot.size) {
+            bytes.also { snapshot.copyInto(it, 0) }
         } else {
-            bytes = snapshot.bytes()
+            snapshot.bytes()
         }
-        val newPages = bytes.size / PAGE_SIZE
-        budget?.resizeMemory(newPages - sizeInPages.toLong())
-        sizeInPages = newPages.toULong()
+        return PreparedStorage {
+            bytes = replacement
+            val newPages = bytes.size / PAGE_SIZE
+            budget?.resizeMemory(newPages - sizeInPages.toLong())
+            sizeInPages = newPages.toULong()
+        }
     }
 
     public companion object {
@@ -283,7 +284,7 @@ public class TableInstance(
             null
         }
 
-    internal fun validateSnapshotRefs(snapshotRefs: List<Value.Ref>) {
+    internal fun prepareSnapshotRefs(snapshotRefs: List<Value.Ref>): PreparedStorage {
         if (snapshotRefs.size < minimum || (max != null && snapshotRefs.size > max)) {
             throw SnapshotStateException(
                 "table snapshot has ${snapshotRefs.size} elements; permitted range is " +
@@ -297,15 +298,13 @@ public class TableInstance(
                 )
             }
         }
-    }
-
-    internal fun restoreSnapshotRefs(snapshotRefs: List<Value.Ref>) {
-        validateSnapshotRefs(snapshotRefs)
         val restored = snapshotRefs.toTypedArray()
-        budget?.resizeTable(restored.size - size, restored.size - entries.size)
-        entries = restored
-        size = restored.size
-        uninitialized = 0
+        return PreparedStorage {
+            budget?.resizeTable(restored.size - size, restored.size - entries.size)
+            entries = restored
+            size = restored.size
+            uninitialized = 0
+        }
     }
 
     private fun accepts(value: Value.Ref): Boolean =
@@ -384,7 +383,11 @@ public class GlobalInstance(
         initialized = true
     }
 
-    internal fun restoreSnapshotValue(v: Value) = assign(v)
+    /** The checked snapshot reader already detached vector bytes before host callbacks. */
+    internal fun installSnapshotValue(value: Value) {
+        stored = value
+        initialized = true
+    }
 }
 
 private fun initialByteSize(pages: ULong): Int {

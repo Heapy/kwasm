@@ -75,7 +75,7 @@ class TableOperationsTest {
         assertEquals(-1, table.grow(-1, Value.NULL_EXTERN))
         assertEquals(4097, table.grow(0, Value.NULL_EXTERN))
         for (i in references.indices) assertSame(references[i], table.get(i))
-        table.restoreSnapshotRefs(listOf(Value.NULL_EXTERN))
+        table.prepareSnapshotRefs(listOf(Value.NULL_EXTERN)).install()
         assertEquals(1, table.grow(8, references.last()))
         assertEquals(listOf(Value.NULL_EXTERN) + List(8) { references.last() }, table.refs.toList())
         assertEquals(9, table.grow(2, references.first()))
