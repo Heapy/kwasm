@@ -43,7 +43,7 @@ class TableReferenceTypeTest {
         assertEquals(Value.NULL_GC, Value.NULL_EXTERN.internalizeExtern())
         for (invalid in listOf(
             Value.NULL_EXTERN, Value.Ref.Host(null), Value.Ref.Extern(-2), Value.Ref.Func(1),
-            Value.NULL_FUNC, guest, Value.NULL_GC, Value.Ref.Gc(StructObject(null, 0, GcStructFields(StructType(emptyList())))),
+            Value.NULL_FUNC, guest, Value.NULL_GC, Value.Ref.Gc(StructObject(null, 0, StructType(emptyList()))),
             Value.NULL_EXN, externalized, Value.Ref.AnyExtern(token),
         )) {
             assertFailsWith<IllegalArgumentException>(invalid.toString()) { Value.Ref.AnyExtern(invalid) }

@@ -25,7 +25,7 @@ class SnapshotGraphValidationTest {
     )
 
     private fun link(child: Value) = Value.Ref.Gc(
-        StructObject(null, 0, GcStructFields(module.types[0] as StructType).apply { this[0] = child }),
+        StructObject(null, 0, module.types[0] as StructType).apply { this[0] = child },
     )
 
     @Test
@@ -47,12 +47,12 @@ class SnapshotGraphValidationTest {
         val nodes = mutableListOf(tail)
         repeat(2_048) { nodes.add(link(nodes.last())) }
         val root = nodes.last()
-        val tailFields = (tail.value as StructObject).fields
-        tailFields[0] = root
+        val tailObject = tail.value as StructObject
+        tailObject[0] = root
         val boxed = root.externalizeAny()
         instance.rebindAndValidateSnapshotGraph(snapshot(boxed, boxed, boxed))
         nodes.forEach { assertTrue(it.value!!.belongsTo(instance)) }
-        assertSame(root, tailFields[0])
+        assertSame(root, tailObject[0])
     }
 
     @Test

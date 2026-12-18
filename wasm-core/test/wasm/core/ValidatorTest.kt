@@ -558,30 +558,30 @@ class ValidatorTest {
         val struct = assertIs<StructObject>(
             assertIs<Value.Ref.Gc>(instance.globals[4].value).value,
         )
-        assertEquals(listOf(Value.I32(0x23), Value.NULL_EXTERN), struct.fields)
+        assertEquals(listOf(Value.I32(0x23), Value.NULL_EXTERN), struct.toList())
 
         val defaultStruct = assertIs<StructObject>(
             assertIs<Value.Ref.Gc>(instance.globals[5].value).value,
         )
-        assertEquals(listOf(Value.I32(0), Value.NULL_EXTERN), defaultStruct.fields)
+        assertEquals(listOf(Value.I32(0), Value.NULL_EXTERN), defaultStruct.toList())
 
         val repeated = assertIs<ArrayObject>(
             assertIs<Value.Ref.Gc>(instance.globals[6].value).value,
         )
         assertEquals(
             listOf<Value>(Value.I32(0x2345), Value.I32(0x2345)),
-            repeated.elements,
+            repeated.toList(),
         )
 
         val defaultArray = assertIs<ArrayObject>(
             assertIs<Value.Ref.Gc>(instance.globals[7].value).value,
         )
-        assertEquals(List<Value>(3) { Value.I32(0) }, defaultArray.elements)
+        assertEquals(List<Value>(3) { Value.I32(0) }, defaultArray.toList())
 
         val fixed = assertIs<ArrayObject>(
             assertIs<Value.Ref.Gc>(instance.globals[8].value).value,
         )
-        assertEquals(listOf<Value>(Value.I32(1), Value.I32(2)), fixed.elements)
+        assertEquals(listOf<Value>(Value.I32(1), Value.I32(2)), fixed.toList())
 
         val nonConstantGcInstruction = module {
             types += ArrayType(FieldType(StorageType.I8, Mutability.CONST))

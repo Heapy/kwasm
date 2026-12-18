@@ -92,12 +92,12 @@ class NumericArraySnapshotTest {
         assertEquals(7, target.store.gcHeapStats().arrays)
         fun array(index: Int) = (target.globals[index].value as Value.Ref.Gc).value as ArrayObject
         assertSame(array(2), array(7))
-        for (i in 0..6) assertTrue(array(i).elements.isNumeric)
-        assertEquals(Value.I32(0x12345678), array(2).elements.last())
-        assertEquals(Value.I64(-2), array(3).elements.single())
-        assertEquals(Value.F32(-0f), array(4).elements.single())
-        assertEquals(Value.F64(1.5), array(5).elements.single())
-        assertTrue(array(6).elements.isEmpty())
+        for (i in 0..6) assertTrue(array(i).isNumeric)
+        assertEquals(Value.I32(0x12345678), array(2).toList().last())
+        assertEquals(Value.I64(-2), array(3).toList().single())
+        assertEquals(Value.F32(-0f), array(4).toList().single())
+        assertEquals(Value.F64(1.5), array(5).toList().single())
+        assertEquals(0, array(6).size)
         assertContentEquals(encoded, KwasmSnapshot.capture(target))
         assertEquals(listOf(Value.I32(65534)), target.resume())
     }

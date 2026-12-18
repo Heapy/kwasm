@@ -14,9 +14,14 @@ public val StorageType.numericWidth: Int
         else -> kind.width
     }
 
-/** Fixed-size storage. Only access through the list view materializes numeric Values. */
+/** One identity and one storage layout per guest object. Stack transfers keep scalars unboxed. */
 @ExperimentalKwasmApi
-public sealed class GcSlots : AbstractList<Value>() {
+public sealed class GcObject(owner: Instance?, public val typeIndex: Int) : GuestHeapNode() {
+    internal var owner: GcOwner? = owner?.gcOwner
+
+    @InternalKwasmApi
+    public fun belongsTo(instance: Instance): Boolean = owner === instance.gcOwner
+
     internal abstract fun kind(index: Int): SlotKind
     internal abstract fun bits(index: Int): Long
     internal abstract fun putBits(index: Int, bits: Long)
@@ -93,10 +98,12 @@ public sealed class GcSlots : AbstractList<Value>() {
 
 /** A guest array owns exactly one primitive array or one array of references. */
 @ExperimentalKwasmApi
-public class GcArrayElements @InternalKwasmApi constructor(
+public class ArrayObject @InternalKwasmApi constructor(
+    owner: Instance?,
+    typeIndex: Int,
     @InternalKwasmApi public val storage: StorageType,
     override val size: Int,
-) : GcSlots() {
+) : GcObject(owner, typeIndex) {
     internal val kind = storage.slotKind()
     private val data: Any = when (kind) {
         SlotKind.I8 -> ByteArray(size)
@@ -159,7 +166,7 @@ public class GcArrayElements @InternalKwasmApi constructor(
         }
     }
 
-    internal fun copyInto(target: GcArrayElements, offset: Int, start: Int, count: Int) {
+    internal fun copyInto(target: ArrayObject, offset: Int, start: Int, count: Int) {
         check(kind == target.kind)
         val end = start + count
         when (kind) {
@@ -235,7 +242,11 @@ public class GcArrayElements @InternalKwasmApi constructor(
 }
 
 @ExperimentalKwasmApi
-public class GcStructFields @InternalKwasmApi constructor(type: StructType) : GcSlots() {
+public class StructObject @InternalKwasmApi constructor(
+    owner: Instance?,
+    typeIndex: Int,
+    type: StructType,
+) : GcObject(owner, typeIndex) {
     internal val layout = type.layout
     private val words = if (layout.words == 0) null else LongArray(layout.words)
     private val refs = if (layout.referenceIndices.isEmpty()) null else arrayOfNulls<Value.Ref>(layout.referenceIndices.size)
@@ -281,14 +292,13 @@ public class GcStructFields @InternalKwasmApi constructor(type: StructType) : Gc
 internal fun Instance.newStruct(typeIndex: Int, defaults: Boolean, constants: List<Value>? = null): StructObject {
     val type = module.types[typeIndex] as StructType
     store.gcHeap.reserve(GcHeapCost.struct(type), this, constants)
-    val fields = GcStructFields(type)
+    val struct = StructObject(this, typeIndex, type)
     if (defaults) {
         for (index in type.layout.referenceIndices) {
             val storage = type.fields[index].storage as StorageType.Value
-            fields.putReference(index, zeroOf(storage.type, module) as Value.Ref)
+            struct.putReference(index, zeroOf(storage.type, module) as Value.Ref)
         }
     }
-    val struct = StructObject(this, typeIndex, fields)
     store.config.listener?.onStructAllocated(type)
     return struct
 }
@@ -306,11 +316,10 @@ internal fun Instance.newArray(
         throw ExecutionTrap(TrapKind.ARRAY_TOO_LARGE)
     }
     store.gcHeap.reserve(GcHeapCost.array(storage, size), this, constants)
-    val elements = GcArrayElements(storage, size)
-    if (defaults && !elements.isNumeric) {
-        elements.fill(zeroOf((storage as StorageType.Value).type, module))
+    val array = ArrayObject(this, typeIndex, storage, size)
+    if (defaults && !array.isNumeric) {
+        array.fill(zeroOf((storage as StorageType.Value).type, module))
     }
-    val array = ArrayObject(this, typeIndex, elements)
     store.config.listener?.onArrayAllocated(type, size)
     return array
 }

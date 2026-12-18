@@ -6,8 +6,9 @@ package io.heapy.kwasm.binary
  * methods remain reachable through a cast, which is unsuitable for a
  * validated, shareable module graph.
  */
-internal class FrozenList<T>(source: Collection<T>) : AbstractList<T>() {
-    private val values: Array<Any?> = source.toTypedArray<Any?>()
+internal class FrozenList<T> private constructor(private val values: Array<Any?>) : AbstractList<T>() {
+    constructor(source: Collection<T>) : this(source.toTypedArray<Any?>())
+    constructor(size: Int, read: (Int) -> T) : this(Array<Any?>(size) { read(it) })
 
     override val size: Int
         get() = values.size

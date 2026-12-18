@@ -94,8 +94,8 @@ internal class GcHeap(private val store: Store) {
 
 /** Iterative identity traversal. Never inspect an opaque host payload or follow a function owner. */
 internal class HeapTrace {
-    private val seen = mutableSetOf<Any>()
-    private val work = ArrayDeque<Any>()
+    private val seen = mutableSetOf<GuestHeapNode>()
+    private val work = ArrayDeque<GuestHeapNode>()
     var arrays = 0
         private set
     var structs = 0
@@ -103,17 +103,10 @@ internal class HeapTrace {
     var exceptions = 0
         private set
 
-    fun value(value: Value?) {
-        when (value) {
-            is Value.Ref.Gc -> value.value?.let { if (seen.add(it)) work.addLast(it) }
-            is Value.Ref.Host -> value.externalizedGuestOrNull()?.let { value(it) }
-            is Value.Ref.Exn -> exception(value.value)
-            else -> Unit
-        }
-    }
+    fun value(value: Value?) = enqueue(value.heapNode())
 
-    fun exception(exception: GuestException?) {
-        if (exception != null && seen.add(exception)) work.addLast(exception)
+    fun enqueue(node: GuestHeapNode?) {
+        if (node != null && seen.add(node)) work.addLast(node)
     }
 
     fun values(values: List<Value>) {
@@ -138,7 +131,7 @@ internal class HeapTrace {
         values(state.valueStack())
         for (frame in state.frames) {
             values(frame.locals())
-            for (control in frame.controls) exception(control.caughtException)
+            for (control in frame.controls) enqueue(control.caughtException)
         }
         state.pendingImport?.let { values(it.arguments()) }
     }
@@ -149,15 +142,13 @@ internal class HeapTrace {
             when (val node = work.removeLast()) {
                 is ArrayObject -> {
                     arrays++
-                    val elements = node.elements
-                    bytes += GcHeapCost.array(elements.storage, elements.size)
-                    if (!elements.isNumeric) for (i in elements.indices) value(elements.reference(i))
+                    bytes += GcHeapCost.array(node.storage, node.size)
+                    if (!node.isNumeric) for (i in node.indices) value(node.reference(i))
                 }
                 is StructObject -> {
                     structs++
-                    val fields = node.fields
-                    bytes += GcHeapCost.struct(fields.layout)
-                    for (i in fields.layout.referenceIndices) value(fields.reference(i))
+                    bytes += GcHeapCost.struct(node.layout)
+                    for (i in node.layout.referenceIndices) value(node.reference(i))
                 }
                 is GuestException -> {
                     exceptions++

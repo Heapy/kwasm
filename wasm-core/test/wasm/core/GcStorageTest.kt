@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.AnyRefType
 import io.heapy.kwasm.binary.FieldType
+import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
@@ -22,29 +23,29 @@ class GcStorageTest {
     fun allNumericWidthsHaveExactByteOrderAndSupportOverlap() {
         for (storage in kinds) {
             val width = storage.numericWidth
-            val elements = GcArrayElements(storage, 5)
+            val elements = ArrayObject(null, 0, storage, 5)
             val bytes = ByteArray(width * 5 + 2) { (it * 17 + 129).toByte() }
             elements.readBytes(bytes, 1, 0, 5, canonicalize = false)
             val expected = elements.toList()
             elements.copyInto(elements, 1, 0, 4)
-            assertEquals(listOf(expected[0]) + expected.take(4), elements)
+            assertEquals(listOf(expected[0]) + expected.take(4), elements.toList())
             elements.copyInto(elements, 0, 1, 4)
-            assertEquals(expected.take(4) + expected[3], elements)
+            assertEquals(expected.take(4) + expected[3], elements.toList())
             elements.readBytes(bytes, 1 + width * 4, 4, 1, canonicalize = false)
             val output = ByteArray(bytes.size) { 0x7f }
             elements.writeSnapshotBytes(output, 1)
             assertContentEquals(bytes.copyOf().apply { this[0] = 0x7f; this[lastIndex] = 0x7f }, output)
             assertFailsWith<IllegalArgumentException> { elements.readBytes(bytes, 3, 0, 5, canonicalize = false) }
-            assertEquals(expected, elements)
+            assertEquals(expected, elements.toList())
             elements.fill(expected[0], 1, 4)
-            assertEquals(List(4) { expected[0] } + expected.last(), elements)
+            assertEquals(List(4) { expected[0] } + expected.last(), elements.toList())
         }
     }
 
     @Test
     fun rawFloatPayloadsSurviveExecutionAndNormalizeOnlyForPortableSnapshots() {
-        val f32 = GcArrayElements(StorageType.Value(ValType.F32), 2)
-        val f64 = GcArrayElements(StorageType.Value(ValType.F64), 2)
+        val f32 = ArrayObject(null, 0, StorageType.Value(ValType.F32), 2)
+        val f64 = ArrayObject(null, 0, StorageType.Value(ValType.F64), 2)
         val stack = RuntimeValueStack()
         stack.addLastF32(Float.fromBits(0x7fc0_1234))
         f32.popFrom(0, stack)
@@ -74,10 +75,25 @@ class GcStorageTest {
     }
 
     @Test
+    fun exceptionEdgesAreFrozenAndRestoreCanResolveASelfReferenceOnce() {
+        val tag = TagInstance(FuncType(listOf(AnyRefType), emptyList()))
+        val arguments = mutableListOf<Value>(Value.NULL_GC)
+        val exception = GuestException(tag, arguments)
+        arguments.clear()
+        assertEquals(1, exception.size)
+        assertSame(Value.NULL_GC, exception[0])
+        val shell = GuestException(tagIndex = 0, arity = 1)
+        shell.restoreArguments { Value.Ref.Exn(shell) }
+        assertSame(shell, shell[0].heapNode())
+        assertFailsWith<IllegalStateException> { shell.restoreArguments { Value.NULL_EXN } }
+    }
+
+    @Test
     fun mixedStructsShareOnlyTheirLayoutAndPackedReadsExtendCorrectly() {
         val type = StructType((kinds + StorageType.Value(AnyRefType)).map { FieldType(it, Mutability.VAR) })
-        val a = GcStructFields(type)
-        val b = GcStructFields(type)
+        val a = StructObject(null, 0, type)
+        val b = StructObject(null, 0, type)
+        assertEquals(2, setOf(a, b).size)
         assertSame(a.layout, b.layout)
         assertContentEquals(intArrayOf(7), a.layout.referenceIndices)
         val vector = ByteArray(16) { (it - 8).toByte() }

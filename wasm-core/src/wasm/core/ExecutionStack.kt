@@ -158,7 +158,7 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
         locals.visitReferences(trace)
         for (i in 0 until frames.size) {
             val controls = frames[i].controls
-            for (j in 0 until controls.size) trace.exception(controls[j].caughtException)
+            for (j in 0 until controls.size) trace.enqueue(controls[j].caughtException)
         }
     }
 

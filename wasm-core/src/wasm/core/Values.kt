@@ -1,6 +1,8 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.FrozenList
 import io.heapy.kwasm.binary.TypeSpace
+import io.heapy.kwasm.binary.frozen
 
 /**
  * Runtime value. WebAssembly is a stack machine of these typed values.
@@ -98,50 +100,58 @@ internal fun Value.canonicalizeNaN(enabled: Boolean): Value {
 /** Unique per instance. Escaped data retains just the type graph needed for indexed type checks. */
 internal class GcOwner(val typeSpace: TypeSpace)
 
-/** Host-heap representation of guest GC objects. Equality is reference identity. */
+/** Heap edges have identity semantics, including empty objects and cycles. */
 @ExperimentalKwasmApi
-public sealed class GcObject(owner: Instance?, public val typeIndex: Int) {
-    internal var owner: GcOwner? = owner?.gcOwner
+public sealed class GuestHeapNode {
+    public abstract val size: Int
+    public val indices: IntRange get() = 0 until size
+    public abstract operator fun get(index: Int): Value
 
-    @InternalKwasmApi
-    public fun belongsTo(instance: Instance): Boolean = owner === instance.gcOwner
+    /** Materialize the immediate slots, boxing primitive fields and elements. */
+    public fun toList(): List<Value> = List(size, ::get)
 }
 
-@ExperimentalKwasmApi
-public class StructObject @InternalKwasmApi constructor(
-    owner: Instance?,
-    typeIndex: Int,
-    public val fields: GcStructFields,
-) : GcObject(owner, typeIndex)
+/** Only runtime-created boxes can expose a guest node through an externref. */
+internal fun Value?.heapNode(): GuestHeapNode? = when (this) {
+    is Value.Ref.Gc -> value
+    is Value.Ref.Exn -> value
+    is Value.Ref.Host -> (externalizedGuestOrNull() as? Value.Ref.Gc)?.value
+    else -> null
+}
 
+/** The exception owns its argument list. A snapshot shell is filled once, after all ids exist. */
 @ExperimentalKwasmApi
-public class ArrayObject @InternalKwasmApi constructor(
-    owner: Instance?,
-    typeIndex: Int,
-    public val elements: GcArrayElements,
-) : GcObject(owner, typeIndex)
-
-/** Guest exception payload coupled to its nominal cross-module tag identity. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public class GuestException(
-    tag: TagInstance,
-    arguments: List<Value>,
-    /**
-     * Index in the owning instance's tag index space when known. Runtime
-     * throws and snapshot decoding populate this so nominal identity can be
-     * restored without serializing a host object.
-     */
-    public val tagIndex: Int? = null,
-) {
-    public var tag: TagInstance = tag
+public class GuestException : GuestHeapNode {
+    public lateinit var tag: TagInstance
         internal set
+    public val tagIndex: Int?
+    override val size: Int
+    private var payload: List<Value>? = null
+    public val arguments: List<Value> get() = checkNotNull(payload)
+    override fun get(index: Int): Value = arguments[index]
 
-    private var payload: List<Value> = arguments
-    public val arguments: List<Value> get() = payload
+    public constructor(tag: TagInstance, arguments: List<Value>, tagIndex: Int? = null) {
+        this.tag = tag
+        this.tagIndex = tagIndex
+        payload = arguments.frozen()
+        size = arguments.size
+    }
+
+    @InternalKwasmApi
+    public constructor(tagIndex: Int, arity: Int) {
+        this.tagIndex = tagIndex
+        size = arity
+    }
+
+    @InternalKwasmApi
+    public fun restoreArguments(read: (Int) -> Value) {
+        check(payload == null)
+        payload = FrozenList(size, read)
+    }
 
     internal fun bindSnapshotFunctions(owner: Instance) {
-        if (payload.any { it is Value.Ref.Func && it.index >= 0 && it.owner == null }) {
-            payload = payload.map { it.bindSnapshotFunction(owner) }
+        if (arguments.any { it is Value.Ref.Func && it.index >= 0 && it.owner == null }) {
+            payload = FrozenList(size) { arguments[it].bindSnapshotFunction(owner) }
         }
     }
 }

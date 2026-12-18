@@ -14,25 +14,25 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
             val defaults = instruction.subOpcode == 1
             val struct = instance.newStruct(instruction.firstIndex, defaults)
             if (!defaults) {
-                for (i in struct.fields.indices.reversed()) struct.fields.popFrom(i, stack)
+                for (i in struct.indices.reversed()) struct.popFrom(i, stack)
             }
             stack.addLast(Value.Ref.Gc(struct))
         }
         in 2..4 -> {
             val struct = requireStruct(stack.removeLast())
-            struct.fields.pushTo(instruction.secondIndex, stack, signed = instruction.subOpcode == 3)
+            struct.pushTo(instruction.secondIndex, stack, signed = instruction.subOpcode == 3)
         }
         5 -> {
             val struct = requireStruct(stack[stack.lastIndex - 1])
-            struct.fields.popFrom(instruction.secondIndex, stack)
+            struct.popFrom(instruction.secondIndex, stack)
             stack.dropLast(1)
         }
         6, 7, 8 -> {
             val length = if (instruction.subOpcode == 8) instruction.count else stack.removeLastI32()
             val array = instance.newArray(instruction.firstIndex, length, defaults = instruction.subOpcode == 7)
             when (instruction.subOpcode) {
-                6 -> array.elements.fill(stack.removeLast())
-                8 -> for (i in array.elements.indices.reversed()) array.elements.popFrom(i, stack)
+                6 -> array.fill(stack.removeLast())
+                8 -> for (i in array.indices.reversed()) array.popFrom(i, stack)
             }
             stack.addLast(Value.Ref.Gc(array))
         }
@@ -44,13 +44,13 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
                 val type = module.types[instruction.firstIndex] as ArrayType
                 checkDataRange(type.field.storage.slotKind(), bytes.size, offset, count)
                 instance.newArray(instruction.firstIndex, count).also {
-                    it.elements.readBytes(bytes, offset, 0, count, canonicalize = false)
+                    it.readBytes(bytes, offset, 0, count, canonicalize = false)
                 }
             } else {
                 val segment = instance.elementSegments[instruction.secondIndex]
                 checkElementRange(segment.size, offset, count)
                 instance.newArray(instruction.firstIndex, count).also { target ->
-                    repeat(count) { target.elements.putReference(it, segment[offset + it]) }
+                    repeat(count) { target.putReference(it, segment[offset + it]) }
                 }
             }
             stack.addLast(Value.Ref.Gc(array))
@@ -59,23 +59,23 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
             val index = stack.removeLastI32()
             val array = popArray(stack)
             checkArrayIndex(array, index)
-            array.elements.pushTo(index, stack, signed = instruction.subOpcode == 12)
+            array.pushTo(index, stack, signed = instruction.subOpcode == 12)
         }
         14 -> {
             val index = stack.getI32(stack.lastIndex - 1)
             val array = requireArray(stack[stack.lastIndex - 2])
             checkArrayIndex(array, index)
-            array.elements.popFrom(index, stack)
+            array.popFrom(index, stack)
             stack.dropLast(2)
         }
-        15 -> stack.addLastI32(popArray(stack).elements.size)
+        15 -> stack.addLastI32(popArray(stack).size)
         16 -> {
             val count = stack.removeLastI32()
             val value = stack.removeLast()
             val destination = stack.removeLastI32()
             val array = popArray(stack)
             checkArrayRange(array, destination, count)
-            array.elements.fill(value, destination, destination + count)
+            array.fill(value, destination, destination + count)
         }
         17 -> {
             val count = stack.removeLastI32()
@@ -85,7 +85,7 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
             val destination = popArray(stack)
             checkArrayRange(source, sourceOffset, count)
             checkArrayRange(destination, destinationOffset, count)
-            source.elements.copyInto(destination.elements, destinationOffset, sourceOffset, count)
+            source.copyInto(destination, destinationOffset, sourceOffset, count)
         }
         18, 19 -> {
             val count = stack.removeLastI32()
@@ -95,13 +95,13 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
             checkArrayRange(destination, destinationOffset, count)
             if (instruction.subOpcode == 18) {
                 val bytes = instance.dataSegments[instruction.secondIndex].rawInit
-                checkDataRange(destination.elements.kind, bytes.size, sourceOffset, count)
-                destination.elements.readBytes(bytes, sourceOffset, destinationOffset, count, canonicalize = false)
+                checkDataRange(destination.kind, bytes.size, sourceOffset, count)
+                destination.readBytes(bytes, sourceOffset, destinationOffset, count, canonicalize = false)
             } else {
                 val segment = instance.elementSegments[instruction.secondIndex]
                 checkElementRange(segment.size, sourceOffset, count)
                 repeat(count) { index ->
-                    destination.elements.putReference(destinationOffset + index, segment[sourceOffset + index])
+                    destination.putReference(destinationOffset + index, segment[sourceOffset + index])
                 }
             }
         }
@@ -151,12 +151,12 @@ private fun checkElementRange(size: Int, offset: Int, count: Int) {
 }
 
 private fun checkArrayIndex(array: ArrayObject, index: Int) {
-    if (index !in array.elements.indices) throw ExecutionTrap.arrayOutOfBounds(index, array.elements.size)
+    if (index !in array.indices) throw ExecutionTrap.arrayOutOfBounds(index, array.size)
 }
 
 private fun checkArrayRange(array: ArrayObject, offset: Int, count: Int) {
-    if (offset < 0 || count < 0 || offset > array.elements.size - count) {
-        throw ExecutionTrap.arrayOutOfBounds(offset, array.elements.size)
+    if (offset < 0 || count < 0 || offset > array.size - count) {
+        throw ExecutionTrap.arrayOutOfBounds(offset, array.size)
     }
 }
 

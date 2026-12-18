@@ -1,7 +1,6 @@
 package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ArrayObject
-import io.heapy.kwasm.GcArrayElements
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.GuestException
 import io.heapy.kwasm.HostImport
@@ -108,15 +107,15 @@ class FunctionReferenceSnapshotTest {
         val source = Instance(store(), module, imports())
         val reference = Value.Ref.Func(1, source)
         source.globals[2].set(Value.Ref.Exn(GuestException(source.tags[0], listOf(reference), tagIndex = 0)))
-        val elements = GcArrayElements((module.types[2] as ArrayType).field.storage, 1)
+        val elements = ArrayObject(source, 2, (module.types[2] as ArrayType).field.storage, 1)
         elements[0] = reference
-        source.globals[3].set(Value.Ref.Gc(ArrayObject(source, 2, elements)))
+        source.globals[3].set(Value.Ref.Gc(elements))
         val bytes = capture(source, "park")
         val restored = KwasmSnapshot.restore(bytes, module, store(), imports { })
         val exception = checkNotNull((restored.globals[2].value as Value.Ref.Exn).value)
         val array = (restored.globals[3].value as Value.Ref.Gc).value as ArrayObject
         assertSame(restored, (exception.arguments.single() as Value.Ref.Func).owner)
-        assertSame(restored, (array.elements.single() as Value.Ref.Func).owner)
+        assertSame(restored, (array[0] as Value.Ref.Func).owner)
         assertSame(source, reference.owner)
         assertContentEquals(bytes, KwasmSnapshot.capture(restored))
         assertEquals(emptyList(), restored.resume())

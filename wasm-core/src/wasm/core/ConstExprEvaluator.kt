@@ -72,7 +72,7 @@ public class ConstExprEvaluator(private val instance: Instance) {
                 val defaults = instruction.subOpcode == 1
                 val struct = instance.newStruct(instruction.firstIndex, defaults, stack)
                 if (!defaults) {
-                    for (i in struct.fields.indices.reversed()) struct.fields[i] = stack.removeLast()
+                    for (i in struct.indices.reversed()) struct[i] = stack.removeLast()
                 }
                 stack.addLast(Value.Ref.Gc(struct))
             }
@@ -80,8 +80,8 @@ public class ConstExprEvaluator(private val instance: Instance) {
                 val length = if (instruction.subOpcode == 8) instruction.count else stack.removeLastI32()
                 val array = instance.newArray(instruction.firstIndex, length, defaults = instruction.subOpcode == 7, constants = stack)
                 when (instruction.subOpcode) {
-                    6 -> array.elements.fill(stack.removeLast())
-                    8 -> for (i in array.elements.indices.reversed()) array.elements[i] = stack.removeLast()
+                    6 -> array.fill(stack.removeLast())
+                    8 -> for (i in array.indices.reversed()) array[i] = stack.removeLast()
                 }
                 stack.addLast(Value.Ref.Gc(array))
             }

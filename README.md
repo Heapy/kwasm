@@ -373,6 +373,11 @@ store or restore a compatible snapshot before executing more guest code.
 
 ### WasmGC memory and reference lifetime
 
+`StructObject` and `ArrayObject` own their storage directly. Read a slot
+with `objectValue[index]`. Calling `toList()` materializes all immediate
+values, including boxed numbers. Heap nodes compare by identity, even when
+their contents match.
+
 Call `store.gcHeapStats()` when the store is idle or parked to get
 `liveBytes`, counts of reachable arrays, structs and exceptions, and the
 cumulative `allocatedObjects` and `allocatedBytes` from guest execution

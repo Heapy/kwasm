@@ -51,9 +51,9 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
 
     while (queue.pending.isNotEmpty()) {
         val location = queue.pending.removeFirst()
-        when (val value = location.reference) {
-            is Value.Ref.Gc -> {
-                val objectValue = value.value ?: continue
+        when (val node = location.node) {
+            is GcObject -> {
+                val objectValue = node
                 val originalOwner = objectValue.owner
                 if (originalOwner != null && originalOwner !== gcOwner) {
                     throw SnapshotStateException(
@@ -68,19 +68,19 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                             ?: throw SnapshotStateException(
                                 "$location refers to non-struct type ${objectValue.typeIndex}",
                             )
-                        if (objectValue.fields.size != type.fields.size) {
+                        if (objectValue.size != type.fields.size) {
                             throw SnapshotStateException(
-                                "$location has ${objectValue.fields.size} fields; " +
+                                "$location has ${objectValue.size} fields; " +
                                     "type ${objectValue.typeIndex} has ${type.fields.size}",
                             )
                         }
-                        if (!objectValue.fields.hasLayoutOf(type)) {
+                        if (!objectValue.hasLayoutOf(type)) {
                             throw SnapshotStateException("$location has an incompatible struct layout")
                         }
                         for (index in type.layout.referenceIndices) {
-                            val raw = objectValue.fields.reference(index)
+                            val raw = objectValue.reference(index)
                             val fieldValue = raw.bindSnapshotFunction(this)
-                            if (fieldValue !== raw) objectValue.fields[index] = fieldValue
+                            if (fieldValue !== raw) objectValue[index] = fieldValue
                             val expected = type.fields[index].storage.snapshotValueType()
                             if (!snapshotGraphValueMatches(fieldValue, expected)) {
                                 throw SnapshotStateException(
@@ -92,7 +92,7 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                         }
                     }
                     is ArrayObject -> {
-                        if (objectValue.elements.size > store.config.limits.maxGcArrayElements) {
+                        if (objectValue.size > store.config.limits.maxGcArrayElements) {
                             throw SnapshotStateException("$location exceeds the per-array element limit")
                         }
                         val type = module.types.getOrNull(objectValue.typeIndex)
@@ -100,14 +100,15 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                             ?: throw SnapshotStateException(
                                 "$location refers to non-array type ${objectValue.typeIndex}",
                             )
-                        if (objectValue.elements.storage != type.field.storage) {
+                        if (objectValue.storage != type.field.storage) {
                             throw SnapshotStateException("$location has incompatible array storage")
                         }
-                        if (objectValue.elements.isNumeric) continue
+                        if (objectValue.isNumeric) continue
                         val expected = type.field.storage.snapshotValueType()
-                        objectValue.elements.forEachIndexed { index, raw ->
+                        for (index in objectValue.indices) {
+                            val raw = objectValue.reference(index)
                             val element = raw.bindSnapshotFunction(this)
-                            if (element !== raw) objectValue.elements[index] = element
+                            if (element !== raw) objectValue[index] = element
                             if (!snapshotGraphValueMatches(element, expected)) {
                                 throw SnapshotStateException(
                                     "$location element $index has ${element.valueType()}, " +
@@ -119,8 +120,8 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                     }
                 }
             }
-            is Value.Ref.Exn -> {
-                val exception = value.value ?: continue
+            is GuestException -> {
+                val exception = node
                 val tagIndex = exception.tagIndex
                     ?: tags.indexOfFirst { it === exception.tag }
                 if (tagIndex !in tags.indices) {
@@ -147,7 +148,6 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                     queue.add(argument, location) { "argument $index" }
                 }
             }
-            else -> error("only live guest objects may be queued")
         }
     }
 }
@@ -190,11 +190,11 @@ private fun Instance.snapshotGraphValueMatches(value: Value, expected: ValType):
 // Queue only the first encounter of each non-null guest object. A linked
 // path keeps traversal linear in the number of edges even for a long list.
 private class SnapshotGraphQueue(private val instance: Instance) {
-    private val seen = mutableSetOf<Any>()
+    private val seen = mutableSetOf<GuestHeapNode>()
     val pending = ArrayDeque<Entry>()
 
     class Entry(
-        val reference: Value.Ref,
+        val node: GuestHeapNode,
         private val parent: Entry?,
         private val label: String,
     ) {
@@ -216,28 +216,13 @@ private class SnapshotGraphQueue(private val instance: Instance) {
         instance.validateSnapshotValue(value) {
             if (parent == null) label() else "$parent ${label()}"
         }
-        val reference = discover(value) ?: return
-        enqueue(reference, parent, label(), value is Value.Ref.Host)
+        val node = value.heapNode() ?: return
+        if (seen.add(node)) enqueue(node, parent, label(), value is Value.Ref.Host)
     }
 
-    private fun discover(value: Value): Value.Ref? {
-        val reference = when (value) {
-            is Value.Ref.Gc, is Value.Ref.Exn -> value
-            is Value.Ref.Host -> value.externalizedGuestOrNull()
-            else -> null
-        }
-        val identity = when (reference) {
-            is Value.Ref.Gc -> reference.value
-            is Value.Ref.Exn -> reference.value
-            else -> null
-        } ?: return null
-        // Both object classes use identity equality. Never hash opaque host payloads.
-        return if (seen.add(identity)) reference else null
-    }
-
-    private fun enqueue(reference: Value.Ref, parent: Entry?, label: String, externalized: Boolean) {
+    private fun enqueue(node: GuestHeapNode, parent: Entry?, label: String, externalized: Boolean) {
         val step = if (externalized) "$label externalized guest reference" else label
-        pending.addLast(Entry(reference, parent, step))
+        pending.addLast(Entry(node, parent, step))
     }
 }
 

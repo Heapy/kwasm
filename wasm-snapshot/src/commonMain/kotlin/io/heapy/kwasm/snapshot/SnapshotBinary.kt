@@ -3,12 +3,10 @@ package io.heapy.kwasm.snapshot
 import io.heapy.kwasm.ArrayObject
 import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.FuelExhaustionPolicy
-import io.heapy.kwasm.GcArrayElements
 import io.heapy.kwasm.GcHeapCost
 import io.heapy.kwasm.GcObject
-import io.heapy.kwasm.GcSlots
-import io.heapy.kwasm.GcStructFields
 import io.heapy.kwasm.GuestException
+import io.heapy.kwasm.GuestHeapNode
 import io.heapy.kwasm.ImportAliases
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.MemoryInstance
@@ -33,7 +31,6 @@ import io.heapy.kwasm.TagInstance
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.WASM_RUNTIME_VERSION
 import io.heapy.kwasm.binary.ArrayType
-import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.externalizeAny
@@ -849,7 +846,7 @@ internal object SnapshotBinary {
         module: Module?,
     ): DecodedGraph {
         val count = reader.count("heap node", limits.maxHeapObjects, 12)
-        val descriptors = ArrayList<DecodedGraphNode>(count)
+        val descriptors = ArrayList<GuestHeapNode>(count)
         var totalValues = 0L
         var heapBytes = 0L
         var minimumBytes = count * 12L
@@ -898,33 +895,21 @@ internal object SnapshotBinary {
                 throw SnapshotFormatException("heap node $index does not fit in the heap section")
             }
             descriptors += when (kind) {
-                0 -> {
-                    val fields = GcStructFields(type as StructType)
-                    DecodedGraphNode.Gc(StructObject(null, typeIndex, fields), fields)
-                }
-                1 -> {
-                    val elements = GcArrayElements((type as ArrayType).field.storage, size)
-                    DecodedGraphNode.Gc(ArrayObject(null, typeIndex, elements), elements)
-                }
-                else -> DecodedGraphNode.Exception(typeIndex, size)
+                0 -> StructObject(null, typeIndex, type as StructType)
+                1 -> ArrayObject(null, typeIndex, (type as ArrayType).field.storage, size)
+                else -> GuestException(typeIndex, size)
             }
         }
         val graph = DecodedGraph(descriptors)
         descriptors.forEachIndexed { index, node ->
             val prefix = "heap node $index value"
-            when (node) {
-                is DecodedGraphNode.Gc -> {
-                    val slots = node.slots
-                    if (slots is GcArrayElements && slots.isNumeric) {
-                        reader.numericArray(slots, prefix)
-                    } else {
-                        for (i in slots.indices) {
-                            slots.restoreSlot(i, reader.value(prefix, externs, graph, limits, index = i))
-                        }
-                    }
+            when {
+                node is ArrayObject && node.isNumeric -> reader.numericArray(node, prefix)
+                node is GcObject -> for (i in node.indices) {
+                    node.restoreSlot(i, reader.value(prefix, externs, graph, limits, index = i))
                 }
-                is DecodedGraphNode.Exception -> repeat(node.size) { i ->
-                    node.values += reader.value(prefix, externs, graph, limits, index = i)
+                node is GuestException -> node.restoreArguments { i ->
+                    reader.value(prefix, externs, graph, limits, index = i)
                 }
             }
         }
@@ -1353,11 +1338,6 @@ private class SnapshotWriter(
 
     fun values(values: List<Value>, prefix: String, externs: ExternEncoder, graph: SnapshotGraphEncoder) {
         u32(values.size)
-        valuePayload(values, prefix, externs, graph)
-    }
-
-    // Heap node counts are written together before any payloads.
-    fun valuePayload(values: List<Value>, prefix: String, externs: ExternEncoder, graph: SnapshotGraphEncoder) {
         values.forEachIndexed { index, value -> value(value, prefix, externs, graph, index = index) }
     }
 
@@ -1538,7 +1518,7 @@ private class SnapshotReader(
     private var position: Int = start
     val remaining: Int get() = end - position
 
-    fun numericArray(slots: GcArrayElements, label: String) {
+    fun numericArray(slots: ArrayObject, label: String) {
         val length = slots.size * slots.storage.numericWidth // bounded by the descriptor pass
         requireBytes(length, label)
         slots.readBytes(bytes, position, 0, slots.size, canonicalize = true)
@@ -1815,22 +1795,19 @@ private class SnapshotReader(
     }
 }
 
-private class EncodedGraphNode(val kind: Int, val typeOrTagIndex: Int, val values: List<Value>)
-
-/**
- * Assigns stable ids to all heap nodes reachable from snapshot roots.
- *
- * Object/exception classes retain identity equality, so these maps are
- * identity maps without relying on a JVM-only collection.
- */
+/** Assign stable ids by identity, publishing every shell before traversing its edges. */
 private class SnapshotGraphEncoder(
     private val instance: Instance,
     private val externs: ExternEncoder,
     private val limits: SnapshotLimits,
 ) {
-    private val nodes = mutableListOf<EncodedGraphNode>()
-    private val gcIds = mutableMapOf<GcObject, Int>()
-    private val exceptionIds = mutableMapOf<GuestException, Int>()
+    private val nodes = mutableListOf<GuestHeapNode>()
+    private val ids = mutableMapOf<GuestHeapNode, Int>()
+    private val canonicalTagIndex by lazy(LazyThreadSafetyMode.NONE) {
+        buildMap<TagInstance, Int> {
+            for (i in instance.tags.indices.reversed()) put(instance.tags[i], i)
+        }
+    }
     private var heapValueCount = 0L
     private var heapBytes = 0L
 
@@ -1866,19 +1843,20 @@ private class SnapshotGraphEncoder(
 
         var nodeIndex = 0
         while (nodeIndex < nodes.size) {
-            val node = nodes[nodeIndex]
-            scanValues(node.values, "heap node $nodeIndex value")
+            val prefix = "heap node $nodeIndex value"
+            when (val node = nodes[nodeIndex]) {
+                is GuestException -> scanValues(node.arguments, prefix)
+                is StructObject -> node.visitReferences { i, ref -> scanValue(ref, prefix, 0, i) }
+                is ArrayObject -> if (!node.isNumeric) {
+                    for (i in node.indices) scanValue(node[i], prefix, 0, i)
+                }
+            }
             nodeIndex++
         }
     }
 
-    fun idOf(objectValue: GcObject, path: String): Int =
-        gcIds[objectValue]
-            ?: throw SnapshotStateException("$path refers to an unreachable GC object")
-
-    fun idOf(exception: GuestException, path: String): Int =
-        exceptionIds[exception]
-            ?: throw SnapshotStateException("$path refers to an unreachable exception")
+    fun idOf(node: GuestHeapNode, path: String): Int =
+        ids[node] ?: throw SnapshotStateException("$path refers to an unreachable heap node")
 
     fun checkReferenceNesting(nesting: Int, path: String) {
         if (nesting > limits.maxReferenceNesting) {
@@ -1891,30 +1869,32 @@ private class SnapshotGraphEncoder(
     fun writeTo(writer: SnapshotWriter) {
         writer.u32(nodes.size)
         nodes.forEach { node ->
-            writer.u8(node.kind)
+            writer.u8(when (node) {
+                is StructObject -> 0
+                is ArrayObject -> 1
+                is GuestException -> 2
+            })
             writer.u8(0)
             writer.u16(0)
-            writer.u32(node.typeOrTagIndex)
-            writer.u32(node.values.size)
+            writer.u32(when (node) {
+                is GcObject -> node.typeIndex
+                is GuestException -> canonicalTagIndex.getValue(node.tag)
+            })
+            writer.u32(node.size)
         }
         nodes.forEachIndexed { nodeIndex, node ->
-            val values = node.values
-            if (values is GcArrayElements && values.isNumeric) {
-                val size = values.size.toLong() * values.storage.numericWidth
+            if (node is ArrayObject && node.isNumeric) {
+                val size = node.size.toLong() * node.storage.numericWidth
                 if (size > writer.remaining) throw SnapshotStateException("heap node $nodeIndex exceeds snapshot size limit")
-                writer.rawPayload(size.toInt(), values::writeSnapshotBytes)
+                writer.rawPayload(size.toInt(), node::writeSnapshotBytes)
             } else {
-                writer.valuePayload(values, "heap node $nodeIndex value", externs, this)
+                val prefix = "heap node $nodeIndex value"
+                for (i in node.indices) writer.value(node[i], prefix, externs, this, index = i)
             }
         }
     }
 
     private fun scanValues(values: List<Value>, prefix: String) {
-        if (values is GcArrayElements && values.isNumeric) return
-        if (values is GcStructFields) {
-            values.visitReferences { index, ref -> scanValue(ref, prefix, 0, index) }
-            return
-        }
         values.forEachIndexed { index, value ->
             if (value is Value.Ref) scanValue(value, prefix, 0, index)
         }
@@ -1956,7 +1936,7 @@ private class SnapshotGraphEncoder(
     }
 
     private fun addGc(objectValue: GcObject, path: String) {
-        if (objectValue in gcIds) return
+        if (objectValue in ids) return
         ensureNodeCapacity(path)
         if (!objectValue.belongsTo(instance)) {
             throw SnapshotStateException(
@@ -1964,43 +1944,39 @@ private class SnapshotGraphEncoder(
             )
         }
         val definition = instance.module.types.getOrNull(objectValue.typeIndex)
-        val node = when (objectValue) {
+        when (objectValue) {
             is StructObject -> {
-                if (definition !is StructType || !objectValue.fields.hasLayoutOf(definition)) {
+                if (definition !is StructType || !objectValue.hasLayoutOf(definition)) {
                     throw SnapshotStateException(
                         "$path GC object type ${objectValue.typeIndex} is not a struct",
                     )
                 }
                 heapBytes += GcHeapCost.struct(definition)
-                EncodedGraphNode(0, objectValue.typeIndex, objectValue.fields)
             }
             is ArrayObject -> {
-                if (objectValue.elements.size > instance.store.config.limits.maxGcArrayElements) {
+                if (objectValue.size > instance.store.config.limits.maxGcArrayElements) {
                     throw SnapshotStateException("$path exceeds the per-array element limit")
                 }
-                if (definition !is ArrayType || definition.field.storage != objectValue.elements.storage) {
+                if (definition !is ArrayType || definition.field.storage != objectValue.storage) {
                     throw SnapshotStateException(
                         "$path GC object type ${objectValue.typeIndex} is not an array",
                     )
                 }
-                heapBytes += GcHeapCost.array(definition.field.storage, objectValue.elements.size)
-                EncodedGraphNode(1, objectValue.typeIndex, objectValue.elements)
+                heapBytes += GcHeapCost.array(definition.field.storage, objectValue.size)
             }
         }
-        addHeapValues(node.values.size, path)
-        gcIds[objectValue] = nodes.size
-        nodes += node
+        addHeapValues(objectValue.size, path)
+        ids[objectValue] = nodes.size
+        nodes += objectValue
     }
 
     private fun addException(exception: GuestException, path: String) {
-        if (exception in exceptionIds) return
+        if (exception in ids) return
         ensureNodeCapacity(path)
-        val identityIndex = instance.tags.indexOfFirst { it === exception.tag }
-        if (identityIndex < 0) {
+        val identityIndex = canonicalTagIndex[exception.tag] ?:
             throw SnapshotStateException(
                 "$path contains an exception with a tag outside the snapshotted instance",
             )
-        }
         val thrownIndex = exception.tagIndex
         if (thrownIndex != null && instance.tags.getOrNull(thrownIndex) !== exception.tag) {
             throw SnapshotStateException(
@@ -2010,8 +1986,8 @@ private class SnapshotGraphEncoder(
         }
         heapBytes += GcHeapCost.exception(exception.arguments.size)
         addHeapValues(exception.arguments.size, path)
-        exceptionIds[exception] = nodes.size
-        nodes += EncodedGraphNode(2, identityIndex, exception.arguments)
+        ids[exception] = nodes.size
+        nodes += exception
     }
 
     private fun ensureNodeCapacity(path: String) {
@@ -2035,17 +2011,8 @@ private class SnapshotGraphEncoder(
     }
 }
 
-private sealed class DecodedGraphNode {
-    class Gc(val objectValue: GcObject, val slots: GcSlots) : DecodedGraphNode()
-
-    class Exception(tagIndex: Int, val size: Int) : DecodedGraphNode() {
-        val values = ArrayList<Value>(size)
-        val exception = GuestException(TagInstance(FuncType(emptyList(), emptyList())), values, tagIndex)
-    }
-}
-
 private class DecodedGraph(
-    private val nodes: List<DecodedGraphNode>,
+    private val nodes: List<GuestHeapNode>,
 ) {
     var hasExternalizedGuestRefs: Boolean = false
     var hasConvertedRefs: Boolean = false
@@ -2053,14 +2020,14 @@ private class DecodedGraph(
     fun gc(id: Int, path: String): GcObject {
         val node = nodes.getOrNull(id)
             ?: throw SnapshotFormatException("$path refers to unknown heap node $id")
-        return (node as? DecodedGraphNode.Gc)?.objectValue
+        return node as? GcObject
             ?: throw SnapshotFormatException("$path heap node $id is not a GC object")
     }
 
     fun exception(id: Int, path: String): GuestException {
         val node = nodes.getOrNull(id)
             ?: throw SnapshotFormatException("$path refers to unknown heap node $id")
-        return (node as? DecodedGraphNode.Exception)?.exception
+        return node as? GuestException
             ?: throw SnapshotFormatException("$path heap node $id is not an exception")
     }
 

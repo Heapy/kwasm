@@ -492,9 +492,9 @@ class ExecutionTest {
             val array = assertIs<ArrayObject>(assertIs<Value.Ref.Gc>(globals[1].value).value)
             val expected32 = if (deterministic) 0x7fc0_0000 else f32
             val expected64 = if (deterministic) 0x7ff8_0000_0000_0000L else f64
-            assertEquals(expected32, assertIs<Value.F32>(struct.fields[0]).v.toRawBits())
-            assertEquals(expected64, assertIs<Value.F64>(struct.fields[1]).v.toRawBits())
-            for (element in array.elements) {
+            assertEquals(expected32, assertIs<Value.F32>(struct[0]).v.toRawBits())
+            assertEquals(expected64, assertIs<Value.F64>(struct[1]).v.toRawBits())
+            for (element in array.toList()) {
                 assertEquals(expected32, assertIs<Value.F32>(element).v.toRawBits())
             }
         }

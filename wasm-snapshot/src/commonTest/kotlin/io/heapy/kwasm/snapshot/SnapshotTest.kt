@@ -1,8 +1,6 @@
 package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ArrayObject
-import io.heapy.kwasm.GcArrayElements
-import io.heapy.kwasm.GcStructFields
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.ExecutionLimits
@@ -1070,12 +1068,10 @@ class SnapshotTest {
         val module = Module.decode(graphModuleBytes())
         val sourceStore = snapshotStore()
         val source = Instance(sourceStore, module, ResolvedImports())
-        val structFields = GcStructFields(module.types[0] as StructType)
-        val arrayElements = GcArrayElements((module.types[1] as ArrayType).field.storage, 1)
-        val struct = StructObject(source, 0, structFields)
-        val array = ArrayObject(source, 1, arrayElements)
-        structFields[0] = Value.Ref.Gc(array)
-        arrayElements[0] = Value.Ref.Gc(struct)
+        val struct = StructObject(source, 0, module.types[0] as StructType)
+        val array = ArrayObject(source, 1, (module.types[1] as ArrayType).field.storage, 1)
+        struct[0] = Value.Ref.Gc(array)
+        array[0] = Value.Ref.Gc(struct)
         val exception = GuestException(
             source.tags.single(),
             listOf(Value.Ref.Gc(struct)),
@@ -1189,8 +1185,8 @@ class SnapshotTest {
 
         assertTrue(restoredStruct.belongsTo(target))
         assertTrue(restoredArray.belongsTo(target))
-        assertSame(restoredArray, (restoredStruct.fields.single() as Value.Ref.Gc).value)
-        assertSame(restoredStruct, (restoredArray.elements.single() as Value.Ref.Gc).value)
+        assertSame(restoredArray, (restoredStruct[0] as Value.Ref.Gc).value)
+        assertSame(restoredStruct, (restoredArray[0] as Value.Ref.Gc).value)
         assertSame(target.tags.single(), restoredException.tag)
         assertEquals(0, restoredException.tagIndex)
         assertSame(
@@ -1231,9 +1227,9 @@ class SnapshotTest {
     fun externalizedGuestReferencesRemainPartOfTheGraphWithoutHostHooks() {
         val module = Module.decode(graphModuleBytes())
         val source = Instance(snapshotStore(), module, ResolvedImports())
-        val reference = Value.Ref.Gc(StructObject(source, 0, GcStructFields(module.types[0] as StructType).apply {
+        val reference = Value.Ref.Gc(StructObject(source, 0, module.types[0] as StructType).apply {
             this[0] = Value.NULL_GC
-        }))
+        })
 
         fun encode(box: Value.Ref, alias: Value.Ref = Value.NULL_GC): ByteArray = SnapshotBinary.encode(
             source,

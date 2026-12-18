@@ -33,17 +33,17 @@ class GcArrayExecutionTest {
             }
         }
         val instance = Instance(module)
-        val array = instance.newArray(0, 5).also { array -> repeat(5) { array.elements[it] = Value.I32(it) } }
+        val array = instance.newArray(0, 5).also { array -> repeat(5) { array[it] = Value.I32(it) } }
         val ref = Value.Ref.Gc(array)
         suspend fun copy(index: Int, dest: Int, src: Value.Ref, offset: Int, count: Int) {
             instance.invokeFunction(index, listOf(ref, Value.I32(dest), src, Value.I32(offset), Value.I32(count)))
         }
-        fun contents() = array.elements.map { (it as Value.I32).v }
+        fun contents() = array.indices.map { array[it].asI32() }
         copy(0, 1, ref, 0, 4)
         assertEquals(listOf(0, 0, 1, 2, 3), contents())
         copy(0, 0, ref, 1, 4)
         assertEquals(listOf(0, 1, 2, 3, 3), contents())
-        val source = Value.Ref.Gc(instance.newArray(1, 1).also { it.elements[0] = Value.I32(99) })
+        val source = Value.Ref.Gc(instance.newArray(1, 1).also { it[0] = Value.I32(99) })
         copy(1, 4, source, 0, 1)
         assertEquals(listOf(0, 1, 2, 3, 99), contents())
         assertEquals(TrapKind.ARRAY_OUT_OF_BOUNDS, assertFailsWith<WasmTrap> { copy(1, 0, source, 0, 2) }.kind)
@@ -80,7 +80,7 @@ class GcArrayExecutionTest {
             }
             val end = if (opcode == 9) 4 else 1
             val result = instance.invokeFunction(0, listOf(Value.I32(end), Value.I32(0)))
-            assertEquals(0, ((result.single() as Value.Ref.Gc).value as ArrayObject).elements.size)
+            assertEquals(0, ((result.single() as Value.Ref.Gc).value as ArrayObject).size)
         }
     }
 
@@ -90,15 +90,15 @@ class GcArrayExecutionTest {
             val instance = segmentInstance(opcode)
             val sourceTrap = if (opcode == 18) TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS else TrapKind.OUT_OF_BOUNDS_TABLE_ACCESS
             val initial = if (opcode == 18) Value.I32(8) else Value.NULL_FUNC
-            val array = instance.newArray(0, 2).also { it.elements.fill(initial) }
+            val array = instance.newArray(0, 2).also { it.fill(initial) }
             val dest = Value.Ref.Gc(array)
             assertTrap(TrapKind.NULL_REFERENCE, instance, Value.NULL_GC, Value.I32(-1), Value.I32(-1), Value.I32(-1))
             assertTrap(TrapKind.ARRAY_OUT_OF_BOUNDS, instance, dest, Value.I32(2), Value.I32(0), Value.I32(1))
             assertTrap(sourceTrap, instance, dest, Value.I32(0), Value.I32(0), Value.I32(2))
             assertTrap(sourceTrap, instance, dest, Value.I32(0), Value.I32(-1), Value.I32(1))
-            assertEquals(listOf(initial, initial), array.elements)
+            assertEquals(listOf(initial, initial), array.toList())
             instance.invokeFunction(0, listOf(dest, Value.I32(0), Value.I32(0), Value.I32(1)))
-            if (opcode == 18) assertEquals(Value.I32(0x04030201), array.elements[0])
+            if (opcode == 18) assertEquals(Value.I32(0x04030201), array[0])
         }
     }
 
