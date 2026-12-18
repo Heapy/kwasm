@@ -12,6 +12,7 @@ import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.functionTypeMatches
+import io.heapy.kwasm.binary.numericSignature
 import kotlin.math.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
@@ -1643,12 +1644,8 @@ internal object Interpreter {
     private fun linearHotInstructionMayTrap(opcode: Int): Boolean = when (opcode) {
         in 0x1A..0x1C,
         in 0x20..0x24,
-        in 0x41..0x6C,
-        in 0x71..0x7E,
-        in 0x83..0xA7,
-        in 0xAC..0xAD,
-        in 0xB2..0xC4,
-        -> false
+        in 0x41..0x44 -> false
+        in 0x45..0xC4 -> numericSignature(opcode)!!.mayTrap
         else -> true
     }
 

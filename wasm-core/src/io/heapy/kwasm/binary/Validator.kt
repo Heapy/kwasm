@@ -1797,10 +1797,8 @@ private class Validator(
                     pop(owner.indexValueType(table.limits.indexType))
                 }
 
-                0x00FC, 0x01FC -> applySignature(listOf(ValType.F32), listOf(ValType.I32))
-                0x02FC, 0x03FC -> applySignature(listOf(ValType.F64), listOf(ValType.I32))
-                0x04FC, 0x05FC -> applySignature(listOf(ValType.F32), listOf(ValType.I64))
-                0x06FC, 0x07FC -> applySignature(listOf(ValType.F64), listOf(ValType.I64))
+                0x00FC, 0x01FC, 0x02FC, 0x03FC, 0x04FC, 0x05FC, 0x06FC, 0x07FC ->
+                    applyNumeric(saturatingConversion(instruction.opcode))
 
                 0x09FC -> {
                     requireDataCount(instructionIndex)
@@ -1874,50 +1872,12 @@ private class Validator(
         private fun validateSimple(opcode: Int, instructionIndex: Int) {
             val signature = numericSignature(opcode)
                 ?: invalidInstruction("unknown numeric opcode 0x${opcode.toString(16)}", instructionIndex)
-            applySignature(signature.first, signature.second)
+            applyNumeric(signature)
         }
 
-        private fun numericSignature(opcode: Int): Pair<List<ValType>, List<ValType>>? {
-            fun unary(input: ValType, output: ValType = input): Pair<List<ValType>, List<ValType>> =
-                listOf(input) to listOf(output)
-            fun binary(input: ValType, output: ValType = input): Pair<List<ValType>, List<ValType>> =
-                listOf(input, input) to listOf(output)
-
-            return when (opcode) {
-                0x45 -> unary(ValType.I32)
-                in 0x46..0x4F -> binary(ValType.I32)
-                0x50 -> unary(ValType.I64, ValType.I32)
-                in 0x51..0x5A -> binary(ValType.I64, ValType.I32)
-                in 0x5B..0x60 -> binary(ValType.F32, ValType.I32)
-                in 0x61..0x66 -> binary(ValType.F64, ValType.I32)
-                in 0x67..0x69 -> unary(ValType.I32)
-                in 0x6A..0x78 -> binary(ValType.I32)
-                in 0x79..0x7B -> unary(ValType.I64)
-                in 0x7C..0x8A -> binary(ValType.I64)
-                in 0x8B..0x91 -> unary(ValType.F32)
-                in 0x92..0x98 -> binary(ValType.F32)
-                in 0x99..0x9F -> unary(ValType.F64)
-                in 0xA0..0xA6 -> binary(ValType.F64)
-                0xA7 -> unary(ValType.I64, ValType.I32)
-                in 0xA8..0xA9 -> unary(ValType.F32, ValType.I32)
-                in 0xAA..0xAB -> unary(ValType.F64, ValType.I32)
-                in 0xAC..0xAD -> unary(ValType.I32, ValType.I64)
-                in 0xAE..0xAF -> unary(ValType.F32, ValType.I64)
-                in 0xB0..0xB1 -> unary(ValType.F64, ValType.I64)
-                in 0xB2..0xB3 -> unary(ValType.I32, ValType.F32)
-                in 0xB4..0xB5 -> unary(ValType.I64, ValType.F32)
-                0xB6 -> unary(ValType.F64, ValType.F32)
-                in 0xB7..0xB8 -> unary(ValType.I32, ValType.F64)
-                in 0xB9..0xBA -> unary(ValType.I64, ValType.F64)
-                0xBB -> unary(ValType.F32, ValType.F64)
-                0xBC -> unary(ValType.F32, ValType.I32)
-                0xBD -> unary(ValType.F64, ValType.I64)
-                0xBE -> unary(ValType.I32, ValType.F32)
-                0xBF -> unary(ValType.I64, ValType.F64)
-                in 0xC0..0xC1 -> unary(ValType.I32)
-                in 0xC2..0xC4 -> unary(ValType.I64)
-                else -> null
-            }
+        private fun applyNumeric(signature: NumericSignature) {
+            repeat(signature.arity) { pop(signature.input) }
+            push(signature.result)
         }
 
         private fun blockSignature(blockType: BlockType, instructionIndex: Int): ValidatorBlockSignature = when (blockType) {

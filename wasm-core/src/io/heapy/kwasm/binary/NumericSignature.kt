@@ -1,0 +1,67 @@
+package io.heapy.kwasm.binary
+
+/** All scalar binary operators consume two values of the same type. */
+internal class NumericSignature(
+    val input: ValType,
+    val arity: Int,
+    val result: ValType,
+    val mayTrap: Boolean,
+)
+
+internal fun numericSignature(opcode: Int): NumericSignature? = scalarOperators.getOrNull(opcode - 0x45)
+
+private fun unary(input: ValType, result: ValType = input, mayTrap: Boolean = false) =
+    NumericSignature(input, 1, result, mayTrap)
+
+private fun binary(input: ValType, result: ValType = input, mayTrap: Boolean = false) =
+    NumericSignature(input, 2, result, mayTrap)
+
+private val scalarOperators = Array(0xC4 - 0x45 + 1) { index ->
+    when (index + 0x45) {
+        0x45 -> unary(ValType.I32)
+        in 0x46..0x4F -> binary(ValType.I32)
+        0x50 -> unary(ValType.I64, ValType.I32)
+        in 0x51..0x5A -> binary(ValType.I64, ValType.I32)
+        in 0x5B..0x60 -> binary(ValType.F32, ValType.I32)
+        in 0x61..0x66 -> binary(ValType.F64, ValType.I32)
+        in 0x67..0x69 -> unary(ValType.I32)
+        in 0x6D..0x70 -> binary(ValType.I32, mayTrap = true)
+        in 0x6A..0x6C, in 0x71..0x78 -> binary(ValType.I32)
+        in 0x79..0x7B -> unary(ValType.I64)
+        in 0x7F..0x82 -> binary(ValType.I64, mayTrap = true)
+        in 0x7C..0x7E, in 0x83..0x8A -> binary(ValType.I64)
+        in 0x8B..0x91 -> unary(ValType.F32)
+        in 0x92..0x98 -> binary(ValType.F32)
+        in 0x99..0x9F -> unary(ValType.F64)
+        in 0xA0..0xA6 -> binary(ValType.F64)
+        0xA7 -> unary(ValType.I64, ValType.I32)
+        in 0xA8..0xA9 -> unary(ValType.F32, ValType.I32, mayTrap = true)
+        in 0xAA..0xAB -> unary(ValType.F64, ValType.I32, mayTrap = true)
+        in 0xAC..0xAD -> unary(ValType.I32, ValType.I64)
+        in 0xAE..0xAF -> unary(ValType.F32, ValType.I64, mayTrap = true)
+        in 0xB0..0xB1 -> unary(ValType.F64, ValType.I64, mayTrap = true)
+        in 0xB2..0xB3 -> unary(ValType.I32, ValType.F32)
+        in 0xB4..0xB5 -> unary(ValType.I64, ValType.F32)
+        0xB6 -> unary(ValType.F64, ValType.F32)
+        in 0xB7..0xB8 -> unary(ValType.I32, ValType.F64)
+        in 0xB9..0xBA -> unary(ValType.I64, ValType.F64)
+        0xBB -> unary(ValType.F32, ValType.F64)
+        0xBC -> unary(ValType.F32, ValType.I32)
+        0xBD -> unary(ValType.F64, ValType.I64)
+        0xBE -> unary(ValType.I32, ValType.F32)
+        0xBF -> unary(ValType.I64, ValType.F64)
+        in 0xC0..0xC1 -> unary(ValType.I32)
+        in 0xC2..0xC4 -> unary(ValType.I64)
+        else -> error("missing scalar signature")
+    }
+}
+
+private val saturatingConversions = arrayOf(
+    unary(ValType.F32, ValType.I32),
+    unary(ValType.F64, ValType.I32),
+    unary(ValType.F32, ValType.I64),
+    unary(ValType.F64, ValType.I64),
+)
+
+/** Subopcodes 0–7 pair the signed and unsigned variants of each conversion. */
+internal fun saturatingConversion(opcode: Int): NumericSignature = saturatingConversions[opcode ushr 9]
