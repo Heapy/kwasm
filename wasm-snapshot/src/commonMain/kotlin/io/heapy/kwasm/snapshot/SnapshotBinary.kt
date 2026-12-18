@@ -36,6 +36,7 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.externalizeAny
 import io.heapy.kwasm.externalizedGuestOrNull
+import io.heapy.kwasm.numericWidth
 
 private fun String.snapshotUtf8(label: String): ByteArray = try {
     encodeToByteArray(throwOnInvalidSequence = true)
@@ -830,12 +831,13 @@ internal object SnapshotBinary {
                 throw SnapshotFormatException("heap graph value count $totalValues exceeds limit ${limits.maxHeapValues}")
             }
             val type = module?.types?.getOrNull(typeIndex)
-            when (kind) {
+            val width = when (kind) {
                 0 -> {
                     if (type !is StructType || type.fields.size != size) {
                         throw SnapshotFormatException("heap node $index has an invalid struct type or field count")
                     }
                     heapBytes += GcHeapCost.struct(type)
+                    1
                 }
                 1 -> {
                     if (type !is ArrayType) throw SnapshotFormatException("heap node $index has an invalid array type")
@@ -843,14 +845,18 @@ internal object SnapshotBinary {
                         throw SnapshotFormatException("heap node $index exceeds the per-array limit ${policy.maxGcArrayElements}")
                     }
                     heapBytes += GcHeapCost.array(type.field.storage, size)
+                    type.field.storage.numericWidth.coerceAtLeast(1)
                 }
-                2 -> heapBytes += GcHeapCost.exception(size)
+                2 -> {
+                    heapBytes += GcHeapCost.exception(size)
+                    1
+                }
                 else -> throw SnapshotFormatException("heap node $index has unknown kind $kind")
             }
             if (heapBytes > policy.maxGcHeapBytes) {
                 throw SnapshotFormatException("heap node $index exceeds the guest heap limit")
             }
-            minimumBytes += size
+            minimumBytes += size.toLong() * width
             if (minimumBytes > available) {
                 throw SnapshotFormatException("heap node $index does not fit in the heap section")
             }
@@ -872,8 +878,12 @@ internal object SnapshotBinary {
             when (node) {
                 is DecodedGraphNode.Gc -> {
                     val slots = node.slots
-                    for (i in slots.indices) {
-                        slots.restoreSlot(i, reader.value(prefix, externs, graph, limits, index = i))
+                    if (slots is GcArrayElements && slots.isNumeric) {
+                        reader.numericArray(slots, prefix)
+                    } else {
+                        for (i in slots.indices) {
+                            slots.restoreSlot(i, reader.value(prefix, externs, graph, limits, index = i))
+                        }
                     }
                 }
                 is DecodedGraphNode.Exception -> repeat(node.size) { i ->
@@ -1254,6 +1264,10 @@ private class SnapshotWriter(
 
     fun bytePayload(length: Int, copyInto: (ByteArray, Int) -> Unit) {
         u64(length.toULong())
+        rawPayload(length, copyInto)
+    }
+
+    fun rawPayload(length: Int, copyInto: (ByteArray, Int) -> Unit) {
         if (length == 0) return
         checkSize(length)
         payloads += Payload(size, length, copyInto)
@@ -1473,6 +1487,13 @@ private class SnapshotReader(
 ) {
     private var position: Int = start
     val remaining: Int get() = end - position
+
+    fun numericArray(slots: GcArrayElements, label: String) {
+        val length = slots.size * slots.storage.numericWidth // bounded by the descriptor pass
+        requireBytes(length, label)
+        slots.readBytes(bytes, position, 0, slots.size, canonicalize = true)
+        position += length
+    }
 
     fun u8(label: String): Int = readU8 { label }
 
@@ -1810,7 +1831,14 @@ private class SnapshotGraphEncoder(
             writer.u32(node.values.size)
         }
         nodes.forEachIndexed { nodeIndex, node ->
-            writer.valuePayload(node.values, "heap node $nodeIndex value", externs, this)
+            val values = node.values
+            if (values is GcArrayElements && values.isNumeric) {
+                val size = values.size.toLong() * values.storage.numericWidth
+                if (size > writer.remaining) throw SnapshotStateException("heap node $nodeIndex exceeds snapshot size limit")
+                writer.rawPayload(size.toInt(), values::writeSnapshotBytes)
+            } else {
+                writer.valuePayload(values, "heap node $nodeIndex value", externs, this)
+            }
         }
     }
 

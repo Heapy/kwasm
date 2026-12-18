@@ -1,5 +1,6 @@
 package io.heapy.kwasm.tck
 
+import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.HostImport
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.ResolvedImports
@@ -28,9 +29,11 @@ import kotlinx.coroutines.withTimeout
 private val portableModule = """
     (module
       (type (struct (field i32)))
+      (type (array (mut i16)))
       (import "host" "increment" (func (param i32) (result i32)))
       (global (mut anyref) (ref.null any))
       (global (mut i32) (i32.const 0))
+      (global (ref 1) (array.new_fixed 1 3 (i32.const 0) (i32.const 0x80fe) (i32.const -1)))
       (table 1 externref)
       (func (param i32) (result i32)
         (block (result i32)
@@ -39,6 +42,10 @@ private val portableModule = """
         (global.set 0 (struct.new 0 (i32.const 31)))
         (table.set (i32.const 0) (extern.convert_any (global.get 0)))
         (global.set 1 (call 1 (i32.const 9)))
+        (if (i32.ne (array.get_u 1 (global.get 2) (i32.const 1)) (i32.const 0x80fe))
+          (then unreachable))
+        (if (i32.ne (array.get_s 1 (global.get 2) (i32.const 2)) (i32.const -1))
+          (then unreachable))
         (if (i32.eqz (ref.eq
           (ref.cast (ref 0) (global.get 0))
           (ref.cast (ref 0) (any.convert_extern (table.get (i32.const 0))))))
@@ -46,7 +53,11 @@ private val portableModule = """
         (i32.add (global.get 1) (struct.get 0 0 (ref.cast (ref 0) (global.get 0))))))
 """.trimIndent()
 
-private fun storeForTransfer() = Store(StoreConfig(canonicalizeNaNs = true, fuelEnabled = true))
+private fun storeForTransfer() = Store(StoreConfig(
+    canonicalizeNaNs = true,
+    fuelEnabled = true,
+    limits = ExecutionLimits(maxGcHeapBytes = 46),
+))
 
 private fun transferImports(park: Boolean): ResolvedImports {
     val type = FuncType(listOf(ValType.I32), listOf(ValType.I32))
@@ -85,6 +96,7 @@ internal suspend fun verifyPortableSnapshot(incoming: ByteArray?) = withTimeout(
     val snapshot = incoming ?: encoded
     val restored = KwasmSnapshot.restore(snapshot, module, storeForTransfer(), transferImports(park = false))
     assertEquals(0, restored.store.pendingImport?.functionIndex)
+    assertEquals(46L, restored.store.gcHeapStats().liveBytes)
     assertContentEquals(snapshot, KwasmSnapshot.capture(restored))
     assertEquals(expected, restored.resume())
     assertEquals(baseline.globals[1].value, restored.globals[1].value)

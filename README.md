@@ -439,6 +439,13 @@ fuel wait, or a suspended host import. `KwasmSnapshot.capture` refuses
 incompatible configuration and `restore` verifies the exact module hash before
 mutating runtime state.
 
+Format 3 stores numeric WasmGC arrays as contiguous little-endian bytes at
+their declared width. Restore reads directly into primitive storage. The
+module supplies the element types. References still use graph IDs, so
+sharing and cycles survive a round trip. Older formats are rejected.
+Restoring into a fresh store links the module and installs the saved state
+without running its global initializers or applying active segments again.
+
 For repeated captures, `KwasmSnapshot.captureInto(instance, buffer, offset)`
 writes into an existing byte array and returns the byte count. Keep the
 buffer exclusively available during capture. Use only the returned range.
@@ -457,7 +464,9 @@ Resume a restored continuation with `resume()` on the instance that received
 it. A second instance sharing the store cannot capture or resume that work.
 Starting a new invocation while a restored call is pending fails without
 discarding the continuation. A snapshot with a pending host call requires a
-local host binding at that index on restore.
+local host binding at that index on restore. Resuming calls the binding again
+with the saved arguments. Give external side effects an idempotency key or
+save their completion in host state before replay.
 
 `externref` values are host-owned. Supply `SnapshotHooks` to convert them to
 portable keys and rehydrate them; capture/restore fails if any reference is
