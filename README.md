@@ -522,8 +522,8 @@ caller-aware `begin`/`finish` imports. Variable-length results are retained in
 a bounded, caller-scoped pending table and copied into guest memory exactly
 once. Both linked binaries are decoded and checked for the exact function
 signatures and wasm32 memory contract. Kotlin 2.5's `wasmJs` loader supplies
-`intrinsics.memory`, while `wasmWasi` exports `memory`. The JVM compatibility
-test also instantiates and executes the `wasmWasi` binary. The compiler gate
+`intrinsics.memory`, while `wasmWasi` exports `memory`. The JVM and Native
+compatibility tests instantiate and execute the `wasmWasi` binary. The compiler gate
 builds the same pinned corpus with the catalog Kotlin version and the
 previous stable release line, in both legacy and standardized
 exception-handling modes. Every row exercises WASI

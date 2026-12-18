@@ -1,6 +1,8 @@
 import java.io.File
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.gradle.api.tasks.testing.Test
+import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
+import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -42,9 +44,10 @@ kotlin {
             implementation(kotlin("test"))
             implementation(project(":snapshot"))
             implementation(project(":test-support-wat"))
-        }
-        jvmTest.dependencies {
             implementation(project(":wasi"))
+        }
+        nativeTest.dependencies {
+            implementation(libs.kotlinx.io.core)
         }
     }
 }
@@ -103,7 +106,24 @@ val requiredKotlinWasmCompatibilityVersions =
         ?.filter(String::isNotBlank)
         ?: listOf(currentKotlinCompilerRow)
 
+val profileHeap = providers.gradleProperty("kwasm.profileGuestHeap").orNull.toBoolean()
+
+tasks.withType<KotlinNativeTest>().configureEach {
+    dependsOn(":bindgen-api:compileTestDevelopmentExecutableKotlinWasmWasi")
+    inputs.files(kotlinWasmCompatibilityBinaries).withPropertyName("kotlinWasmCompatibilityBinaries")
+    inputs.property("kotlinWasmCompatibilityVersions", kotlinWasmCompatibilityVersions)
+    inputs.property("requiredKotlinWasmCompatibilityVersions", requiredKotlinWasmCompatibilityVersions)
+    inputs.property("profileGuestHeap", profileHeap)
+    val prefix = if (this is KotlinNativeSimulatorTest) "SIMCTL_CHILD_" else ""
+    environment(prefix + "KWASM_COMPILER_BINARIES", kotlinWasmCompatibilityBinaries.joinToString(":") { it.absolutePath })
+    environment(prefix + "KWASM_COMPILER_VERSIONS", kotlinWasmCompatibilityVersions.joinToString(","))
+    environment(prefix + "KWASM_COMPILER_REQUIRED", requiredKotlinWasmCompatibilityVersions.joinToString(","))
+    environment(prefix + "KWASM_PROFILE_GUEST_HEAP", profileHeap.toString())
+}
+
 tasks.named<Test>("jvmTest") {
+    systemProperty("kwasm.profileGuestHeap", profileHeap)
+    if (profileHeap) testLogging.showStandardStreams = true
     dependsOn(":bindgen-api:compileTestDevelopmentExecutableKotlinWasmWasi")
     inputs.files(kotlinWasmCompatibilityBinaries)
         .withPropertyName("kotlinWasmCompatibilityBinaries")

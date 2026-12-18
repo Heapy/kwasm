@@ -1,7 +1,7 @@
 # Kotlin/Wasm compiler compatibility
 
-The JVM compatibility test consumes a real linked Kotlin/Wasm/WASI test
-module, rather than a hand-authored fixture. The required gate follows the
+The JVM and Kotlin/Native compatibility tests execute a linked Kotlin/Wasm/WASI
+test module. The required gate follows the
 [official Kotlin release history](https://kotlinlang.org/docs/releases.html#release-history):
 
 | Compiler row | EH encoding | Binary source |
@@ -18,18 +18,31 @@ behavior, text and collections, recursion, JSON serialization round-trip,
 typed catch/rethrow/finally control flow, and the generated `@WasmBoundary`
 sample.
 
-The current fixture also installs a typed addition handler and a raw echo
-handler for calls from the host. The JVM test dispatches both through the
+Every row also installs a typed addition handler and a raw echo
+handler for calls from the host. Both runtimes dispatch through the
 generated guest exports. It checks empty replies, a rejected free followed by
 a correct retry, and the contents of a host-owned buffer across a guest call
-to the host. Optional older prebuilt fixtures without the installation export
-still run the original checks.
+to the host.
+
+The Wasm/JS and WASI tests compile the same handlers from
+`wasm-bindgen-api/src/wasmGuestTest`. Run the JS allocator and callback
+checks with the generated Kotlin loader and Node 24 from the repository root.
+
+```shell
+./gradlew :bindgen-api:jvmTest
+node scripts/verify-bindgen-wasm-js.mjs
+```
 
 Run the complete local gate from the repository root:
 
 ```shell
 bash scripts/verify-kotlin-wasm-compiler-compatibility.sh
 ```
+
+The script checks all four rows on JVM and also on the local Native target
+for macOS ARM64, Linux x64 and Linux ARM64. Set `KWASM_PROFILE_GUEST_HEAP=true`
+to include allocation histograms in the test reports. See the
+[WasmGC measurements](../benchmarks/WASM_GC.md) for a single-row command.
 
 The current compiler comes from `gradle/libs.versions.toml`. When adopting
 a new Kotlin release line, update `PREVIOUS_KOTLIN_VERSION` in the script
@@ -60,7 +73,8 @@ Binary paths use the platform path separator; compiler labels and required
 rows use commas. The counts must match, versions and binary paths must be
 unique, and configured rows must exactly equal the required ordered list.
 Every binary is a tracked test input and must expose the compatibility probe
-compiled from `wasm-bindgen-api/src/wasmWasiTest`. The runtime inspects each
+compiled from `wasm-bindgen-api/src/wasmGuestTest` and the WASI tests in
+`wasm-bindgen-api/src/wasmWasiTest`. The runtime inspects each
 decoded instruction tree and rejects a row whose binary does not contain the
 EH encoding named by its label.
 After each full execution the test writes

@@ -57,6 +57,9 @@ kotlin {
         jvmTest.dependencies {
             implementation(project(":core"))
         }
+        // Both guest targets compile the same raw transport probes against their own KSP output.
+        wasmJsTest.get().kotlin.srcDir("src/wasmGuestTest/kotlin")
+        wasmWasiTest.get().kotlin.srcDir("src/wasmGuestTest/kotlin")
         wasmWasiTest.dependencies {
             implementation(libs.kotlinx.serialization.json)
         }

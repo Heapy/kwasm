@@ -29,7 +29,7 @@ private fun installRawBindings() {
 }
 
 /**
- * Compiler-output compatibility probe used by kwasm's JVM runtime test.
+ * Compiler-output probe for kwasm on the JVM and the Wasm/JS test harness.
  *
  * Keeping the call behind a raw scalar export lets the same linked module run
  * under the normal Kotlin/Wasm test launcher, while the kwasm integration can
