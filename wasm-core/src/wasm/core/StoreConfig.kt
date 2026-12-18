@@ -90,9 +90,15 @@ public data class StoreConfig(
     public val fuelExhaustionPolicy: FuelExhaustionPolicy = FuelExhaustionPolicy.Trap,
     public val instructionCosts: InstructionCostTable? = null,
     public val listener: ExecutionListener? = null,
+    /** Store-wide host policy, including all instance-local result tables. */
+    public val maxPendingHostResults: Int = Int.MAX_VALUE,
+    /** Raw result payload bytes retained by host adapters until consumed or cancelled. */
+    public val maxPendingHostBytes: Long = Long.MAX_VALUE,
 ) {
     init {
         require(checkpointInterval > 0) { "checkpointInterval must be positive" }
+        require(maxPendingHostResults >= 0) { "maxPendingHostResults must be non-negative" }
+        require(maxPendingHostBytes >= 0) { "maxPendingHostBytes must be non-negative" }
         require(initialFuel >= 0) { "initialFuel must not be negative" }
         require(checkpointMode == CheckpointMode.Enabled || !fuelEnabled) {
             "fuel requires checkpointMode=Enabled"

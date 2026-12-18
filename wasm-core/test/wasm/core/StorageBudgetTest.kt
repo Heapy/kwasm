@@ -46,6 +46,14 @@ class StorageBudgetTest {
     }
 
     @Test
+    fun hostResultLimitsCanBeZeroButNeverNegative() {
+        val empty = Store(StoreConfig(maxPendingHostBytes = 0, maxPendingHostResults = 0))
+        assertEquals(StorageStats(0, 0, 0, 0, 0), empty.storageStats())
+        assertFailsWith<IllegalArgumentException> { StoreConfig(maxPendingHostResults = -1) }
+        assertFailsWith<IllegalArgumentException> { StoreConfig(maxPendingHostBytes = -1) }
+    }
+
+    @Test
     fun sparePagesArePrivateZeroedAndNeverAuthorizeGrowth() {
         val store = store(pages = 7)
         val memory = Instance(store, grow, ResolvedImports()).memories.single()

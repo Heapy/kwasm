@@ -11,7 +11,6 @@ import io.heapy.kwasm.Linker
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.SnapshotFormatException
 import io.heapy.kwasm.SnapshotStateException
-import io.heapy.kwasm.Store
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.ValType
@@ -70,8 +69,8 @@ public data class KwasmBindgenHostImportLimits(
  *   consumes it without copying for the `(id, 0, 0)` cancellation form.
  *
  * One registry may be installed into a linker used for multiple instances.
- * Pending results retain the caller identity, so an id cannot be completed by
- * another instance.
+ * Each caller owns a separate table of IDs. The store limits their aggregate
+ * count and payload bytes across registries.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class KwasmBindgenHostImportRegistry(
@@ -123,7 +122,7 @@ public class KwasmBindgenHostImportRegistry(
      */
     public suspend fun cancelPendingCalls(caller: Instance): Int =
         withContext(NonCancellable) {
-            findSnapshotParticipant(caller)?.cancel(caller) ?: 0
+            findSnapshotParticipant(caller)?.cancel() ?: 0
         }
 
     private suspend fun begin(
@@ -160,7 +159,7 @@ public class KwasmBindgenHostImportRegistry(
         snapshotParticipant.requireCapacity()
         val result = binding.invoke(request.arguments)
         limits.request.requireResultSize(result.size)
-        val callId = snapshotParticipant.retain(context.caller, result)
+        val callId = snapshotParticipant.retain(result)
         val packed =
             (result.size.toULong() shl 32) or callId.toUInt().toULong()
         return listOf(Value.I64(packed.toLong()))
@@ -186,7 +185,6 @@ public class KwasmBindgenHostImportRegistry(
                 "call id ${callId.toUInt()} is unknown for this caller",
             )
         participant.finish(
-            caller = context.caller,
             callId = callId,
             resultPointer = resultPointer,
             resultCapacity = resultCapacity,
@@ -197,7 +195,7 @@ public class KwasmBindgenHostImportRegistry(
         caller: Instance,
     ): PendingSnapshotParticipant {
         findSnapshotParticipant(caller)?.let { return it }
-        val participant = PendingSnapshotParticipant(caller.store)
+        val participant = PendingSnapshotParticipant(caller)
         caller.store.registerHostSnapshotParticipant(caller, participant)
         return participant
     }
@@ -215,9 +213,10 @@ public class KwasmBindgenHostImportRegistry(
             )
         if (pending.owner !== participantOwner) {
             throw SnapshotStateException(
-                "this Store is already attached to a different bindgen host-import registry",
+                "this instance is already attached to a different bindgen host-import registry",
             )
         }
+        pending.requireCaller(caller)
         return pending
     }
 
@@ -267,14 +266,9 @@ public class KwasmBindgenHostImportRegistry(
         val function: String,
     )
 
-    private data class PendingResult(
-        val caller: Instance,
-        val bytes: ByteArray,
-    )
-
     private data class PendingTableState(
         val nextCallId: Int = 1,
-        val entries: Map<Int, PendingResult> = emptyMap(),
+        val entries: Map<Int, ByteArray> = emptyMap(),
         val resultBytes: Long = 0,
     )
 
@@ -283,22 +277,26 @@ public class KwasmBindgenHostImportRegistry(
         val nextCallId: Int,
     )
 
-    private data class DecodedPendingState(
-        val nextCallId: Int,
-        val entries: Map<Int, ByteArray>,
-        val resultBytes: Long,
-    )
-
     private inner class PendingSnapshotParticipant(
-        private val store: Store,
+        private val caller: Instance,
     ) : InstanceScopedHostSnapshotParticipant {
         val owner: Any = participantOwner
+        private val budget = caller.store.hostResults
         private val stateMutex: Mutex = Mutex()
         private val state: MutableStateFlow<PendingTableState> =
             MutableStateFlow(PendingTableState())
 
         override val id: String
             get() = SNAPSHOT_PARTICIPANT_ID
+
+        fun requireCaller(instance: Instance) {
+            if (caller !== instance) throw SnapshotStateException("bindgen table belongs to a different instance")
+        }
+
+        private fun publish(previous: PendingTableState, next: PendingTableState) {
+            budget.record(next.entries.size - previous.entries.size, next.resultBytes - previous.resultBytes)
+            state.value = next
+        }
 
         fun requireCapacity() = requireCapacity(state.value, 0)
 
@@ -321,10 +319,12 @@ public class KwasmBindgenHostImportRegistry(
                     maximum = limits.maxPendingStateBytes.toLong(),
                 )
             }
+            budget.check(1, additionalBytes.toLong()) { name, actual, maximum ->
+                throw WasmBindgenLimitExceeded(name, actual, maximum)
+            }
         }
 
-        suspend fun retain(caller: Instance, bytes: ByteArray): Int {
-            check(caller.store === store) { "bindgen pending result belongs to a different store" }
+        suspend fun retain(bytes: ByteArray): Int {
             // Own the result before the first possible suspension. Recheck
             // capacity with the actual byte count when committing the entry.
             requireCapacity(state.value, bytes.size)
@@ -333,19 +333,17 @@ public class KwasmBindgenHostImportRegistry(
                 val current = state.value
                 requireCapacity(current, owned.size)
                 val allocation = allocateCallId(current)
-                state.value = PendingTableState(
+                val next = PendingTableState(
                     nextCallId = allocation.nextCallId,
-                    entries = current.entries + (
-                        allocation.id to PendingResult(caller, owned)
-                    ),
+                    entries = current.entries + (allocation.id to owned),
                     resultBytes = current.resultBytes + owned.size,
                 )
+                publish(current, next)
                 allocation.id
             }
         }
 
         suspend fun finish(
-            caller: Instance,
             callId: Int,
             resultPointer: Int,
             resultCapacity: Int,
@@ -353,7 +351,7 @@ public class KwasmBindgenHostImportRegistry(
             stateMutex.withLock {
                 val current = state.value
                 val retained = current.entries[callId]
-                if (retained == null || retained.caller !== caller) {
+                if (retained == null) {
                     invalid(
                         WasmGuestRuntimeAbi.HOST_FINISH_IMPORT,
                         "call id ${callId.toUInt()} is unknown for this caller",
@@ -361,14 +359,14 @@ public class KwasmBindgenHostImportRegistry(
                 }
 
                 if (resultPointer == 0 && resultCapacity == 0) {
-                    state.value = current.without(callId, retained.bytes.size)
+                    publish(current, current.without(callId, retained.size))
                     return@withLock listOf(Value.I32(0))
                 }
-                if (resultCapacity < retained.bytes.size) {
+                if (resultCapacity < retained.size) {
                     invalid(
                         WasmGuestRuntimeAbi.HOST_FINISH_IMPORT,
                         "result capacity ${resultCapacity.toUInt()} is smaller than " +
-                            "the ${retained.bytes.size}-byte pending result",
+                            "the ${retained.size}-byte pending result",
                     )
                 }
 
@@ -378,47 +376,24 @@ public class KwasmBindgenHostImportRegistry(
                     length = resultCapacity,
                     contractElement = WasmGuestRuntimeAbi.HOST_FINISH_IMPORT,
                 )
-                memory.store(resultPointer.toLong(), retained.bytes)
-                state.value = current.without(callId, retained.bytes.size)
-                listOf(Value.I32(retained.bytes.size))
+                memory.store(resultPointer.toLong(), retained)
+                publish(current, current.without(callId, retained.size))
+                listOf(Value.I32(retained.size))
             }
 
-        suspend fun cancel(caller: Instance): Int =
-            stateMutex.withLock {
-                val current = state.value
-                val removed = current.entries.filterValues { it.caller === caller }
-                if (removed.isEmpty()) return@withLock 0
-                val removedBytes = removed.values.sumOf { it.bytes.size.toLong() }
-                state.value = PendingTableState(
-                    nextCallId = current.nextCallId,
-                    entries = current.entries - removed.keys,
-                    resultBytes = current.resultBytes - removedBytes,
-                )
-                removed.size
-            }
+        suspend fun cancel(): Int = stateMutex.withLock {
+            val current = state.value
+            if (current.entries.isEmpty()) return@withLock 0
+            publish(current, PendingTableState(nextCallId = current.nextCallId))
+            current.entries.size
+        }
 
         override fun capture(
             instance: Instance,
             hooks: HostSnapshotHooks?,
         ): ByteArray {
-            if (instance.store !== store) {
-                throw SnapshotStateException(
-                    "bindgen snapshot participant is attached to a different store",
-                )
-            }
-            val captured = state.value
-            val foreignIds = captured.entries
-                .filterValues { it.caller !== instance }
-                .keys
-                .sorted()
-            if (foreignIds.isNotEmpty()) {
-                throw SnapshotStateException(
-                    "cannot snapshot bindgen state for this instance: the store " +
-                        "contains pending results owned by another caller " +
-                        "(call ids ${foreignIds.joinToString()})",
-                )
-            }
-            return encodePendingState(captured)
+            requireCaller(instance)
+            return encodePendingState(state.value)
         }
 
         override fun prepareRestore(
@@ -426,12 +401,7 @@ public class KwasmBindgenHostImportRegistry(
             instance: Instance,
             hooks: HostSnapshotHooks?,
         ): HostSnapshotRestore {
-            if (instance.store !== store) {
-                throw SnapshotStateException(
-                    "bindgen snapshot participant is attached to a different store",
-                )
-            }
-            val decoded = decodePendingState(payload)
+            requireCaller(instance)
             val current = state.value
             if (current.entries.isNotEmpty()) {
                 throw SnapshotStateException(
@@ -439,17 +409,8 @@ public class KwasmBindgenHostImportRegistry(
                         "${current.entries.size} pending results must be released before restore",
                 )
             }
-            val restoredEntries = decoded.entries.mapValues { (_, bytes) ->
-                PendingResult(instance, bytes.copyOf())
-            }
-            val restored = PendingTableState(
-                nextCallId = decoded.nextCallId,
-                entries = restoredEntries,
-                resultBytes = decoded.resultBytes,
-            )
-            return HostSnapshotRestore {
-                state.value = restored
-            }
+            val decoded = decodePendingState(payload)
+            return HostSnapshotRestore { publish(current, decoded) }
         }
 
         private fun PendingTableState.without(
@@ -503,13 +464,13 @@ public class KwasmBindgenHostImportRegistry(
                 writer.u8(0)
                 writer.u16(0)
                 writer.u32(callId)
-                writer.u32(retained.bytes.size)
-                writer.bytes(retained.bytes)
+                writer.u32(retained.size)
+                writer.bytes(retained)
             }
             return writer.result()
         }
 
-        private fun decodePendingState(payload: ByteArray): DecodedPendingState {
+        private fun decodePendingState(payload: ByteArray): PendingTableState {
             if (payload.size > limits.maxPendingStateBytes) {
                 throw SnapshotFormatException(
                     "kwasm bindgen pending-state payload is ${payload.size} bytes; " +
@@ -541,12 +502,18 @@ public class KwasmBindgenHostImportRegistry(
                 )
             }
             val minimumEntryBytes = count.toLong() * PENDING_SNAPSHOT_ENTRY_SIZE
+            if (count == 0) reader.requireEnd()
             if (minimumEntryBytes > reader.remaining.toLong()) {
                 throw SnapshotFormatException(
                     "truncated kwasm bindgen pending-state entry table",
                 )
             }
 
+            // The remaining wire bytes contain one fixed header per entry plus the results.
+            // Check the entire incoming table before copying the first owned payload.
+            budget.check(count, reader.remaining - minimumEntryBytes) { name, actual, maximum ->
+                throw SnapshotStateException("bindgen restore exceeds $name ($actual > $maximum)")
+            }
             val entries = linkedMapOf<Int, ByteArray>()
             var resultBytes = 0L
             repeat(count) { entryIndex ->
@@ -582,7 +549,7 @@ public class KwasmBindgenHostImportRegistry(
                 entries[callId] = bytes
             }
             reader.requireEnd()
-            return DecodedPendingState(nextCallId, entries, resultBytes)
+            return PendingTableState(nextCallId, entries, resultBytes)
         }
     }
 

@@ -6,6 +6,7 @@ import io.heapy.kwasm.Linker
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.PauseHandle
 import io.heapy.kwasm.SnapshotFormatException
+import io.heapy.kwasm.SnapshotStateException
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.Value
@@ -184,6 +185,73 @@ class KwasmBindgenHostImportsTest {
             assertEquals(1, finish(caller, second, RESULT_POINTER))
             assertEquals(9, memory.loadByte(RESULT_POINTER.toLong()))
         }
+    }
+
+    @Test
+    fun resultCountsAreSharedAcrossRegistriesAndReleasedExactlyOnce(): Unit = runBlocking {
+        val store = Store(StoreConfig(maxPendingHostResults = 1))
+        val request = WasmGuestRuntimeRequestCodec.encode("test:imports", "call", byteArrayOf())
+        var calls = 0
+        fun registry() = KwasmBindgenHostImportRegistry(
+            listOf(WasmImportBinding("test:imports", "call", false) {
+                calls++
+                byteArrayOf(21, 22)
+            }),
+        )
+        val firstRegistry = registry()
+        val secondRegistry = registry()
+        val first = fixtureInstance(firstRegistry, store = store)
+        val second = fixtureInstance(secondRegistry, store = store)
+        val left = first.requireBindgenMemory("left")
+        val right = second.requireBindgenMemory("right")
+        val pending = begin(first, left, request)
+        assertEquals(1, store.storageStats().pendingHostResults)
+        assertEquals(2L, store.storageStats().pendingHostBytes)
+        val failure = assertSuspendFailsWith<WasmBindgenLimitExceeded> { begin(second, right, request) }
+        assertEquals("maxPendingHostResults", failure.limit)
+        assertEquals(1, calls)
+        assertSuspendFailsWith<KwasmBindgenContractException> {
+            invokeFinish(first, pending.callId, RESULT_POINTER, capacity = 1)
+        }
+        assertEquals(2L, store.storageStats().pendingHostBytes)
+        assertEquals(2, finish(first, pending, RESULT_POINTER))
+        assertEquals(0, store.storageStats().pendingHostResults)
+        val next = begin(second, right, request)
+        assertEquals(0, invokeFinish(second, next.callId, pointer = 0, capacity = 0))
+        assertEquals(0L, store.storageStats().pendingHostBytes)
+        begin(first, left, request)
+        assertEquals(0, secondRegistry.cancelPendingCalls(second))
+        assertEquals(1, firstRegistry.cancelPendingCalls(first))
+        assertEquals(0, firstRegistry.cancelPendingCalls(first))
+        assertEquals(0, store.storageStats().pendingHostResults)
+        assertEquals(0L, store.storageStats().pendingHostBytes)
+    }
+
+    @Test
+    fun byteLimitChargesPayloadsOnlyAndFailedRetentionDoesNotConsumeAnId(): Unit = runBlocking {
+        val store = Store(StoreConfig(maxPendingHostBytes = 3))
+        val registry = KwasmBindgenHostImportRegistry(
+            listOf(WasmImportBinding("test:imports", "call", false) { it }),
+        )
+        val first = fixtureInstance(registry, store = store)
+        val second = fixtureInstance(registry, store = store)
+        suspend fun request(caller: Instance, size: Int) = begin(
+            caller, caller.requireBindgenMemory("test"),
+            WasmGuestRuntimeRequestCodec.encode("test:imports", "call", ByteArray(size)),
+        )
+        request(first, 2)
+        val failure = assertSuspendFailsWith<WasmBindgenLimitExceeded> { request(second, 2) }
+        assertEquals("maxPendingHostBytes", failure.limit)
+        assertEquals(4L, failure.actual)
+        assertEquals(1, request(second, 1).callId)
+        request(second, 0)
+        assertEquals(3L, store.storageStats().pendingHostBytes)
+        assertEquals(3, store.storageStats().pendingHostResults)
+        assertEquals(2, registry.cancelPendingCalls(second))
+        assertEquals(2L, store.storageStats().pendingHostBytes)
+        assertEquals(1, registry.cancelPendingCalls(first))
+        assertEquals(0, store.storageStats().pendingHostResults)
+        assertEquals(0L, store.storageStats().pendingHostBytes)
     }
 
     @Test
@@ -520,6 +588,7 @@ class KwasmBindgenHostImportsTest {
         val limitFailure = assertFailsWith<SnapshotFormatException> {
             KwasmSnapshot.restore(snapshot, target)
         }
+        assertEquals(0, target.store.storageStats().pendingHostResults)
         assertContains(limitFailure.message.orEmpty(), "maxResultBytes")
 
         val targetMemory = requireNotNull(
@@ -535,6 +604,33 @@ class KwasmBindgenHostImportsTest {
 
         pause.resume()
         assertEquals(listOf(Value.I32(4)), sourceInvocation.await())
+
+        for ((config, limit) in listOf(
+            target.store.config.copy(maxPendingHostResults = 1) to "maxPendingHostResults",
+            target.store.config.copy(maxPendingHostBytes = 4) to "maxPendingHostBytes",
+        )) {
+            val store = Store(config)
+            val sibling = fixtureInstance(targetRegistry, store = store)
+            val receiver = fixtureInstance(sourceRegistry, store = store)
+            sourceRegistry.attach(receiver)
+            val memory = receiver.requireBindgenMemory()
+            memory.store(RESULT_POINTER.toLong(), byteArrayOf(99))
+            val siblingCall = begin(sibling, sibling.requireBindgenMemory(), request)
+            val before = store.storageStats()
+            val failure = assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(snapshot, receiver) }
+            assertContains(failure.message.orEmpty(), limit)
+            assertEquals(before, store.storageStats())
+            assertEquals(99, memory.loadByte(RESULT_POINTER.toLong()))
+            assertFalse(store.hasRestoredExecution)
+            assertEquals(3, finish(sibling, siblingCall, RESULT_POINTER))
+            KwasmSnapshot.restore(snapshot, receiver)
+            assertEquals(1, store.storageStats().pendingHostResults)
+            assertEquals(4L, store.storageStats().pendingHostBytes)
+            assertEquals(listOf(Value.I32(4)), receiver.resume())
+            assertContentEquals(byteArrayOf(1, 2, 3, 4), memory.load(RESULT_POINTER.toLong(), 4))
+            assertEquals(0, store.storageStats().pendingHostResults)
+            assertEquals(0L, store.storageStats().pendingHostBytes)
+        }
     }
 
     @Test

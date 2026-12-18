@@ -150,14 +150,20 @@ Pending results participate in the portable snapshot transaction. Between
 Call `registry.attach(instance)` after instantiating a fresh target and before
 `KwasmSnapshot.restore`. A fully validated commit rebinds all restored entries
 to that exact instance. A different instance cannot finish or cancel them, and
-successful `finish` still consumes a result exactly once. Each instance has a
-separate Store-owned participant registration, so another live instance in the
-same Store neither contributes entries to nor blocks this snapshot.
+successful `finish` still consumes a result exactly once. Capture includes
+only the selected instance's table.
 
-The pending table is bounded by `maxPendingCalls`, individual results by
-`request.maxResultBytes`, and its complete encoded representation by
-`maxPendingStateBytes` (64 MiB by default, including metadata). Restore parses
-the entire payload before mutation and rejects bad magic/version/reserved
+Each instance limits its table with `maxPendingCalls`, individual results with
+`request.maxResultBytes`, and its complete encoded representation with
+`maxPendingStateBytes` (64 MiB by default, including metadata).
+The [store-wide limits](../README.md#store-limits-and-lifecycle) count a
+zero-byte result as one entry. They exclude snapshot metadata. The receiving
+store applies its own limits alongside any pending results in sibling instances.
+Restore checks the incoming count and combined payload size before copying
+individual results. Finishing a call or explicitly cancelling it through
+`finish(id, 0, 0)` or `registry.cancelPendingCalls(instance)` releases its charge.
+
+Restore parses the entire payload before mutation and rejects bad magic/version/reserved
 fields, non-positive or duplicate ids, foreign caller markers, truncated or
 trailing data, and any configured-limit violation. The target participant must
 have no live pending entries. Because result bytes can contain application

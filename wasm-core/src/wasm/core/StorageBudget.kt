@@ -13,6 +13,8 @@ public data class StorageStats(
     public val tableCapacity: Long,
     /** Backing pages, including unused zeroed pages retained after growth. */
     public val memoryCapacityPages: Long = memoryPages,
+    public val pendingHostResults: Int = 0,
+    public val pendingHostBytes: Long = 0,
 ) {
     public val memoryBytes: Long get() = memoryPages * MemoryInstance.PAGE_SIZE
     public val memoryCapacityBytes: Long get() = memoryCapacityPages * MemoryInstance.PAGE_SIZE
@@ -40,7 +42,10 @@ internal class StorageBudget(limits: ExecutionLimits, val heapGuard: HeapGuard?)
     var revision = 0L
         private set
 
-    fun stats(): StorageStats = StorageStats(memories, pages, tables, elements, capacity, memoryCapacity)
+    fun stats(pending: PendingUsage?): StorageStats = StorageStats(
+        memories, pages, tables, elements, capacity, memoryCapacity,
+        pending?.results ?: 0, pending?.bytes ?: 0L,
+    )
 
     /** Check every declaration before allocating the first local backing array. */
     fun preflight(module: Module, imports: ResolvedImports) {

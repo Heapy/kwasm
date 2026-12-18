@@ -167,8 +167,15 @@ public class Store(
     /** Quota work so far. Reading the counters does not walk the heap. */
     public fun gcTraceStats(): GcTraceStats = inspectParked { gcHeap.traceStats() }
 
-    /** Live linear pages, table slots and table capacity, counted once per physical resource. */
-    public fun storageStats(): StorageStats = inspectParked { storage.stats() }
+    /** Live storage, backing capacity and unconsumed adapter results across the store. */
+    public fun storageStats(): StorageStats = inspectParked { storage.stats(resultBudget?.usage) }
+
+    private var resultBudget: HostResultBudget? = null
+
+    /** Obtained once when attaching a host adapter to this confined store. */
+    @InternalKwasmApi
+    public val hostResults: HostResultBudget
+        get() = resultBudget ?: HostResultBudget(config).also { resultBudget = it }
 
     @InternalKwasmApi
     public fun snapshotStorageAllowance(replacing: Instance?): StorageAllowance {

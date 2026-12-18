@@ -337,6 +337,12 @@ backing capacity. Quotas count logical sizes. Linear memory reserves up to
 50% extra space during growth. Spare capacity and temporary copies during
 resizing add to host memory use.
 
+For guest-to-host bindgen calls, `StoreConfig.maxPendingHostResults` and
+`maxPendingHostBytes` bound the number and payload bytes of results awaiting
+collection across all instances and registries. Both default to unlimited.
+`storageStats()` reports both counters. [The bindgen ABI](wasm-bindgen-runtime/RUNTIME_ABI.md)
+also defines limits for individual requests and per-instance tables.
+
 The first successful link binds a memory or table to one store for its
 lifetime. Aliases and sibling instances count it once. Restore replaces the
 target's unique resources within the remaining store budget. All aliases
