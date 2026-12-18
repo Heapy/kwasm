@@ -16,7 +16,6 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
 class WasiSnapshotIntegrationTest {
@@ -84,9 +83,9 @@ class WasiSnapshotIntegrationTest {
 
         sourceMemory.iovec(address = 0, buffer = 32, length = 1)
         val invocation = async { sourceInstance.invoke("run") }
-        sourceStore.status.first { it == StoreStatus.InHostImport }
+        sourceStore.awaitSnapshotCapturable()
 
-        val targetInput = BlockingInput()
+        val targetInput = ByteArrayWasiInput(byteArrayOf(42))
         val targetOutput = BufferWasiOutput()
         val targetError = BufferWasiOutput()
         val targetFile = TrackingFile("hello world".encodeToByteArray())
@@ -113,6 +112,7 @@ class WasiSnapshotIntegrationTest {
         val targetStore = snapshotStore()
         val targetInstance = targetWasi.instantiate(targetStore, module)
         KwasmSnapshot.restore(encoded, targetInstance, hooks)
+        assertEquals(listOf(i32(0)), targetInstance.resume())
         val targetMemory = targetInstance.memories.single()
 
         assertEquals(
@@ -203,9 +203,9 @@ class WasiSnapshotIntegrationTest {
 
         sourceMemory.iovec(address = 0, buffer = 32, length = 1)
         val invocation = async { sourceInstance.invoke("run") }
-        sourceStore.status.first { it == StoreStatus.InHostImport }
+        sourceStore.awaitSnapshotCapturable()
 
-        val targetInput = BlockingInput()
+        val targetInput = ByteArrayWasiInput(byteArrayOf(42))
         val targetOutput = BufferWasiOutput()
         val targetError = BufferWasiOutput()
         val targetFile = TrackingFile("payload".encodeToByteArray())
@@ -231,6 +231,7 @@ class WasiSnapshotIntegrationTest {
         val targetStore = snapshotStore()
         val targetInstance = targetWasi.instantiate(targetStore, module)
         KwasmSnapshot.restore(encoded, targetInstance, hooks)
+        assertEquals(listOf(i32(0)), targetInstance.resume())
         val targetMemory = targetInstance.memories.single()
 
         assertEquals(
@@ -257,7 +258,7 @@ class WasiSnapshotIntegrationTest {
         val instance = wasi.instantiate(store, module)
         instance.memories.single().iovec(address = 0, buffer = 32, length = 1)
         val invocation = async { instance.invoke("run") }
-        store.status.first { it == StoreStatus.InHostImport }
+        store.awaitSnapshotCapturable()
 
         val failure = assertFailsWith<SnapshotStateException> {
             KwasmSnapshot.capture(instance, ExternOnlyHooks)
@@ -279,7 +280,7 @@ class WasiSnapshotIntegrationTest {
             val sourceInstance = sourceWasi.instantiate(sourceStore, module)
             sourceInstance.memories.single().iovec(address = 0, buffer = 32, length = 1)
             val invocation = async { sourceInstance.invoke("run") }
-            sourceStore.status.first { it == StoreStatus.InHostImport }
+            sourceStore.awaitSnapshotCapturable()
 
             val targetInput = BlockingInput()
             val targetOutput = BufferWasiOutput()
@@ -460,12 +461,13 @@ internal suspend fun openFile(
     wasi: WasiPreview1,
     memory: io.heapy.kwasm.MemoryInstance,
     path: String,
+    write: Boolean = false,
 ): Int {
     val pathBytes = path.encodeToByteArray()
     memory.store(64, pathBytes)
     val rights =
         WasiRights.FD_READ or WasiRights.FD_SEEK or WasiRights.FD_TELL or
-            WasiRights.FD_FDSTAT_SET_FLAGS
+            WasiRights.FD_FDSTAT_SET_FLAGS or (if (write) WasiRights.FD_WRITE else 0uL)
     assertEquals(
         WasiErrno.SUCCESS.code,
         call(

@@ -53,8 +53,16 @@ These capabilities constrain path traversal, not the host directory's
 contents. Use a minimally privileged directory and an OS process sandbox when
 untrusted host users can rename mount points or modify the preopen tree.
 
-WASI descriptor snapshots retain each numeric descriptor and resource kind,
-reduced rights, flags, file offset, preopen metadata, and `fd_renumber`
-effects. Streams, directory capabilities, and file handles remain host-owned:
-snapshot callers must supply `WasiSnapshotResourceHooks` keys and restore into
-a fresh, pristine `WasiPreview1`.
+Descriptor snapshots retain each fd, kind, rights, flags, position, preopen
+name and renumbering. Provide `WasiSnapshotResourceHooks` for streams,
+directories and file handles. Restore into a fresh, pristine `WasiPreview1`.
+Opening, closing, renumbering or changing rights or flags makes the target
+ineligible.
+
+A suspended `fd_close` still owns the handle. For `fd_read`, `fd_write`,
+`fd_pread` and `fd_pwrite`, the snapshot preserves the original iovecs and
+the completed prefix, even if a read overwrote the iovec table. Restore checks
+the actual import binding, descriptor rights, `maxIovecs` and projected memory
+size before resource hooks run. Only the in-flight vector is retried before
+processing the remaining vectors. The host must make an in-flight operation
+safe to replay and rehydrate streams at the captured position.

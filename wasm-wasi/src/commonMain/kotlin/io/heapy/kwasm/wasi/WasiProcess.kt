@@ -17,6 +17,7 @@ internal class WasiOperation(
 /** Owns descriptors and process data. The caller supplies memory for each operation. */
 internal class WasiProcess(private val config: WasiConfig) {
     val descriptors = WasiDescriptorTable(config)
+    val vectorIo = WasiVectorIo(descriptors, config.maxIovecs)
     private val encodedArguments: List<ByteArray> =
         config.arguments.map { (it.encodeToByteArray() + 0) }
     private val encodedEnvironment: List<ByteArray> =
@@ -246,27 +247,6 @@ internal class WasiProcess(private val config: WasiConfig) {
         return WasiErrno.SUCCESS
     }
 
-    private suspend fun fdPread(
-        memory: GuestMemory,
-        fd: Int,
-        iovecsAddress: Long,
-        iovecCount: Int,
-        offset: ULong,
-        resultAddress: Long,
-    ): WasiErrno {
-        val descriptor = descriptors[fd]
-        descriptor.requireRight(WasiRights.FD_READ)
-        descriptor.requireRight(WasiRights.FD_SEEK)
-        val file = descriptor.regularFile()
-        val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
-        val start = signedFileSize(offset, WasiErrno.OVERFLOW)
-        return memory.transfer(iovecs, resultAddress) { iovec, total ->
-            val bytes = file.read(iovec.length, checkedAdd(start, total))
-            memory.write(iovec.address, bytes)
-            bytes.size
-        }
-    }
-
     private suspend fun fdReaddir(
         memory: GuestMemory,
         fd: Int,
@@ -320,48 +300,6 @@ internal class WasiProcess(private val config: WasiConfig) {
         return WasiErrno.SUCCESS
     }
 
-    private suspend fun fdPwrite(
-        memory: GuestMemory,
-        fd: Int,
-        iovecsAddress: Long,
-        iovecCount: Int,
-        offset: ULong,
-        resultAddress: Long,
-    ): WasiErrno {
-        val descriptor = descriptors[fd]
-        descriptor.requireRight(WasiRights.FD_WRITE)
-        descriptor.requireRight(WasiRights.FD_SEEK)
-        val file = descriptor.regularFile()
-        val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
-        val start = signedFileSize(offset, WasiErrno.OVERFLOW)
-        return memory.transfer(iovecs, resultAddress) { iovec, total ->
-            file.write(memory, iovec, checkedAdd(start, total))
-        }
-    }
-
-    private suspend fun fdRead(
-        memory: GuestMemory,
-        fd: Int,
-        iovecsAddress: Long,
-        iovecCount: Int,
-        resultAddress: Long,
-    ): WasiErrno {
-        val descriptor = descriptors[fd]
-        descriptor.requireRight(WasiRights.FD_READ)
-        val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
-        return memory.transfer(iovecs, resultAddress) { iovec, _ ->
-            val bytes = when (descriptor) {
-                is InputDescriptor -> descriptor.input.read(iovec.length)
-                is FileDescriptor -> descriptor.read(iovec.length)
-                is DirectoryDescriptor -> fail(WasiErrno.ISDIR)
-                is OutputDescriptor -> fail(WasiErrno.BADF)
-            }
-            if (bytes.size > iovec.length) fail(WasiErrno.IO)
-            memory.write(iovec.address, bytes)
-            bytes.size
-        }
-    }
-
     private suspend fun fdSeek(
         memory: GuestMemory,
         fd: Int,
@@ -383,7 +321,7 @@ internal class WasiProcess(private val config: WasiConfig) {
                 2 -> file.file.size()
                 else -> fail(WasiErrno.INVAL)
             }
-        val newPosition = checkedSignedAdd(base, offset)
+        val newPosition = checkedAdd(base, offset)
         if (newPosition < 0) fail(WasiErrno.INVAL)
         file.position = newPosition
         memory.writeU64(resultAddress, newPosition.toULong())
@@ -400,26 +338,6 @@ internal class WasiProcess(private val config: WasiConfig) {
         val file = descriptor.regularFile()
         memory.writeU64(resultAddress, file.position.toULong())
         return WasiErrno.SUCCESS
-    }
-
-    private suspend fun fdWrite(
-        memory: GuestMemory,
-        fd: Int,
-        iovecsAddress: Long,
-        iovecCount: Int,
-        resultAddress: Long,
-    ): WasiErrno {
-        val descriptor = descriptors[fd]
-        descriptor.requireRight(WasiRights.FD_WRITE)
-        val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
-        return memory.transfer(iovecs, resultAddress) { iovec, _ ->
-            when (descriptor) {
-                is OutputDescriptor -> descriptor.output.write(memory.read(iovec.address, iovec.length))
-                is FileDescriptor -> descriptor.write(memory, iovec)
-                is DirectoryDescriptor -> fail(WasiErrno.ISDIR)
-                is InputDescriptor -> fail(WasiErrno.BADF)
-            }
-        }
     }
 
     private suspend fun pathCreateDirectory(
@@ -973,41 +891,15 @@ internal class WasiProcess(private val config: WasiConfig) {
                     flags = i32(args, 3),
                 )
             },
-            "fd_pread" to errnoImport(i32, i32, i32, i64, i32) { memory, args ->
-                fdPread(
-                    memory = memory,
-                    fd = i32(args, 0),
-                    iovecsAddress = ptr(args, 1),
-                    iovecCount = size(args, 2),
-                    offset = i64(args, 3).toULong(),
-                    resultAddress = ptr(args, 4),
-                )
-            },
+            vectorImport(VectorOperation.Pread),
             "fd_prestat_get" to errnoImport(i32, i32) { memory, args ->
                 fdPrestatGet(memory, i32(args, 0), ptr(args, 1))
             },
             "fd_prestat_dir_name" to errnoImport(i32, i32, i32) { memory, args ->
                 fdPrestatDirName(memory, i32(args, 0), ptr(args, 1), size(args, 2))
             },
-            "fd_pwrite" to errnoImport(i32, i32, i32, i64, i32) { memory, args ->
-                fdPwrite(
-                    memory = memory,
-                    fd = i32(args, 0),
-                    iovecsAddress = ptr(args, 1),
-                    iovecCount = size(args, 2),
-                    offset = i64(args, 3).toULong(),
-                    resultAddress = ptr(args, 4),
-                )
-            },
-            "fd_read" to errnoImport(i32, i32, i32, i32) { memory, args ->
-                fdRead(
-                    memory = memory,
-                    fd = i32(args, 0),
-                    iovecsAddress = ptr(args, 1),
-                    iovecCount = size(args, 2),
-                    resultAddress = ptr(args, 3),
-                )
-            },
+            vectorImport(VectorOperation.Pwrite),
+            vectorImport(VectorOperation.Read),
             "fd_readdir" to errnoImport(i32, i32, i32, i64, i32) { memory, args ->
                 fdReaddir(
                     memory = memory,
@@ -1036,15 +928,7 @@ internal class WasiProcess(private val config: WasiConfig) {
             "fd_tell" to errnoImport(i32, i32) { memory, args ->
                 fdTell(memory, i32(args, 0), ptr(args, 1))
             },
-            "fd_write" to errnoImport(i32, i32, i32, i32) { memory, args ->
-                fdWrite(
-                    memory = memory,
-                    fd = i32(args, 0),
-                    iovecsAddress = ptr(args, 1),
-                    iovecCount = size(args, 2),
-                    resultAddress = ptr(args, 3),
-                )
-            },
+            vectorImport(VectorOperation.Write),
             "path_create_directory" to errnoImport(i32, i32, i32) { memory, args ->
                 pathCreateDirectory(
                     memory = memory,
@@ -1181,6 +1065,13 @@ internal class WasiProcess(private val config: WasiConfig) {
             },
         )
 
+        private fun vectorImport(operation: VectorOperation): Pair<String, WasiOperation> {
+            val parameters = if (operation.positioned) arrayOf(i32, i32, i32, i64, i32) else arrayOf(i32, i32, i32, i32)
+            return operation.nameInWasi to errnoImport(*parameters) { memory, args ->
+                vectorIo.transfer(operation, memory, args)
+            }
+        }
+
         private fun errnoImport(
             vararg parameters: ValType,
             body: suspend WasiProcess.(GuestMemory, List<Value>) -> WasiErrno,
@@ -1245,22 +1136,22 @@ private suspend fun waitForClocks(nanos: ULong): ULong {
     return maxOf(nanos, start.elapsedNow().inWholeNanoseconds.toULong())
 }
 
-private fun i32(arguments: List<Value>, index: Int): Int =
+internal fun i32(arguments: List<Value>, index: Int): Int =
     (arguments[index] as Value.I32).v
 
-private fun i64(arguments: List<Value>, index: Int): Long =
+internal fun i64(arguments: List<Value>, index: Int): Long =
     (arguments[index] as Value.I64).v
 
-private fun ptr(arguments: List<Value>, index: Int): Long =
+internal fun ptr(arguments: List<Value>, index: Int): Long =
     i32(arguments, index).toUInt().toLong()
 
-private fun size(arguments: List<Value>, index: Int): Int {
+internal fun size(arguments: List<Value>, index: Int): Int {
     val value = i32(arguments, index).toUInt()
     if (value > Int.MAX_VALUE.toUInt()) fail(WasiErrno.OVERFLOW)
     return value.toInt()
 }
 
-private fun signedFileSize(
+internal fun signedFileSize(
     value: ULong,
     overflowErrno: WasiErrno,
 ): Long {
@@ -1268,14 +1159,11 @@ private fun signedFileSize(
     return value.toLong()
 }
 
-private fun checkedAdd(left: Long, right: Long): Long {
+internal fun checkedAdd(left: Long, right: Long): Long {
     if (right > 0 && left > Long.MAX_VALUE - right) fail(WasiErrno.OVERFLOW)
     if (right < 0 && left < Long.MIN_VALUE - right) fail(WasiErrno.OVERFLOW)
     return left + right
 }
-
-private fun checkedSignedAdd(left: Long, right: Long): Long =
-    checkedAdd(left, right)
 
 private const val DIRENT_SIZE: Int = 24
 private const val NANOS_PER_MILLISECOND: ULong = 1_000_000uL

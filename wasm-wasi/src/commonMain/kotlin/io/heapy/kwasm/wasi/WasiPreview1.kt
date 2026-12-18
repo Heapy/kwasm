@@ -28,6 +28,7 @@ public class WasiPreview1(
     public val config: WasiConfig = WasiConfig(),
 ) {
     private val process = WasiProcess(config)
+    private val bindings = mutableMapOf<String, HostImport>()
     private var owner: Instance? = null
     private val snapshotParticipant: InstanceScopedHostSnapshotParticipant =
         object : InstanceScopedHostSnapshotParticipant {
@@ -38,7 +39,7 @@ public class WasiPreview1(
                 hooks: HostSnapshotHooks?,
             ): ByteArray {
                 requireAttachedInstance(instance)
-                return process.descriptors.capture(hooks)
+                return WasiSnapshotStateCodec.encode(process.descriptors.capture(hooks), process.vectorIo.pending)
             }
 
             override fun prepareRestore(
@@ -47,7 +48,17 @@ public class WasiPreview1(
                 hooks: HostSnapshotHooks?,
             ): HostSnapshotRestore {
                 requireAttachedInstance(target.instance)
-                return process.descriptors.prepareRestore(payload, hooks)
+                process.descriptors.requirePristine()
+                val state = WasiSnapshotStateCodec.decode(payload, config.maxIovecs)
+                val transfer = state.transfer
+                if (transfer != null) {
+                    transfer.validateReplay(target, bindings[transfer.operation.nameInWasi], state.descriptors)
+                }
+                val restore = process.descriptors.prepareRestore(state.descriptors, hooks)
+                return HostSnapshotRestore {
+                    restore.commit()
+                    if (transfer != null) process.vectorIo.restore(transfer, target)
+                }
             }
         }
 
@@ -74,17 +85,22 @@ public class WasiPreview1(
         if (owner !== instance) throw SnapshotStateException("WASI process is not attached to the calling instance")
     }
 
-    internal suspend fun call(operation: WasiOperation, arguments: List<Value>): List<Value> =
-        operation.call(process, checkNotNull(owner).memories.first(), arguments)
+    internal suspend fun call(operation: WasiOperation, arguments: List<Value>): List<Value> {
+        val instance = checkNotNull(owner)
+        check(!instance.store.hasRestoredExecution) { "resume the pending call before another WASI operation" }
+        return operation.call(process, instance.memories.first(), arguments)
+    }
 
     /** Bind only the requested operations. The signature table is shared by all processes. */
     public fun hostImport(name: String): HostImport {
         val operation = WasiProcess.operations[name]
             ?: throw LinkException("unsupported WASI Preview 1 import '$name'", WASI_SNAPSHOT_PREVIEW1, name)
-        return HostImport(operation.type, CallerAwareHostFunction { context, arguments ->
-            requireAttachedInstance(context.caller)
-            call(operation, arguments)
-        })
+        return bindings.getOrPut(name) {
+            HostImport(operation.type, CallerAwareHostFunction { context, arguments ->
+                requireAttachedInstance(context.caller)
+                call(operation, arguments)
+            })
+        }
     }
 
     /**

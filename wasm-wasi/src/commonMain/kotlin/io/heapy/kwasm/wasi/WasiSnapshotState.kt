@@ -53,14 +53,19 @@ internal data class WasiSnapshotDescriptor(
     val resourceKey: ByteArray,
 )
 
+internal class WasiSnapshotState(
+    val descriptors: List<WasiSnapshotDescriptor>,
+    val transfer: WasiTransfer?,
+)
+
 internal object WasiSnapshotStateCodec {
-    private const val VERSION: Int = 1
+    private const val VERSION: Int = 2
     private const val MAX_DESCRIPTORS: Int = 65_536
     private const val MAX_RESOURCE_KEY_BYTES: Int = 1 * 1024 * 1024
     private const val MAX_PREOPEN_NAME_BYTES: Int = 65_535
     private const val MAX_STATE_BYTES: Int = 64 * 1024 * 1024
 
-    fun encode(descriptors: List<WasiSnapshotDescriptor>): ByteArray {
+    fun encode(descriptors: List<WasiSnapshotDescriptor>, transfer: WasiTransfer?): ByteArray {
         if (descriptors.size > MAX_DESCRIPTORS) {
             throw SnapshotStateException(
                 "WASI descriptor count ${descriptors.size} exceeds limit $MAX_DESCRIPTORS",
@@ -90,10 +95,18 @@ internal object WasiSnapshotStateCodec {
             writer.u32(descriptor.resourceKey.size)
             writer.bytes(descriptor.resourceKey)
         }
+        if (transfer == null) {
+            writer.u8(0)
+        } else {
+            writer.u8(transfer.operation.ordinal + 1)
+            writer.u32(transfer.next)
+            writer.u32(transfer.vectors.size)
+            for (vector in transfer.vectors) writer.i64(vector)
+        }
         return writer.toByteArray()
     }
 
-    fun decode(bytes: ByteArray): List<WasiSnapshotDescriptor> {
+    fun decode(bytes: ByteArray, maxIovecs: Int): WasiSnapshotState {
         if (bytes.size > MAX_STATE_BYTES) {
             throw SnapshotFormatException(
                 "WASI descriptor state has ${bytes.size} bytes; limit is $MAX_STATE_BYTES",
@@ -164,8 +177,17 @@ internal object WasiSnapshotStateCodec {
             validateDecodedDescriptor(descriptor, seen)
             descriptors += descriptor
         }
+        val kind = reader.u8("WASI transfer operation")
+        val transfer = if (kind == 0) null else {
+            val operation = VectorOperation.entries.getOrNull(kind - 1)
+                ?: throw SnapshotFormatException("unknown WASI transfer operation $kind")
+            val next = reader.int("WASI pending vector")
+            val size = reader.count("WASI vector", maxIovecs, 8)
+            val vectors = LongArray(size) { reader.i64("WASI vector") }
+            WasiTransfer(operation, vectors, next)
+        }
         reader.requireEof("WASI descriptor state")
-        return descriptors
+        return WasiSnapshotState(descriptors, transfer)
     }
 
     private fun validateCapturedDescriptor(

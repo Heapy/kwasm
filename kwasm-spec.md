@@ -184,6 +184,8 @@ Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capa
 
 `[WASI-4]` Filesystem backends: real FS (jvm/native) behind preopens, plus an in-memory FS in `commonMain` for tests and iOS-friendly embedding.
 
+`[WASI-5]` A snapshot MUST preserve the descriptor table, a pending close and completed vectors of a suspended read or write. Restore MUST validate the pending vector operation against the target binding and memory before committing host state. Resource hooks own replay of the in-flight host operation. See [WASI snapshots](wasm-wasi/README.md).
+
 ### 5.7 Toolchain: shared-interface bindgen `[BIND]`
 
 `[BIND-1]` A Kotlin interface annotated `@WasmBoundary` in `commonMain`, restricted to a documented type subset (Int/Long/Float/Double/Boolean/String/ByteArray, `@Serializable` data classes, sealed hierarchies of those; `suspend` allowed), is the IDL.

@@ -621,16 +621,11 @@ portable keys and rehydrate them; capture/restore fails if any reference is
 unresolved. Snapshot bytes are bounded and structurally checked, but they are
 not signed or encrypted.
 
-Open WASI streams, directories, and files are likewise represented by
-host-owned keys, never serialized handles. A hook object used for a WASI
-snapshot must implement both `SnapshotHooks` and
-`WasiSnapshotResourceHooks`. Instantiate or call `WasiPreview1.attach(instance)`
-so the descriptor participant is registered, then restore through
-`KwasmSnapshot.restore(bytes, existingInstance, hooks)`. The target must use a
-fresh, pristine `WasiPreview1`; the host decides which resources each key may
-reopen, and pending operating-system I/O itself is not captured. Descriptor
-numbers and kinds, reduced rights, flags, offsets, preopen metadata, and
-renumbering are preserved independently of those host-owned resource keys.
+For [WASI snapshots](wasm-wasi/README.md), implement both `SnapshotHooks`
+and `WasiSnapshotResourceHooks`. Bind the target with a fresh `WasiPreview1`
+and use `KwasmSnapshot.restore(bytes, existingInstance, hooks)`. A parked
+vector operation keeps its completed prefix. The in-flight host operation
+can run again.
 
 ## Bindgen and Gradle plugin
 

@@ -1,12 +1,10 @@
 package io.heapy.kwasm.wasi
 
-import io.heapy.kwasm.StoreStatus
 import io.heapy.kwasm.snapshot.KwasmSnapshot
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -40,9 +38,9 @@ class JvmWasiSnapshotIntegrationTest {
 
                 sourceMemory.iovec(address = 0, buffer = 32, length = 1)
                 val invocation = async { sourceInstance.invoke("run") }
-                sourceStore.status.first { it == StoreStatus.InHostImport }
+                sourceStore.awaitSnapshotCapturable()
 
-                val targetInput = BlockingInput()
+                val targetInput = ByteArrayWasiInput(byteArrayOf(42))
                 val targetOutput = BufferWasiOutput()
                 val targetError = BufferWasiOutput()
                 val targetFileSystem = JvmFileSystem(root)
@@ -77,6 +75,8 @@ class JvmWasiSnapshotIntegrationTest {
                 val targetStore = snapshotStore()
                 val targetInstance = targetWasi.instantiate(targetStore, module)
                 KwasmSnapshot.restore(encoded, targetInstance, hooks)
+                assertEquals(listOf(i32(0)), targetInstance.resume())
+                assertEquals(42, targetInstance.memories.single().loadByte(32))
 
                 assertContentEquals(
                     " world".encodeToByteArray(),

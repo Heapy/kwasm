@@ -125,9 +125,9 @@ internal class WasiDescriptorTable(config: WasiConfig) {
         return fd
     }
 
-    fun capture(hooks: HostSnapshotHooks?): ByteArray {
+    fun capture(hooks: HostSnapshotHooks?): List<WasiSnapshotDescriptor> {
         if (descriptors.isEmpty()) {
-            return WasiSnapshotStateCodec.encode(emptyList())
+            return emptyList()
         }
         val resourceHooks = hooks as? WasiSnapshotResourceHooks
             ?: throw SnapshotStateException(
@@ -164,20 +164,22 @@ internal class WasiDescriptorTable(config: WasiConfig) {
                     missing.joinToString(),
             )
         }
-        return WasiSnapshotStateCodec.encode(snapshots)
+        return snapshots
     }
 
-    fun prepareRestore(
-        payload: ByteArray,
-        hooks: HostSnapshotHooks?,
-    ): HostSnapshotRestore {
+    fun requirePristine() {
         if (!pristine) {
             throw SnapshotStateException(
                 "target WASI descriptor table is not pristine; restore into a newly " +
                     "created WasiPreview1 to avoid leaking or replacing live resources",
             )
         }
-        val snapshots = WasiSnapshotStateCodec.decode(payload)
+    }
+
+    fun prepareRestore(
+        snapshots: List<WasiSnapshotDescriptor>,
+        hooks: HostSnapshotHooks?,
+    ): HostSnapshotRestore {
         if (snapshots.isEmpty()) {
             return HostSnapshotRestore {
                 descriptors.clear()

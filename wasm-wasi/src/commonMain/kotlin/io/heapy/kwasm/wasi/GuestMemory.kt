@@ -2,11 +2,6 @@ package io.heapy.kwasm.wasi
 
 import io.heapy.kwasm.MemoryInstance
 
-internal data class GuestIovec(
-    val address: Long,
-    val length: Int,
-)
-
 internal class GuestMemory(
     private val memory: MemoryInstance,
 ) {
@@ -60,55 +55,6 @@ internal class GuestMemory(
     fun readU16(address: Long): Int = memory.loadU16(address)
     fun readU32(address: Long): UInt = memory.loadI32(address).toUInt()
     fun readU64(address: Long): ULong = memory.loadI64(address).toULong()
-
-    inline fun transfer(
-        iovecs: List<GuestIovec>,
-        resultAddress: Long,
-        operation: (GuestIovec, Long) -> Int,
-    ): WasiErrno {
-        check(resultAddress, 4)
-        var total = 0L
-        for (iovec in iovecs) {
-            if (iovec.length == 0) continue
-            val count = try {
-                operation(iovec, total).also {
-                    if (it !in 0..iovec.length) fail(WasiErrno.IO)
-                }
-            } catch (failure: WasiFileSystemException) {
-                // Earlier vectors have already advanced a stream or modified a file.
-                // Report that prefix so the guest can resume at the first untransferred byte.
-                if (total == 0L) throw failure
-                break
-            }
-            total += count
-            if (count < iovec.length) break
-        }
-        // readIovecs checked the aggregate capacity before the first host call.
-        writeU32(resultAddress, total.toUInt())
-        return WasiErrno.SUCCESS
-    }
-
-    fun readIovecs(
-        address: Long,
-        count: Int,
-        maximumCount: Int,
-    ): List<GuestIovec> {
-        if (count > maximumCount) fail(WasiErrno.INVAL)
-        val tableBytes = checkedProduct(count, 8)
-        check(address, tableBytes)
-        var capacity = 0L
-        return List(count) { index ->
-            val entryAddress = address + index * 8L
-            val bufferAddress = readU32(entryAddress).toLong()
-            val length = readU32(entryAddress + 4)
-            if (length > Int.MAX_VALUE.toUInt()) fail(WasiErrno.OVERFLOW)
-            capacity += length.toLong()
-            if (capacity > UInt.MAX_VALUE.toLong()) fail(WasiErrno.OVERFLOW)
-            GuestIovec(bufferAddress, length.toInt()).also {
-                check(it.address, it.length)
-            }
-        }
-    }
 }
 
 internal fun ByteArray.writeU32(
