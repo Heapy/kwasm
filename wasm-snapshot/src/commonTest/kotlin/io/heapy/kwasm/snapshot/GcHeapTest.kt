@@ -22,6 +22,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -290,6 +291,43 @@ class GcHeapTest {
         assertContentEquals(bytes, KwasmSnapshot.capture(restored))
         restored.resume()
         assertEquals(GcHeapStats(64, 2, 0, 0, 2, 64), target.gcHeapStats())
+    }
+
+    @Test
+    fun restoreReplacesSharedRootsButKeepsIndependentSiblingReferences(): Unit = runBlocking {
+        val producer = module("""
+            (type (struct))
+            (import "host" "park" (func))
+            (global (mut anyref) (ref.null any))
+            (table 1 externref)
+            (func (export "allocate")
+              (global.set 0 (struct.new_default 0))
+              (table.set (i32.const 0) (extern.convert_any (global.get 0))))
+            (func (export "run") (call 1) (call 0))
+        """)
+        val consumer = module("""
+            (import "guest" "root" (global (mut anyref)))
+            (import "guest" "aliases" (table 1 externref))
+            (global (mut anyref) (ref.null any))
+            (func (export "keep") (global.set 1 (global.get 0)))
+            (func (export "drop") (global.set 1 (ref.null any)))
+        """)
+        val bytes = capture(producer, 16, GcHeapStats(16, 0, 1, 0, 1, 16))
+        val store = store(16)
+        val target = Instance(store, producer, imports(producer))
+        val sibling = Instance(store, consumer, ResolvedImports(tables = target.tables, globals = target.globals))
+        target.invoke("allocate")
+        val old = target.globals.single().value
+        sibling.invoke("keep")
+        assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, target) }
+        assertSame(old, sibling.globals[0].value)
+        sibling.invoke("drop")
+        KwasmSnapshot.restore(bytes, target)
+        assertSame(target.globals.single().value, sibling.globals[0].value)
+        assertNotSame(old, sibling.globals[0].value)
+        assertEquals(16, store.gcHeapStats().liveBytes)
+        assertContentEquals(bytes, KwasmSnapshot.capture(target))
+        target.resume()
     }
 
     @Test

@@ -168,8 +168,12 @@ public class Store(
     }
 
     internal fun visitHeapRoots(trace: HeapTrace, replacing: Instance? = null) {
+        if (replacing != null && ownedInstances.size == 1) return
+        // Every sibling sees the new contents of any storage it shares with the target.
+        val replacedTables = replacing?.tables?.toSet()
+        val replacedGlobals = replacing?.globals?.toSet()
         for (instance in ownedInstances) {
-            if (instance !== replacing) trace.instance(instance, replacing)
+            if (instance !== replacing) trace.instance(instance, replacedTables, replacedGlobals)
         }
         if (replacing != null) return
         stack.visitReferences(trace)

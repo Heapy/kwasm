@@ -152,14 +152,17 @@ internal class HeapTrace(private val guard: HeapGuard? = null) {
         for (v in values) value(v)
     }
 
-    fun instance(instance: Instance, replacing: Instance? = null) {
-        // Imported tables and globals can alias the target's storage across instances.
+    fun instance(
+        instance: Instance,
+        replacedTables: Set<TableInstance>? = null,
+        replacedGlobals: Set<GlobalInstance>? = null,
+    ) {
         for (table in instance.tables) {
-            if (replacing == null || table !in replacing.tables) table.visitReferences(this)
+            if (replacedTables == null || table !in replacedTables) table.visitReferences(this)
         }
         for (global in instance.globals) {
-            if (replacing != null && global in replacing.globals) continue
             val ref = global.heapReference ?: continue
+            if (replacedGlobals != null && global in replacedGlobals) continue
             if (guard != null && global.heapGuard !== guard) tracked = false
             value(ref)
         }
