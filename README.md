@@ -43,6 +43,18 @@ The implementation contract and requirement IDs live in
 - **Capabilities are explicit.** A guest receives only the host imports and
   WASI preopens supplied by the embedder.
 
+## Choosing a host boundary
+
+| Workload | What the host owns | Where to start |
+| --- | --- | --- |
+| Compiler plugins | Keep compiler objects in the host. Pass a batch of inputs to a guest and apply its diagnostics or edits in the host. Cache the decoded module across compilations. | [Module reuse](benchmarks/README.md#reusing-a-decoded-module) and [typed imports](#suspendable-host-imports) |
+| Dynamic native UI | Keep widgets, lifecycle and the UI dispatcher in the app. A guest can submit a list of changes and receive events through a suspendable interface. Release callbacks when the view closes. | [Kotlin bindings](#bindgen-and-gradle-plugin) and [reference lifetimes](#wasmgc-memory-and-reference-lifetime) |
+| Stateful functions | Give each invocation its own store. Persist the module identity and snapshot together. Make replay of each parked import safe before committing external effects. | [Snapshots](#snapshots) and the [cross-host test](samples/wasi-cli/src/hostTest/kotlin/CommandTransfer.kt) |
+| Command-line scripts | Compile the script separately and pass its Wasm file and arguments to the Native host. | [Runnable Kotlin/WASI example](#run-a-kotlin-script-as-a-wasi-command) |
+
+The compiler and UI rows describe integration designs. Running the
+Kotlin/Native compiler itself and rendering a native UI are still untested.
+
 ## Modules
 
 | Gradle project | Purpose |
@@ -59,6 +71,7 @@ The implementation contract and requirement IDs live in
 | `:benchmarks` | JVM/Native performance evidence, normalized history, and regression gates |
 | `:test-support-wat` | Small WAT composer used only by tests and samples |
 | `:samples-cli` | End-to-end JVM smoke program |
+| `:samples-wasi-cli` | Kotlin/Native host for WASI Preview 1 commands and a small Kotlin/Wasm guest |
 
 The reserved publication coordinates are under `io.heapy.kwasm`, including
 `kwasm-core`, `kwasm-snapshot`, `kwasm-wasi`, `kwasm-bindgen-api`,
@@ -145,6 +158,57 @@ Run the WAT-to-runtime smoke program:
 ```shell
 ./gradlew :samples-cli:run
 ```
+
+### Run a Kotlin script as a WASI command
+
+The [sample](samples/wasi-cli) builds two separate programs. Kotlin/Wasm
+compiles [Sum.kt](samples/wasi-cli/src/wasmWasiMain/kotlin/Sum.kt) to a
+WASI command. A Kotlin/Native executable loads the command at runtime
+and passes the remaining arguments through WASI Preview 1.
+
+```sh
+./gradlew :samples-wasi-cli:compileDevelopmentExecutableKotlinWasmWasi \
+  :samples-wasi-cli:linkDebugExecutableMacosArm64
+build=samples/wasi-cli/build
+cli="$build/bin/macosArm64/debugExecutable/kwasm.kexe"
+guest="$build/compileSync/wasmWasi/main/developmentExecutable/kotlin/kwasm-samples-wasi-cli.wasm"
+"$cli" --heap-stats "$guest" 10 -3 35
+# sum = 42
+```
+
+On Linux, use `LinuxX64` or `LinuxArm64` in the link task and `linuxX64`
+or `linuxArm64` in the executable path. To measure a release build, use
+`compileProductionExecutableKotlinWasmWasi` and `linkReleaseExecutableMacosArm64`
+or its Linux counterpart. The output directories then change to
+`productionExecutable` for the guest and `releaseExecutable` for the host.
+
+Pass another Preview 1 command with memory zero and an exported `_start`
+to run a different guest. Recompile only the Wasm guest when editing the script.
+
+The [host](samples/wasi-cli/src/nativeMain/kotlin/io/heapy/kwasm/cli/Main.kt)
+uses a 64 MiB logical guest heap limit. It forwards standard output, standard
+error and the process exit code. The optional heap report goes to standard
+error. Standard input is empty, with no inherited environment or preopened
+directories. Use this example with trusted commands. It sets no fuel or
+wall-clock limit.
+
+To test [snapshot transfer](samples/wasi-cli/src/hostTest/kotlin/CommandTransfer.kt)
+from JVM to an arm64 iOS simulator, run the following on an Apple silicon
+Mac with Xcode and an installed simulator.
+
+```sh
+./gradlew :samples-wasi-cli:iosSimulatorArm64Test
+```
+
+For a desktop host, use `macosArm64Test`, `linuxX64Test` or `linuxArm64Test`
+on the corresponding platform.
+The JVM test parks the production-linked command just before its first
+write and saves `samples/wasi-cli/build/jvm-command.kwasm`. The Native
+test independently captures the same guest, compares the bytes, then
+restores the JVM file into a fresh instance with rebound streams. It
+checks the live heap counts and verifies the result appears exactly once.
+The test uses deterministic clock and random sources. A host handling
+external effects must arrange safe replay for each suspendable import.
 
 Examples of platform-specific verification:
 

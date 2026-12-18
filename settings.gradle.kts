@@ -41,6 +41,7 @@ include(
     ":footprint-core",
     ":gradle-plugin",
     ":samples-cli",
+    ":samples-wasi-cli",
     ":snapshot",
     ":tck",
     ":test-support-wat",
@@ -57,6 +58,7 @@ project(":footprint-baseline").projectDir = file("benchmarks/footprint/baseline"
 project(":footprint-core").projectDir = file("benchmarks/footprint/core")
 project(":gradle-plugin").projectDir = file("wasm-gradle-plugin")
 project(":samples-cli").projectDir = file("wasm-cli")
+project(":samples-wasi-cli").projectDir = file("samples/wasi-cli")
 project(":snapshot").projectDir = file("wasm-snapshot")
 project(":tck").projectDir = file("wasm-tck")
 project(":test-support-wat").projectDir = file("wasm-wat")

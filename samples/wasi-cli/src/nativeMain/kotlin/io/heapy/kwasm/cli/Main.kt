@@ -1,0 +1,96 @@
+@file:OptIn(io.heapy.kwasm.ExperimentalKwasmApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+package io.heapy.kwasm.cli
+
+import io.heapy.kwasm.ExecutionLimits
+import io.heapy.kwasm.Store
+import io.heapy.kwasm.StoreConfig
+import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ModuleValidationLimits
+import io.heapy.kwasm.wasi.WasiConfig
+import io.heapy.kwasm.wasi.WasiOutput
+import io.heapy.kwasm.wasi.WasiPreview1
+import io.heapy.kwasm.wasi.WasiProcessExit
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.runBlocking
+import kotlinx.io.buffered
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
+import kotlinx.io.readByteArray
+import platform.posix.EINTR
+import platform.posix.STDERR_FILENO
+import platform.posix.STDOUT_FILENO
+import platform.posix.errno
+import platform.posix.write
+import kotlin.system.exitProcess
+
+private const val USAGE = "usage: kwasm [--heap-stats] command.wasm [arguments...]"
+
+fun main(args: Array<String>) {
+    val stats = args.firstOrNull() == "--heap-stats"
+    val command = if (stats) args.drop(1) else args.toList()
+    if (command.firstOrNull() == "--help") {
+        println(USAGE)
+        return
+    }
+    val status = runBlocking {
+        val errors = output(STDERR_FILENO)
+        if (command.isEmpty()) {
+            errors.write("$USAGE\n".encodeToByteArray())
+            return@runBlocking 2
+        }
+        try {
+            runCommand(command, stats, errors)
+        } catch (failure: Exception) {
+            errors.write("kwasm: ${failure.message ?: failure}\n".encodeToByteArray())
+            1
+        }
+    }
+    exitProcess(status)
+}
+
+private suspend fun runCommand(command: List<String>, stats: Boolean, errors: WasiOutput): Int {
+    val limits = ModuleValidationLimits(allowInertV128Types = true)
+    val file = Path(command.first())
+    val metadata = requireNotNull(SystemFileSystem.metadataOrNull(file)) { "cannot open $file" }
+    require(metadata.isRegularFile) { "$file is not a regular file" }
+    require(metadata.size <= limits.maxModuleSizeBytes) { "module exceeds ${limits.maxModuleSizeBytes} bytes" }
+    val bytes = SystemFileSystem.source(file).buffered().use { it.readByteArray(metadata.size.toInt()) }
+    val module = Module.decode(bytes, limits)
+    val wasi = WasiPreview1(WasiConfig(
+        arguments = command,
+        standardOutput = output(STDOUT_FILENO),
+        standardError = errors,
+    ))
+    val store = Store(StoreConfig(limits = ExecutionLimits(maxGcHeapBytes = 64L * 1024 * 1024)))
+    return try {
+        val instance = wasi.instantiate(store, module)
+        instance.runStart()
+        instance.invoke("_start")
+        0
+    } catch (exit: WasiProcessExit) {
+        exit.exitCode.toInt()
+    } finally {
+        try {
+            if (stats) errors.write("${store.gcHeapStats()}\n".encodeToByteArray())
+        } finally {
+            store.cancel()
+        }
+    }
+}
+
+/** Preserve raw byte streams, including multibyte characters split across guest writes. */
+private fun output(fd: Int) = WasiOutput { bytes ->
+    bytes.usePinned { pinned ->
+        var offset = 0
+        while (offset < bytes.size) {
+            val sent = write(fd, pinned.addressOf(offset), (bytes.size - offset).convert())
+            if (sent < 0 && errno == EINTR) continue
+            check(sent > 0) { "write to descriptor $fd failed" }
+            offset += sent.toInt()
+        }
+        offset
+    }
+}

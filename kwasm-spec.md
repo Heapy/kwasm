@@ -86,6 +86,7 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 | `:bindgen-runtime` | Concrete kwasm `Instance`/linear-memory adapter for generated host bindings | `:bindgen-api`, `:core` |
 | `:gradle-plugin` | Wiring: guest compilation, binding generation, resource packaging | Gradle API |
 | `:tck` | wast harness, spec-suite runner, exclusion lists, differential fuzz drivers | `:core`, `:wasi` |
+| `:samples-wasi-cli` | Kotlin/Native command host, Kotlin/WASI guest and JVM-to-Native snapshot tests | `:core`, `:wasi`, `:snapshot` for tests |
 
 Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot`, `io.heapy.kwasm:kwasm-wasi`, `io.heapy.kwasm:kwasm-bindgen-api`, `io.heapy.kwasm:kwasm-bindgen-ksp`, `io.heapy.kwasm:kwasm-bindgen-runtime`, plus the Gradle plugin (plugin ID `io.heapy.kwasm`). `:tck` is internal and not published.
 
