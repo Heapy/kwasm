@@ -50,8 +50,9 @@ class TableOperationsTest {
         assertFailsWith<IllegalStateException> { table.refs }
         assertFailsWith<IllegalArgumentException> { table.set(1, Value.NULL_GC) }
         table.set(1, reference)
-        assertSame(table, linker.instantiate(consumer).tables.single())
-        assertSame(table, Instance(consumer, imports).tables.single())
+        val store = Store()
+        assertSame(table, linker.instantiate(consumer, store).tables.single())
+        assertSame(table, Instance(store, consumer, imports).tables.single())
         assertEquals(List(3) { reference }, table.refs.toList())
     }
 

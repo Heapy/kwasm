@@ -113,7 +113,7 @@ public class SnapshotHeader internal constructor(
 /** Versioned portable snapshot encoder and restorer. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public object KwasmSnapshot {
-    public const val FORMAT_VERSION: Int = 4
+    public const val FORMAT_VERSION: Int = 5
 
     /**
      * Capture [instance] at a defined suspension point.
@@ -196,6 +196,7 @@ public object KwasmSnapshot {
         return instance.store.restoreSnapshotBytes(bytes, hooks) { readMemory ->
             val decoded = SnapshotBinary.decode(
                 bytes, hooks, limits, readMemory, instance.module, instance.imports.aliases,
+                instance.store.snapshotStorageAllowance(instance),
             ) { header, config, _ ->
                 verifyCompatibility(header, config, instance.module, instance.store)
             }
@@ -231,6 +232,7 @@ public object KwasmSnapshot {
         return store.restoreSnapshotBytes(bytes, hooks) { readMemory ->
             val decoded = SnapshotBinary.decode(
                 bytes, hooks, limits, readMemory, module, imports.aliases,
+                store.snapshotStorageAllowance(null),
             ) { header, config, hostCount ->
                 verifyCompatibility(header, config, module, store)
                 if (hostCount != 0) {

@@ -26,6 +26,7 @@ import io.heapy.kwasm.RuntimeStoreSnapshot
 import io.heapy.kwasm.RuntimeTableSnapshot
 import io.heapy.kwasm.SnapshotFormatException
 import io.heapy.kwasm.SnapshotStateException
+import io.heapy.kwasm.StorageAllowance
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.TagInstance
@@ -146,6 +147,8 @@ internal object SnapshotBinary {
             u32(policy.maxGcArrayElements)
             u32(policy.maxLocalStackSlots)
             i64(policy.maxGcHeapBytes)
+            i64(policy.maxMemoryPages)
+            i64(policy.maxTableElements)
             u32(store.config.checkpointInterval)
             u8(if (store.config.fuelEnabled) 1 else 0)
             u8(
@@ -304,6 +307,7 @@ internal object SnapshotBinary {
         readMemory: ((Int, Int) -> RuntimeMemorySnapshot)? = null,
         module: Module? = null,
         aliases: ImportAliases = ImportAliases.NONE,
+        storage: StorageAllowance? = null,
         checkTarget: ((SnapshotHeader, SnapshotConfiguration, Int) -> Unit)? = null,
     ): DecodedSnapshot {
         val parsed = parseHeader(bytes, limits)
@@ -407,9 +411,9 @@ internal object SnapshotBinary {
             maxValueStackSlots = maxValues,
             maxGcArrayElements = configReader.int("maximum GC array elements"),
             maxLocalStackSlots = configReader.int("maximum local stack slots"),
-            maxGcHeapBytes = configReader.i64("maximum GC heap bytes").also {
-                if (it < 0) throw SnapshotFormatException("negative GC heap limit")
-            },
+            maxGcHeapBytes = configReader.limit("GC heap"),
+            maxMemoryPages = configReader.limit("memory pages"),
+            maxTableElements = configReader.limit("table elements"),
         )
         val configuration = SnapshotConfiguration(
             limits = policy,
@@ -436,11 +440,12 @@ internal object SnapshotBinary {
         configReader.requireAliases("tag", aliases.tags)
         configReader.requireEof("configuration section")
 
+        val storageLimits = limits.boundStorage(policy)
+        val memories = decodeMemories(memoriesPayload!!, storageLimits, readMemory, storage)
         val externs = ExternDecoder(hooks)
         val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy, module) }
             ?: DecodedGraph.empty()
-        val memories = decodeMemories(memoriesPayload!!, limits, readMemory)
-        val tables = decodeTables(tablesPayload!!, externs, graph, limits)
+        val tables = decodeTables(tablesPayload!!, externs, graph, storageLimits, storage)
         val globals = decodeValues(
             globalsPayload!!,
             "global",
@@ -542,10 +547,22 @@ internal object SnapshotBinary {
         )
     }
 
+    private fun SnapshotLimits.boundStorage(policy: ExecutionLimits): SnapshotLimits {
+        val pages = policy.maxMemoryPages
+        val elements = policy.maxTableElements
+        val bytes = minOf(pages, Long.MAX_VALUE / MemoryInstance.PAGE_SIZE) * MemoryInstance.PAGE_SIZE
+        if (bytes >= maxTotalMemoryBytes && elements >= maxTableElements) return this
+        return copy(
+            maxTotalMemoryBytes = minOf(maxTotalMemoryBytes, bytes),
+            maxTableElements = minOf(maxTableElements.toLong(), elements).toInt(),
+        )
+    }
+
     private fun decodeMemories(
         reader: SnapshotReader,
         limits: SnapshotLimits,
         readMemory: ((Int, Int) -> RuntimeMemorySnapshot)?,
+        available: StorageAllowance?,
     ): List<RuntimeMemorySnapshot> {
         val count = reader.count("memory", limits.maxMemories, 8)
         var total = 0L
@@ -558,6 +575,9 @@ internal object SnapshotBinary {
                     "total memory bytes $total exceed limit ${limits.maxTotalMemoryBytes}",
                 )
             }
+            if (available != null && total / MemoryInstance.PAGE_SIZE > available.memoryPages) {
+                throw SnapshotStateException("the target store has only ${available.memoryPages} memory pages available")
+            }
             memories += reader.memory(size, "memory $index bytes", readMemory)
         }
         reader.requireEof("memories section")
@@ -569,6 +589,7 @@ internal object SnapshotBinary {
         externs: ExternDecoder,
         graph: DecodedGraph,
         limits: SnapshotLimits,
+        available: StorageAllowance?,
     ): List<RuntimeTableSnapshot> {
         val count = reader.count("table", limits.maxTables, 4)
         var totalElements = 0L
@@ -584,6 +605,9 @@ internal object SnapshotBinary {
                 throw SnapshotFormatException(
                     "total table elements $totalElements exceed limit ${limits.maxTableElements}",
                 )
+            }
+            if (available != null && totalElements > available.tableElements) {
+                throw SnapshotStateException("the target store has only ${available.tableElements} table slots available")
             }
             val prefix = "table $tableIndex element"
             val values = ArrayList<Value.Ref>(elementCount)
@@ -1070,7 +1094,7 @@ internal object SnapshotBinary {
             directMemories?.size ?: state.instance.memories.size,
             directMemories?.sumOf { it.byteSize.toLong() } ?: state.instance.memories.sumOf { it.size.toLong() },
             state.instance.tables.size, state.instance.tables.sumOf { it.size.toLong() },
-            limits,
+            limits.boundStorage(policy),
         )
         if (state.instance.globals().size > limits.maxGlobals) {
             throw SnapshotStateException(
@@ -1583,6 +1607,10 @@ private class SnapshotReader(
     }
 
     fun i64(label: String): Long = u64(label).toLong()
+
+    fun limit(label: String): Long = i64("maximum $label").also {
+        if (it < 0L) throw SnapshotFormatException("negative $label limit")
+    }
 
     fun length(label: String, maximum: Int): Int {
         val value = u64(label)

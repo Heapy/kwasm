@@ -21,6 +21,7 @@ import io.heapy.kwasm.binary.valueTypesEquivalent
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class MemoryInstance(initial: MemoryType) {
+    internal var budget: StorageBudget? = null
     private val minimumPages: ULong = initial.limits.min
     public val indexType: IndexType = initial.limits.indexType
     public var sizeInPages: ULong = initial.limits.min
@@ -39,6 +40,7 @@ public class MemoryInstance(initial: MemoryType) {
 
     public val byteSize: Int get() = bytes.size
 
+    /** Borrow the current backing array. Reacquire after a successful grow or snapshot restore. */
     public fun data(): ByteArray = bytes
 
     /** Grow by [delta] pages. Returns the old page count, or -1 on failure. */
@@ -49,6 +51,7 @@ public class MemoryInstance(initial: MemoryType) {
         val newPageCount = old + delta.toULong()
         val max = maxPages ?: DEFAULT_MAX_PAGES
         if (
+            budget?.canGrowMemory(delta) == false ||
             newPageCount > max ||
             newPageCount > HARD_MAX_PAGES ||
             newPageCount > (Int.MAX_VALUE / PAGE_SIZE).toULong()
@@ -67,6 +70,7 @@ public class MemoryInstance(initial: MemoryType) {
         bytes.copyInto(newBytes, 0, 0, bytes.size)
         bytes = newBytes
         sizeInPages = newPageCount
+        budget?.resizeMemory(delta.toLong())
         return old.toInt()
     }
 
@@ -121,7 +125,9 @@ public class MemoryInstance(initial: MemoryType) {
         } else {
             bytes = snapshot.bytes()
         }
-        sizeInPages = (bytes.size / PAGE_SIZE).toULong()
+        val newPages = bytes.size / PAGE_SIZE
+        budget?.resizeMemory(newPages - sizeInPages.toLong())
+        sizeInPages = newPages.toULong()
     }
 
     public companion object {
@@ -137,6 +143,8 @@ public class TableInstance(
     initial: TableType,
     internal val typeContext: Module? = null,
 ) {
+    internal var budget: StorageBudget? = null
+    internal val capacity: Int get() = entries.size
     private val minimum: Int = checkedTableSize(initial.limits.min)
     public val indexType: IndexType = initial.limits.indexType
     public val elementType: RefType = initial.element
@@ -244,7 +252,9 @@ public class TableInstance(
         requireReferenceType(value)
         if (delta == 0) return oldSize
         val newSize = oldSize + delta
-        val limit = max ?: Int.MAX_VALUE
+        val oldCapacity = entries.size
+        val available = budget?.availableTableElements() ?: Long.MAX_VALUE
+        val limit = minOf(max ?: Int.MAX_VALUE, oldSize + minOf(available, (Int.MAX_VALUE - oldSize).toLong()).toInt())
         if (newSize > limit) return -1
         if (newSize > entries.size) {
             // Amortize repeated small grows. Retry without speculative capacity if necessary.
@@ -262,6 +272,7 @@ public class TableInstance(
             entries.fill(value, oldSize, newSize)
         }
         size = newSize
+        budget?.resizeTable(delta, entries.size - oldCapacity)
         return oldSize
     }
 
@@ -290,8 +301,10 @@ public class TableInstance(
 
     internal fun restoreSnapshotRefs(snapshotRefs: List<Value.Ref>) {
         validateSnapshotRefs(snapshotRefs)
-        entries = snapshotRefs.toTypedArray()
-        size = entries.size
+        val restored = snapshotRefs.toTypedArray()
+        budget?.resizeTable(restored.size - size, restored.size - entries.size)
+        entries = restored
+        size = restored.size
         uninitialized = 0
     }
 

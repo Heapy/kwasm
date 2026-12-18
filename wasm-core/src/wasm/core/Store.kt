@@ -73,11 +73,17 @@ public data class ExecutionLimits(
     public val maxLocalStackSlots: Int = 1_048_576,
     /** Store-wide reachable WasmGC data and exception budget in logical bytes. */
     public val maxGcHeapBytes: Long = Long.MAX_VALUE,
+    /** Store-wide count of 64 KiB linear memory pages, including imports. */
+    public val maxMemoryPages: Long = Long.MAX_VALUE,
+    /** Store-wide count of live table slots, including imports. */
+    public val maxTableElements: Long = Long.MAX_VALUE,
 ) {
     init {
         require(maxFrames > 0) { "maxFrames must be positive" }
         require(maxValueStackSlots > 0) { "maxValueStackSlots must be positive" }
         require(maxLocalStackSlots >= 0) { "maxLocalStackSlots must be non-negative" }
+        require(maxMemoryPages >= 0) { "maxMemoryPages must be non-negative" }
+        require(maxTableElements >= 0) { "maxTableElements must be non-negative" }
         require(maxGcHeapBytes >= 0) { "maxGcHeapBytes must be non-negative" }
         require(maxGcArrayElements >= 0) { "maxGcArrayElements must be non-negative" }
     }
@@ -400,6 +406,7 @@ public class Store(
 
     private val statusState = MutableStateFlow(StoreStatus.Idle)
     internal val gcHeap = GcHeap(this)
+    internal val storage = StorageBudget(config.limits)
     private val ownedInstances = mutableListOf<Instance>()
     private val hostSnapshotParticipants = mutableListOf<RegisteredHostSnapshotParticipant>()
     private val executionGate = StoreExecutionGate()
@@ -487,6 +494,15 @@ public class Store(
     /** Trace this store while idle or parked. This does not trigger a host GC. */
     public fun gcHeapStats(): GcHeapStats = inspectParked { gcHeap.stats() }
 
+    /** Live linear pages, table slots and table capacity, counted once per physical resource. */
+    public fun storageStats(): StorageStats = inspectParked { storage.stats() }
+
+    @InternalKwasmApi
+    public fun snapshotStorageAllowance(replacing: Instance?): StorageAllowance {
+        if (replacing != null) requireOwned(replacing)
+        return storage.available(replacing)
+    }
+
     /** Dispatch plans and primitive payload sizes in this store, excluding object headers and maps. */
     public fun codeCacheStats(): CodeCacheStats = inspectParked {
         CodeCacheStats(
@@ -524,6 +540,7 @@ public class Store(
     }
 
     internal fun register(instance: Instance) {
+        storage.attach(instance)
         ownedInstances.add(instance)
         stateRevision++
     }
@@ -717,6 +734,7 @@ public class Store(
     ): HostSnapshotRestore {
         requireRestoreTarget()
         val preparedRevision = stateRevision
+        val storageRevision = storage.revision
         val controlsUnchanged = controller.prepareRestoreGuard()
         val snapshotIds = snapshots.map(RuntimeHostSnapshot::participantId)
         if (snapshotIds.size != snapshotIds.toSet().size) {
@@ -772,7 +790,7 @@ public class Store(
                 )
             }
             requireRestoreTarget()
-            if (stateRevision != preparedRevision || !controlsUnchanged()) {
+            if (stateRevision != preparedRevision || storage.revision != storageRevision || !controlsUnchanged()) {
                 throw SnapshotStateException(
                     "prepared host snapshot restore is stale; Store state changed after preparation",
                 )
@@ -1477,9 +1495,11 @@ public class Store(
      */
     @io.heapy.kwasm.InternalKwasmApi
     public fun restoreSnapshotState(instance: Instance, snapshot: RuntimeStoreSnapshot) {
-        val expectedFuel = controller.fuelValue()
-        val controls = validateSnapshotForRestore(instance, snapshot)
-        installRuntimeSnapshot(instance, snapshot, controls, expectedFuel)
+        storage.duringRestore {
+            val expectedFuel = controller.fuelValue()
+            val controls = validateSnapshotForRestore(instance, snapshot)
+            installRuntimeSnapshot(instance, snapshot, controls, expectedFuel)
+        }
     }
 
     /**
@@ -1531,7 +1551,7 @@ public class Store(
         hostSnapshots: List<RuntimeHostSnapshot>,
         hooks: HostSnapshotHooks?,
         freshInstance: Boolean,
-    ) {
+    ): Unit = storage.duringRestore {
         val controls = validateSnapshotForRestore(instance, snapshot)
         val hostRestore = prepareHostSnapshotRestore(
             snapshots = hostSnapshots,
@@ -1578,8 +1598,10 @@ public class Store(
                 hooks = null,
                 freshInstance = true,
             )
+            instance.markImportsBound()
             return instance
         } catch (failure: Throwable) {
+            storage.discardFresh(instance)
             ownedInstances.remove(instance)
             stateRevision++
             throw failure
@@ -1607,6 +1629,7 @@ public class Store(
         requireOwned(instance)
         requireRestoreTarget()
         instance.imports.aliases.requireMatch(snapshot.instance.aliases)
+        storage.validateRestore(instance, snapshot.instance)
         instance.rebindAndValidateSnapshotGraph(snapshot)
         gcHeap.validateRestore(instance, snapshot)
         return validateRuntimeSnapshot(instance, snapshot)

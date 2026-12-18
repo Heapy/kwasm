@@ -269,6 +269,8 @@ suspend fun add(wasmBytes: ByteArray): Int {
                 maxFrames = 4_096,
                 maxValueStackSlots = 262_144,
                 maxLocalStackSlots = 262_144,
+                maxMemoryPages = 256,
+                maxTableElements = 100_000,
                 maxGcArrayElements = 1_000_000,
                 maxGcHeapBytes = 32L * 1024 * 1024,
             ),
@@ -317,11 +319,29 @@ runs the optional Wasm start section. A WASI command also has a separate
 `_start` export. When restoring a parked invocation, use `resume()`
 directly so initialization and earlier effects are not repeated.
 
+### Store limits and lifecycle
+
 The operand stack and local stack each default to 1,048,576 slots.
 `maxLocalStackSlots` counts parameters and declared locals across all live
 guest calls. A call that would exceed it traps with `CALL_STACK_EXHAUSTED`.
 Tail calls release the previous frame before reserving locals for the next
 one. Snapshot restore requires the same limits.
+
+`ExecutionLimits.maxMemoryPages` and `maxTableElements` bound actual storage
+across the entire store. Both default to `Long.MAX_VALUE`. Validation limits
+apply to module declarations. Instantiation checks all initial sizes before
+allocating local storage. Both host and guest growth return `-1` on refusal.
+`store.storageStats()` reports pages, bytes, live table slots and backing
+capacity. The quota counts live slots. Spare capacity and temporary copies
+during resizing add to host memory use.
+
+The first successful link binds a memory or table to one store for its
+lifetime. Aliases and sibling instances count it once. Restore replaces the
+target's unique resources within the remaining store budget. All aliases
+observe changes to shared mutable storage, including a rollback on restore.
+Use separate resources for independently recoverable guests. A buffer
+borrowed from `memory.data()` expires on growth or restore. Use `load` and
+`store` to copy data across the boundary.
 
 The per-array limit defaults to 10,000,000 elements. A larger guest GC
 allocation traps with `ARRAY_TOO_LARGE`. Set `maxGcHeapBytes` to cap the
@@ -511,7 +531,7 @@ fuel wait, or a suspended host import. `KwasmSnapshot.capture` refuses
 incompatible configuration and `restore` verifies the exact module hash before
 mutating runtime state.
 
-Format 4 stores numeric WasmGC arrays as contiguous little-endian bytes at
+Format 5 stores numeric WasmGC arrays as contiguous little-endian bytes at
 their declared width. Restore reads directly into primitive storage. The
 module supplies the element types. References still use graph IDs, so
 sharing and cycles survive a round trip. Imported memories, tables and

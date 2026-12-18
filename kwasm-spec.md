@@ -149,6 +149,8 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 `[EXEC-10]` A finite `ExecutionLimits.maxGcHeapBytes` MUST bound the reachable guest arrays, structs and exceptions across the store using the [portable charge model](README.md#wasmgc-memory-and-reference-lifetime). Aliases and cycles count once. Allocation beyond this limit traps with `GC_HEAP_EXHAUSTED`. Embedders can inspect live and cumulative allocations while execution is idle or parked.
 
+`[EXEC-11]` [Store storage limits](README.md#store-limits-and-lifecycle) apply to the sum of distinct memory pages and live table elements, including imports. A memory or table belongs to at most one store. Refused growth returns `-1` without modifying storage. Restore MUST validate projected usage before committing host state.
+
 ### 5.4 Suspension, cancellation, fuel `[SUSP]`
 
 `[SUSP-1]` Cooperative checkpoints MUST be executed at least: on every function call, on every loop back-edge, and at least once per N straight-line instructions (N configurable, default 16,384), implemented as a single decrementing counter shared with fuel accounting. Checkpoint work when nothing is pending MUST be a counter decrement + branch.
@@ -167,7 +169,7 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 `[SNAP-2]` Capture the instance storage, reachable guest heap, frames, value stack, pending import and optional host return protocol. A portable adapter supplies its return state during dispatch and exclusively owns resumption. Reject capture during adapter setup or cleanup. Host objects behind `externref` and open WASI resources require portable keys supplied through snapshot hooks.
 
-`[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 4 requires identical alias groups for imported memories, tables, globals and tags. It uses little-endian sections and stores numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
+`[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 5 records store-wide storage limits and requires identical alias groups for imported memories, tables, globals and tags. It uses little-endian sections and stores numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
 
 `[SNAP-4]` Portability: a snapshot taken on any supported target MUST restore on any other supported target with observably identical continued execution, given: `canonicalizeNaNs=true`, identical limits configuration, and deterministic host imports. This is enforced by cross-platform round-trip tests in CI (§8.5).
 

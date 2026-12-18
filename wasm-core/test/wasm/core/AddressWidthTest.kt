@@ -87,8 +87,9 @@ class AddressWidthTest {
     private fun checkLink(table: TableInstance, limits: Limits) {
         val module = importing(limits)
         val linker = Linker().defineTable("m", "t", table)
-        assertSame(table, linker.instantiate(module).tables.single())
-        val direct = Instance(Store(), module, ResolvedImports(tables = listOf(table)))
+        val store = Store()
+        assertSame(table, linker.instantiate(module, store).tables.single())
+        val direct = Instance(store, module, ResolvedImports(tables = listOf(table)))
         assertSame(table, direct.tables.single())
     }
 
