@@ -53,10 +53,10 @@ internal class I32Specializer {
         if (depth == 0) return false
         val slotCount = maxOf(slots.size, plan.stride * depth)
         val callerCount = if (plan.recursive) maxOf(callers.size, depth) else callers.size
-        if (codeWords + plan.codeWords + slotCount + callerCount > MAX_I32_PLAN_WORDS_PER_STORE) return false
+        if (codeWords + plan.code.size + slotCount + callerCount > MAX_I32_PLAN_WORDS_PER_STORE) return false
         if (slotCount > slots.size) slots = IntArray(slotCount)
         if (callerCount > callers.size) callers = IntArray(callerCount)
-        codeWords += plan.codeWords
+        codeWords += plan.code.size
         return true
     }
 }

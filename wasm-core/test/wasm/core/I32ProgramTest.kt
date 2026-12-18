@@ -583,6 +583,39 @@ class I32ProgramTest {
     }
 
     @Test
+    fun aLongPlanPublishesItsFullRowIndexAndCountdownBeforeAFault() {
+        val body = buildList<Instr> {
+            repeat(300) {
+                add(I32Const(it))
+                add(set(0))
+            }
+            add(LocalGet(0))
+            add(Instr.Load(0x28, 0, 65_536u))
+        }
+        val guest = instance(
+            module(locals = 1, pages = 1u, body = body),
+            StoreConfig(checkpointInterval = Int.MAX_VALUE),
+        )
+        val store = guest.store
+        try {
+            guest.prepareCall(0, tail = false, arguments = emptyList())
+            val frame = store.stack.frames.last()
+            val control = frame.controls.last()
+            val program = checkNotNull(store.code.i32.plan(frame, control))
+            assertTrue(program.sites.size > 256)
+            store.meter.remaining = 1_500
+            assertEquals(false, program.execute(store, frame))
+            // Replay both the local read and the load. Only completed pairs consumed time.
+            assertEquals(600, control.pc)
+            assertEquals(900, store.meter.remaining)
+            assertEquals(299, store.stack.locals.getI32(frame.localsBase))
+            assertEquals(0, store.stack.values.size)
+        } finally {
+            store.cancel()
+        }
+    }
+
+    @Test
     fun aFaultingLoadPublishesTheEarlierOperand(): Unit = runBlocking {
         val module = module(
             parameters = 2,
@@ -855,6 +888,40 @@ class I32ProgramTest {
     }
 
     @Test
+    fun aTableCanJumpBackToTheLoopOrForwardToItsExit(): Unit = runBlocking {
+        val loop = Loop(BlockType.Empty, listOf(
+            get(0), I32Const(1), Numeric(0x6b), LocalTee(0), BrTable(intArrayOf(1), 0),
+        ))
+        val module = module(parameters = 1, body = listOf(Block(BlockType.Empty, listOf(loop)), get(0)))
+        val guest = instance(module)
+        val reference = instance(module, observed)
+        val store = guest.store
+        try {
+            for (input in listOf(1, 2, 17)) {
+                assertEquals(reference.run(input), guest.run(input))
+                assertEquals(reference.store.meter.remaining, store.meter.remaining)
+            }
+            guest.prepareCall(0, tail = false, arguments = listOf(Value.I32(4)))
+            val frame = store.stack.frames.last()
+            val plan = checkNotNull(store.code.i32.plan(frame, frame.controls.last()))
+            val before = store.meter.remaining
+            val pause = store.requestPause()
+            try {
+                assertEquals(false, plan.execute(store, frame))
+                assertEquals(4, frame.controls.last().pc)
+                assertEquals(listOf(Value.I32(3)), store.stack.values.toList())
+                assertEquals(3, store.stack.locals.getI32(frame.localsBase))
+                assertEquals(before - 6, store.meter.remaining)
+            } finally {
+                pause.resume()
+            }
+        } finally {
+            store.cancel()
+            reference.store.cancel()
+        }
+    }
+
+    @Test
     fun tableTargetsAndNestedBranchesHandleUnsignedDefaultAndBothLoopEdges(): Unit = runBlocking {
         val module = module(
             parameters = 1,
@@ -953,7 +1020,8 @@ class I32ProgramTest {
         )
         val body = module.functions.single().body
         val plan = checkNotNull(module.planI32Body(0, body, ControlKind.Function, null, false))
-        assertTrue((plan.code.indices step I32Op.WIDTH).any { row ->
+        assertTrue(plan.sites.indices.any { index ->
+            val row = index * I32Op.WIDTH
             plan.code[row] and 255 == 0x73 && plan.code[row + 2] ushr 16 == 0x77
         })
         for (mode in CheckpointMode.entries) {

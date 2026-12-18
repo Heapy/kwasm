@@ -4,6 +4,8 @@ import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.ir.I32Op
 import io.heapy.kwasm.ir.I32Plan
 import io.heapy.kwasm.ir.I32Scope
+import io.heapy.kwasm.ir.I32Target
+import kotlin.jvm.JvmInline
 
 /** A slow exit publishes ordinary guest frames before the dispatcher reuses the workspace. */
 internal fun I32Plan.execute(store: Store, frame: GuestCallFrame): Boolean {
@@ -27,41 +29,87 @@ internal fun I32Plan.execute(store: Store, frame: GuestCallFrame): Boolean {
     if (enabled && store.meter.remaining <= frameCost) return false
     for (i in 0 until locals) slots[i] = store.stack.locals.getI32(frame.localsBase + i)
     val memory = if (usesMemory) frame.instance.memories[0] else null
-    if (!recursive) return runLeaf(store, frame, memory, enabled)
-
-    // Bound the instructions in the chain of returns after the last call checkpoint.
-    val depth = if (enabled) minOf(depthLimit, (store.config.checkpointInterval - 1) / frameCost) else depthLimit
-    return if (enabled) {
-        run(store, frame, memory, depth, checkpoints = true, calls = true)
+    val interval = store.config.checkpointInterval
+    val signals = store.controller.signals
+    val initial = interval - store.meter.remaining
+    val exit = if (!recursive) {
+        runLeaf(slots, workspace.callers, signals, initial, memory, enabled)
     } else {
-        run(store, frame, memory, depth, checkpoints = false, calls = true)
+        // Bound the instructions in the chain of returns after the last call checkpoint.
+        val depth = if (enabled) minOf(depthLimit, (interval - 1) / frameCost) else depthLimit
+        if (enabled) {
+            run(slots, workspace.callers, signals, initial, memory, depth, checkpoints = true, calls = true)
+        } else {
+            run(slots, workspace.callers, signals, initial, memory, depth, checkpoints = false, calls = true)
+        }
+    }
+    if (enabled) {
+        val correction = if (exit.pc < 0) 0 else sites[exit.pc].offset
+        store.meter.remaining = interval - exit.charge - correction
+    }
+    if (exit.pc >= 0) {
+        publish(store, frame, exit.depth, exit.pc)
+        return false
+    }
+    if (frame.controls.last().kind == ControlKind.Loop) {
+        for (i in 0 until locals) store.stack.locals.setI32(frame.localsBase + i, slots[i])
+    } else {
+        store.stack.values.addLastI32(slots[0])
+    }
+    return true
+}
+
+/**
+ * Unboxed transfer from the slot loop. High 32 bits hold the signed charge,
+ * then the scratch depth and one-based source row. Row zero means completion.
+ * A completed function leaves its result in slot zero. A completed loop
+ * leaves its updated locals in place. No scratch belongs to a parked frame.
+ */
+@JvmInline
+private value class I32Exit private constructor(private val bits: Long) {
+    val charge: Int get() = (bits shr 32).toInt()
+    val depth: Int get() = bits.toInt() ushr 16
+    val pc: Int get() = (bits.toInt() and 0xffff) - 1
+
+    companion object {
+        fun completed(charge: Int) = I32Exit(charge.toLong() shl 32)
+        fun atRow(depth: Int, pc: Int, charge: Int): I32Exit {
+            check(depth in 0..0xffff && pc in 0 until 0xffff)
+            return I32Exit((charge.toLong() shl 32) or (depth.toLong() shl 16) or (pc + 1).toLong())
+        }
     }
 }
 
-// Without self-calls all slots are absolute and exits have only one frame to publish.
-private fun I32Plan.runLeaf(store: Store, frame: GuestCallFrame, memory: MemoryInstance?, enabled: Boolean): Boolean =
-    run(store, frame, memory, 1, checkpoints = enabled, calls = false)
+// Pass primitive arrays directly. Keeping the store, frame or workspace in the
+// inner loop can spill live values on every dispatch with compressed JVM references.
+private fun I32Plan.runLeaf(
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
+    memory: MemoryInstance?,
+    enabled: Boolean,
+): I32Exit =
+    run(slots, callers, signals, initial, memory, 1, checkpoints = enabled, calls = false)
 
 /** Keep the checkpoint-free benchmark control on exactly the same instruction stream. */
 @Suppress("NOTHING_TO_INLINE")
 private inline fun I32Plan.run(
-    store: Store,
-    frame: GuestCallFrame,
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
     memory: MemoryInstance?,
     depthLimit: Int,
     checkpoints: Boolean,
     calls: Boolean,
-): Boolean {
+): I32Exit {
     val code = code
     // Frame dimensions are invariant across all self-calls and signal polls.
     val stride = stride
     val parameters = parameters
     val locals = locals
-    val slots = store.code.i32.slots
-    val callers = store.code.i32.callers
-    val signals = store.controller.signals
-    val interval = store.config.checkpointInterval
-    var charged = interval - store.meter.remaining
+    var charged = initial
     var pc = 0
     var base = 0
     var depth = 0
@@ -86,8 +134,7 @@ private inline fun I32Plan.run(
                 } else 0
                 if (depth + 1 == depthLimit || (checkpoints && signals.pending)) {
                     if (a != 0) slots[base + dest] = argument
-                    val costBeforeCall = charged + (word shr I32Op.COST_SHIFT)
-                    return publish(store, frame, depth, pc, interval - costBeforeCall)
+                    return I32Exit.atRow(depth, pc, charged)
                 }
                 if (checkpoints) charged = 0
                 callers[depth++] = pc
@@ -105,13 +152,9 @@ private inline fun I32Plan.run(
             I32Op.END_LOOP -> {
                 if (dest != 0) {
                     val origin = dest - 1
-                    return publish(store, frame, depth, origin, interval - (charged + sites[origin].offset))
+                    return I32Exit.atRow(depth, origin, charged)
                 }
-                for (i in 0 until locals) store.stack.locals.setI32(frame.localsBase + i, slots[i])
-                if (checkpoints) {
-                    store.meter.remaining = interval - (charged + (word shr I32Op.COST_SHIFT))
-                }
-                return true
+                return I32Exit.completed(if (checkpoints) charged + (word shr I32Op.COST_SHIFT) else 0)
             }
             I32Op.RETURN -> {
                 val result = if (calls && word and I32Op.BRANCH != 0) {
@@ -127,9 +170,8 @@ private inline fun I32Plan.run(
                 } else slots[base + a]
                 if (checkpoints) charged += word shr I32Op.COST_SHIFT
                 if (!calls || depth == 0) {
-                    store.stack.values.addLastI32(result)
-                    if (checkpoints) store.meter.remaining = interval - charged
-                    return true
+                    slots[0] = result
+                    return I32Exit.completed(charged)
                 }
                 val caller = callers[--depth]
                 base -= stride
@@ -145,20 +187,25 @@ private inline fun I32Plan.run(
             }
             I32Op.JUMP, I32Op.IF_TRUE, I32Op.IF_FALSE, I32Op.TABLE -> {
                 if (op == I32Op.JUMP || op == I32Op.TABLE || (slots[base + a] != 0) == (op == I32Op.IF_TRUE)) {
-                    val target = if (op == I32Op.TABLE) {
-                        val choices = tables[b]
+                    val target: Int
+                    val adjustment: Int
+                    if (op == I32Op.TABLE) {
                         val index = slots[base + a]
-                        if (index in 0 until choices.lastIndex) choices[index] else choices.last()
-                    } else b
+                        val choice = I32Target(code[b + if (index in 0 until dest) index else dest])
+                        target = choice.row
+                        adjustment = choice.adjustment
+                    } else {
+                        target = b
+                        adjustment = word shr I32Op.COST_SHIFT
+                    }
                     if (checkpoints) {
                         if (target <= pc) {
                             if (signals.pending) {
-                                return publish(store, frame, depth, pc, interval - (charged + sites[pc].offset))
+                                return I32Exit.atRow(depth, pc, charged)
                             }
-                            charged = if (op == I32Op.TABLE) -sites[target].offset else word shr I32Op.COST_SHIFT
+                            charged = adjustment
                         } else {
-                            charged += word shr I32Op.COST_SHIFT
-                            if (op == I32Op.TABLE) charged -= sites[target].offset
+                            charged += adjustment
                         }
                     }
                     pc = target
@@ -169,7 +216,7 @@ private inline fun I32Plan.run(
                 val address = slots[base + if (op == I32Op.LOAD) a ushr 8 else dest]
                 if (!checkNotNull(memory).tryAccessI32(slots, base + dest, address, a and 255, b)) {
                     // Replay the original source operation to report an exact trap.
-                    return publish(store, frame, depth, pc, interval - (charged + sites[pc].offset))
+                    return I32Exit.atRow(depth, pc, charged)
                 }
             }
             else -> {
@@ -191,7 +238,7 @@ private inline fun I32Plan.run(
                     if (checkpoints) {
                         if (dest <= pc) {
                             if (signals.pending) {
-                                return publish(store, frame, depth, pc, interval - (charged + sites[pc].offset))
+                                return I32Exit.atRow(depth, pc, charged)
                             }
                             charged = word shr I32Op.COST_SHIFT
                         } else {
@@ -249,9 +296,7 @@ private fun I32Plan.publish(
     root: GuestCallFrame,
     depth: Int,
     pc: Int,
-    remaining: Int,
-): Boolean {
-    if (store.config.checkpointMode == CheckpointMode.Enabled) store.meter.remaining = remaining
+) {
     val slots = store.code.i32.slots
     val callers = store.code.i32.callers
     for (level in 0..depth) {
@@ -282,7 +327,6 @@ private fun I32Plan.publish(
         }
         restoreControls(store, frame, operandBase, site.scope, if (active) site.pc else site.pc + 1)
     }
-    return false
 }
 
 private fun restoreControls(store: Store, frame: GuestCallFrame, operandBase: Int, scope: I32Scope, pc: Int) {

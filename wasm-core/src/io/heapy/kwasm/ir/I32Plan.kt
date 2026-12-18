@@ -2,6 +2,7 @@ package io.heapy.kwasm.ir
 
 import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.Instr
+import kotlin.jvm.JvmInline
 
 /**
  * A bounded plan for closed i32 functions and individual loops. Operands have fixed
@@ -9,7 +10,8 @@ import io.heapy.kwasm.binary.Instr
  * and a local assignment can run without intermediate stack traffic.
  *
  * Each group starts at a Wasm instruction boundary. [I32Site] maps it back
- * to the interpreter. Trailing exit rows point back to the original group.
+ * to the interpreter. Escape rows point back to the original group.
+ * Table targets follow those rows in the same code buffer.
  */
 internal class I32Plan(
     val code: IntArray,
@@ -20,10 +22,7 @@ internal class I32Plan(
     val frameCost: Int,
     val usesMemory: Boolean,
     val recursive: Boolean,
-    val tables: Array<IntArray>,
-) {
-    val codeWords: Int = code.size + tables.sumOf { it.size }
-}
+)
 
 internal class I32Scope(
     val body: List<Instr>,
@@ -34,8 +33,19 @@ internal class I32Scope(
     val results: Int,
 )
 
-/** Offset is the fallthrough cost before any part of a fused row. */
+/** Fallthrough cost up to the exact resume PC, including a fused call's argument. */
 internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int, val offset: Int)
+
+/** One branch-table choice, including the default. Offsets and rows fit the bounded plan. */
+@JvmInline
+internal value class I32Target(val bits: Int) {
+    val row: Int get() = bits and 0xffff
+    val adjustment: Int get() = bits shr 16
+
+    constructor(row: Int, adjustment: Int) : this((adjustment shl 16) or row) {
+        check(row in 0..0xffff && adjustment in Short.MIN_VALUE..Short.MAX_VALUE)
+    }
+}
 
 /**
  * The high bits hold a source count during planning. The final code uses
@@ -43,6 +53,7 @@ internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int, val of
  * destination and two operands. A conditional binary row repurposes the
  * destination for its jump target. Other branches carry it in the last word.
  * A nonzero destination on IF_TRUE marks a tee condition in a local slot.
+ * TABLE holds the default index, selector slot and absolute offset of its [I32Target] words.
  * On END_LOOP it holds the one-based index of an escaping branch.
  * On RETURN it holds a fused binary opcode, or zero to return a slot.
  * A conditional RETURN also records the slot read by the taken branch.

@@ -75,6 +75,7 @@ private class I32Planner(
         val target: Label?,
     ) {
         var offset = 0
+        val after: Int get() = offset + (operation ushr I32Op.COST_SHIFT)
     }
 
     // An isolated loop can jump to an enclosing label it does not own.
@@ -108,28 +109,24 @@ private class I32Planner(
         var exits = 0
         for (row in rows) {
             if (row.target === outer) exits++
-            val count = row.operation ushr I32Op.COST_SHIFT
             val call = row.operation and 255 == I32Op.CALL
             row.offset = offset
-            offset = if (call) 0 else offset + count
+            offset = if (call) 0 else row.after
         }
         // Put side exits after the normal end. The fast path keeps ordinary
         // branches, and only a taken exit restores the original instruction.
-        val code = IntArray((rows.size + exits) * I32Op.WIDTH)
+        var choicesAt = (rows.size + exits) * I32Op.WIDTH
+        val code = IntArray(choicesAt + targets)
         var nextExit = rows.size
         for ((i, row) in rows.withIndex()) {
             val pos = i * I32Op.WIDTH
-            val after = row.offset + (row.operation ushr I32Op.COST_SHIFT)
+            val after = row.after
+            val op = row.operation and 255
             val delta = when {
-                // A slow call resumes after computing any fused argument. A
-                // branch into this row must still land before that argument.
-                row.operation and 255 == I32Op.CALL -> after - 1
+                op == I32Op.CALL || op == I32Op.TABLE -> 0
                 row.target === outer -> 0
                 row.target == null -> after
-                else -> {
-                    val to = row.target.address
-                    (if (to <= i) 0 else after) - rows[to].offset
-                }
+                else -> branchAdjustment(i, row.target.address)
             }
             code[pos] = (row.operation and ((1 shl I32Op.COST_SHIFT) - 1)) or (delta shl I32Op.COST_SHIFT)
             val branch = row.operation and I32Op.BRANCH != 0
@@ -139,9 +136,19 @@ private class I32Planner(
                 code[exit * I32Op.WIDTH + 1] = i + 1
                 exit
             } else row.target?.address
-            // A taken forward branch can terminate a recursive call with
-            // a single read. Neither the comparison nor the return polls.
-            // Keep the original target for any other incoming edges.
+            if (op == I32Op.TABLE) {
+                val choices = tables[row.right]
+                code[pos + 1] = choices.lastIndex
+                code[pos + 2] = row.left
+                code[pos + 3] = choicesAt
+                for (choice in choices) {
+                    val to = choice.address
+                    code[choicesAt++] = I32Target(to, branchAdjustment(i, to)).bits
+                }
+                continue
+            }
+            // Only a taken forward branch can return directly. Keep the
+            // original target for other incoming edges.
             if (recursive && branch && target != null && target > i && target < rows.size) {
                 val end = rows[target]
                 if (end.operation and 255 == I32Op.RETURN && end.destination == 0) {
@@ -165,13 +172,21 @@ private class I32Planner(
         }
         val sites = Array(rows.size) { i ->
             val row = rows[i]
-            I32Site(row.scope, row.pc, row.height, row.offset)
+            // A jump enters a fused call before computing its argument. Only
+            // the actual call can exit, with that argument already available.
+            val resumeOffset = if (row.operation and 255 == I32Op.CALL) {
+                row.after - 1
+            } else row.offset
+            I32Site(row.scope, row.pc, row.height, resumeOffset)
         }
         return I32Plan(
             code, sites, parameters, locals, locals + peak, instructions, usesMemory, recursive,
-            Array(tables.size) { i -> IntArray(tables[i].size) { j -> tables[i][j].address } },
         )
     }
+
+    // A backedge starts a new checkpoint interval. Forward edges keep the current one.
+    private fun branchAdjustment(from: Int, to: Int): Int =
+        (if (to <= from) 0 else rows[from].after) - rows[to].offset
 
     // Only control transfers use cost corrections. Both operators are
     // nontrapping and the next site's offset already includes their costs.

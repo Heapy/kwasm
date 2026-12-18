@@ -48,8 +48,15 @@ fall back to on-demand lowering.
    `i32` functions and loops using module declarations. [Admission](src/wasm/core/I32Specializer.kt)
    accounts for emitted words and one shared workspace per store. The
    [executor](src/wasm/core/I32Execution.kt) runs without fuel or listeners.
-   Before another program can reuse scratch it publishes results or reconstructs
-   the complete caller chain, controls, locals, operands and countdown.
+   The inner loop takes scratch arrays, memory, checkpoint state and a depth
+   limit. It has no reference to a store or guest frame. Each `br_table` target
+   and its signed cost adjustment occupy one word after the instruction rows.
+   The return word carries a charge, depth and one-based row. Row zero means
+   completion with the result in slot zero or the loop's locals in their slots.
+   Other rows identify a resume site and its cost offset. A fused call exits
+   after evaluating its argument even when a branch jumped to the start of the row.
+   The executor publishes results or reconstructs the complete caller chain,
+   controls, locals, operands and countdown before reusing scratch.
 
 ## State at an execution boundary
 
