@@ -34,7 +34,7 @@ class StackMapTest {
             Instr.LocalGet(0), Instr.BrIf(0), Instr.Numeric(0xAC), inner, Instr.Drop(),
         ))
         functions += Function(0, listOf(ValType.I64, reference), listOf(
-            Instr.I32Const(1), Instr.Gc(28), Instr.LocalSet(2),
+            Instr.I32Const(1), Instr.RefI31, Instr.LocalSet(2),
             Instr.F32Const(2f), Instr.LocalGet(0), loop,
             Instr.LocalSet(1), Instr.Drop(), Instr.LocalGet(1),
         ))

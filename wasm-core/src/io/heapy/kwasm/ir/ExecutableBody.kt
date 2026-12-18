@@ -35,6 +35,8 @@ private const val INDEX_SHIFT = 20
 @JvmInline
 internal value class IrInstruction(val bits: Long) {
     val opcode: Int get() = bits.toInt() and 0xFFFF
+    val primaryOpcode: Int get() = bits.toInt() and 0xFF
+    val subOpcode: Int get() = opcode ushr 8
     val needsRuntime: Boolean get() = bits.toInt() and RUNTIME != 0
     val changesControl: Boolean get() = bits.toInt() and CONTROL != 0
     val callCheckpoint: Boolean get() = bits.toInt() and CALL != 0
@@ -75,6 +77,7 @@ internal fun Instr.requiresCallCheckpoint(): Boolean = effects(opcode) and CALL 
 private fun Instr.loweredEffects(): Int = when {
     this is Instr.RawImmediate -> RUNTIME or TRAP
     this is Instr.Bulk -> TRAP
+    this === Instr.RefI31 -> 0
     this is Instr.Gc || this is Instr.RefCast -> TRAP
     this is Instr.RefTest -> 0
     this is Instr.BrOnCast -> CONTROL
@@ -87,6 +90,14 @@ internal fun lower(instruction: Instr): IrInstruction {
     if (effects and RUNTIME != 0) return IrInstruction(effects.toLong())
     val immediate = when (instruction) {
         is Instr.Indexed -> instruction.index
+        // Reads and writes use the runtime layout. Only allocation needs the declared type.
+        is Instr.GcInitializer -> instruction.typeIndex
+        is Instr.ArrayNewData -> instruction.typeIndex
+        is Instr.ArrayNewElem -> instruction.typeIndex
+        is Instr.StructGet -> instruction.fieldIndex
+        is Instr.StructSet -> instruction.fieldIndex
+        is Instr.ArrayInitData -> instruction.dataSegment
+        is Instr.ArrayInitElem -> instruction.elementSegment
         is Instr.I32Const -> instruction.value
         is Instr.F32Const -> instruction.value.toRawBits()
         is Instr.Throw -> instruction.tagIndex

@@ -31,8 +31,8 @@ class ExternalReferenceTest {
             types += ArrayType(FieldType(StorageType.I8, Mutability.VAR))
             types += FuncType(listOf(anyRef), listOf(ExternRefType))
             types += FuncType(listOf(ExternRefType), listOf(anyRef))
-            functions += Function(2, emptyList(), listOf(LocalGet(0), Gc(27)))
-            functions += Function(3, emptyList(), listOf(LocalGet(0), Gc(26)))
+            functions += Function(2, emptyList(), listOf(LocalGet(0), ExternConvertAny))
+            functions += Function(3, emptyList(), listOf(LocalGet(0), AnyConvertExtern))
         }.build(ByteArray(0)).also(ModuleValidator::validate))
         suspend fun convert(index: Int, ref: Value): Value =
             instance.invokeFunction(index, listOf(ref)).single()
@@ -61,9 +61,9 @@ class ExternalReferenceTest {
     fun constantExpressionsUseTheSameConversions() {
         val instance = Instance(ModuleBuilder().apply {
             types += StructType(emptyList())
-            globals += Global(GlobalType(ExternRefType, Mutability.CONST), listOf(Gc(1, 0), Gc(27)))
-            globals += Global(GlobalType(anyRef, Mutability.CONST), listOf(GlobalGet(0), Gc(26)))
-            globals += Global(GlobalType(anyRef, Mutability.CONST), listOf(I32Const(-7), Gc(28), Gc(27), Gc(26)))
+            globals += Global(GlobalType(ExternRefType, Mutability.CONST), listOf(StructNew(0, defaults = true), ExternConvertAny))
+            globals += Global(GlobalType(anyRef, Mutability.CONST), listOf(GlobalGet(0), AnyConvertExtern))
+            globals += Global(GlobalType(anyRef, Mutability.CONST), listOf(I32Const(-7), RefI31, ExternConvertAny, AnyConvertExtern))
         }.build(ByteArray(0)).also(ModuleValidator::validate))
         assertIs<Value.Ref.Host>(instance.globals[0].value)
         val struct = assertIs<Value.Ref.Gc>(instance.globals[1].value)

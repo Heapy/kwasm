@@ -10,11 +10,25 @@ import kotlinx.coroutines.runBlocking
 
 class GcArrayExecutionTest {
     @Test
+    fun fixedArrayChecksConcreteOperandsEvenOnUnreachablePaths() {
+        fun validate(count: Int, vararg prefix: Instr) = build {
+            types += ArrayType(FieldType(StorageType.I8, Mutability.VAR))
+            types += FuncType(emptyList(), emptyList())
+            functions += Function(1, emptyList(), prefix.toList() + ArrayNewFixed(0, count) + Drop())
+        }
+        validate(2, I32Const(1), I32Const(2))
+        validate(Int.MAX_VALUE, Unreachable, I32Const(1))
+        assertFailsWith<InvalidModule> { validate(Int.MAX_VALUE, Unreachable, F32Const(1f)) }
+        assertFailsWith<InvalidModule> { validate(2, I32Const(1)) }
+        assertFailsWith<InvalidModule> { validate(-1) }
+    }
+
+    @Test
     fun signedAndUnsignedI31ReadsTrapOnNull(): Unit = runBlocking {
-        for (opcode in listOf(29, 30)) {
+        for (read in listOf(I31GetS, I31GetU)) {
             val module = build {
                 types += FuncType(emptyList(), listOf(ValType.I32))
-                functions += Function(0, emptyList(), listOf(RefNull(HeapType.I31), Gc(opcode)))
+                functions += Function(0, emptyList(), listOf(RefNull(HeapType.I31), read))
             }
             assertTrap(TrapKind.NULL_REFERENCE, Instance(module))
         }
@@ -29,7 +43,7 @@ class GcArrayExecutionTest {
                 val destType = RefType(HeapType.Index(0), nullable = true)
                 val srcType = RefType(HeapType.Index(source), nullable = true)
                 types += FuncType(listOf(destType, ValType.I32, srcType, ValType.I32, ValType.I32), emptyList())
-                functions += Function(2 + source, emptyList(), List(5) { LocalGet(it) } + Gc(17, 0, source))
+                functions += Function(2 + source, emptyList(), List(5) { LocalGet(it) } + ArrayCopy(0, source))
             }
         }
         val instance = Instance(module)
@@ -59,7 +73,7 @@ class GcArrayExecutionTest {
             types += FuncType(emptyList(), emptyList())
             functions += Function(2, emptyList(), listOf(
                 RefNull(HeapType.Index(0)), I32Const(0), RefNull(HeapType.Index(1)),
-                I32Const(0), I32Const(0), Gc(17, 0, 1),
+                I32Const(0), I32Const(0), ArrayCopy(0, 1),
             ))
         }
         val any = StorageType.Value(RefType(HeapType.Any, nullable = true))
@@ -72,13 +86,13 @@ class GcArrayExecutionTest {
 
     @Test
     fun newFromSegmentsChecksUnsignedRangesBeforeAllocation(): Unit = runBlocking {
-        for (opcode in listOf(9, 10)) {
-            val sourceTrap = if (opcode == 9) TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS else TrapKind.OUT_OF_BOUNDS_TABLE_ACCESS
-            val instance = segmentInstance(opcode)
+        for (op in listOf(ArrayNewData(0, 0), ArrayNewElem(0, 0))) {
+            val sourceTrap = if (op is ArrayNewData) TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS else TrapKind.OUT_OF_BOUNDS_TABLE_ACCESS
+            val instance = segmentInstance(op)
             for ((offset, count) in listOf(-1 to 0, 0 to -1, 1 to 1, 0 to Int.MAX_VALUE)) {
                 assertTrap(sourceTrap, instance, Value.I32(offset), Value.I32(count))
             }
-            val end = if (opcode == 9) 4 else 1
+            val end = if (op is ArrayNewData) 4 else 1
             val result = instance.invokeFunction(0, listOf(Value.I32(end), Value.I32(0)))
             assertEquals(0, ((result.single() as Value.Ref.Gc).value as ArrayObject).size)
         }
@@ -86,10 +100,10 @@ class GcArrayExecutionTest {
 
     @Test
     fun initChecksArrayAndSegmentSeparatelyBeforeWriting(): Unit = runBlocking {
-        for (opcode in listOf(18, 19)) {
-            val instance = segmentInstance(opcode)
-            val sourceTrap = if (opcode == 18) TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS else TrapKind.OUT_OF_BOUNDS_TABLE_ACCESS
-            val initial = if (opcode == 18) Value.I32(8) else Value.NULL_FUNC
+        for (op in listOf(ArrayInitData(0, 0), ArrayInitElem(0, 0))) {
+            val instance = segmentInstance(op)
+            val sourceTrap = if (op is ArrayInitData) TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS else TrapKind.OUT_OF_BOUNDS_TABLE_ACCESS
+            val initial = if (op is ArrayInitData) Value.I32(8) else Value.NULL_FUNC
             val array = instance.newArray(0, 2).also { it.fill(initial) }
             val dest = Value.Ref.Gc(array)
             assertTrap(TrapKind.NULL_REFERENCE, instance, Value.NULL_GC, Value.I32(-1), Value.I32(-1), Value.I32(-1))
@@ -98,18 +112,18 @@ class GcArrayExecutionTest {
             assertTrap(sourceTrap, instance, dest, Value.I32(0), Value.I32(-1), Value.I32(1))
             assertEquals(listOf(initial, initial), array.toList())
             instance.invokeFunction(0, listOf(dest, Value.I32(0), Value.I32(0), Value.I32(1)))
-            if (opcode == 18) assertEquals(Value.I32(0x04030201), array[0])
+            if (op is ArrayInitData) assertEquals(Value.I32(0x04030201), array[0])
         }
     }
 
-    private fun segmentInstance(opcode: Int) = Instance(build {
-        val storage = if (opcode == 9 || opcode == 18) StorageType.Value(ValType.I32) else StorageType.Value(FuncRefType)
+    private fun segmentInstance(op: Gc) = Instance(build {
+        val storage = if (op is ArrayNewData || op is ArrayInitData) StorageType.Value(ValType.I32) else StorageType.Value(FuncRefType)
         types += ArrayType(FieldType(storage, Mutability.VAR))
         val array = RefType(HeapType.Index(0), nullable = true)
-        val init = opcode >= 18
+        val init = op is ArrayInitData || op is ArrayInitElem
         val params = if (init) listOf(array, ValType.I32, ValType.I32, ValType.I32) else listOf(ValType.I32, ValType.I32)
         types += FuncType(params, if (init) emptyList() else listOf(array))
-        functions += Function(1, emptyList(), List(params.size) { LocalGet(it) } + Gc(opcode, 0, 0))
+        functions += Function(1, emptyList(), List(params.size) { LocalGet(it) } + op)
         dataCount = 1
         dataSegments += DataSegment(DataMode.Passive, byteArrayOf(1, 2, 3, 4))
         elementSegments += ElementSegment(0, null, ElementMode.Passive(FuncRefType), listOf(listOf(RefNull(HeapType.Func))))

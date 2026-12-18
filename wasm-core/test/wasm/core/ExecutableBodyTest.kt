@@ -32,7 +32,7 @@ class ExecutableBodyTest {
             Instr.I32Const(Int.MIN_VALUE), Instr.F32Const(nan), Instr.BrIf(4), Instr.Call(91),
             Instr.Load(0x28, 2, UInt.MAX_VALUE, 4095), Instr.Store(0x38, 2, 0x80000000u, 32),
             Instr.Numeric(0x6C), Instr.Numeric(0x6D), Instr.RefAsNonNull,
-            Instr.Gc(0), Instr.TableGrow(0), Instr.Numeric(0x07FC),
+            Instr.StructNew(0), Instr.TableGrow(0), Instr.Numeric(0x07FC),
         ))
         val ir = ExecutableBody(source)
         assertEquals(source.size, ir.size)
@@ -57,6 +57,42 @@ class ExecutableBodyTest {
         assertFalse(ir[10].needsRuntime)
         assertTrue(ir[10].mayTrap)
         assertFalse(ir[11].needsRuntime)
+    }
+
+    @Test
+    fun allGcOpcodesKeepThePrefixAndOnlyExecutionImmediates() {
+        val source = RefType(HeapType.Any, nullable = true)
+        val target = RefType(HeapType.I31, nullable = false)
+        val ops = listOf(
+            Instr.StructNew(5), Instr.StructNew(5, defaults = true),
+            Instr.StructGet(5, 3), Instr.StructGet(5, 3, Instr.PackedExtension.Signed),
+            Instr.StructGet(5, 3, Instr.PackedExtension.Unsigned), Instr.StructSet(5, 3),
+            Instr.ArrayNew(5), Instr.ArrayNew(5, defaults = true), Instr.ArrayNewFixed(5, 2),
+            Instr.ArrayNewData(5, 8), Instr.ArrayNewElem(5, 8),
+            Instr.ArrayGet(5), Instr.ArrayGet(5, Instr.PackedExtension.Signed),
+            Instr.ArrayGet(5, Instr.PackedExtension.Unsigned), Instr.ArraySet(5), Instr.ArrayLen,
+            Instr.ArrayFill(5), Instr.ArrayCopy(5, 6), Instr.ArrayInitData(5, 8), Instr.ArrayInitElem(5, 8),
+            Instr.RefTest(target), Instr.RefTest(source), Instr.RefCast(target), Instr.RefCast(source),
+            Instr.BrOnCast(4, source, target), Instr.BrOnCast(4, source, target, onFailure = true),
+            Instr.AnyConvertExtern, Instr.ExternConvertAny, Instr.RefI31, Instr.I31GetS, Instr.I31GetU,
+        )
+        val code = ExecutableBody(FrozenInstructions.Builder().freeze(ops))
+        assertEquals(31, code.size)
+        for (sub in ops.indices) {
+            val op = code[sub]
+            assertFalse(op.needsRuntime)
+            assertEquals((sub shl 8) or 0xFB, op.opcode)
+            assertEquals(0xFB, op.primaryOpcode)
+            assertEquals(sub, op.subOpcode)
+            val immediate = when (sub) {
+                0, 1, in 6..10 -> 5
+                in 2..5 -> 3
+                18, 19 -> 8
+                24, 25 -> 4
+                else -> 0
+            }
+            assertEquals(immediate, op.immediate, "sub-opcode $sub")
+        }
     }
 
     @Test

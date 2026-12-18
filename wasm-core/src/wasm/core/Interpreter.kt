@@ -228,7 +228,7 @@ internal object Interpreter {
         pc: Int,
     ) {
         val immediate = op.immediate
-        when (val opcode = op.opcode) {
+        when (val opcode = op.primaryOpcode) {
             0x00 -> throw ExecutionTrap.unreachable()
             0x01 -> Unit
             0x1A -> stack.dropLast(immediate)
@@ -261,10 +261,9 @@ internal object Interpreter {
             0xD2 -> stack.addLast(Value.Ref.Func(immediate, instance))
             0xD3 -> stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
             0xD4 -> if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
-            0x14_FB, 0x15_FB, 0x16_FB, 0x17_FB -> checkReference(instance, stack, body[pc] as RefCheck)
-            0xFB -> execGc(instance, stack, body[pc] as Gc)
-            in 0x08FC..0x11FC -> execBulk(instance, body[pc] as Bulk, stack)
-            else -> execTruncSat(opcode, stack)
+            0xFB -> execGc(instance, stack, op, body, pc)
+            0xFC -> if (op.subOpcode < 8) execTruncSat(op.opcode, stack) else execBulk(instance, body[pc] as Bulk, stack)
+            else -> error("invalid linear operation")
         }
     }
 
@@ -309,17 +308,6 @@ internal object Interpreter {
                 instruction.blockType, instruction.body, instruction,
             )
             else -> error("invalid block")
-        }
-    }
-
-    private fun checkReference(instance: Instance, stack: RuntimeValueStack, instruction: RefCheck) {
-        val matches = stack.lastMatchesReference(instance.module, instruction.targetType)
-        when (instruction) {
-            is RefCast -> if (!matches) throw ExecutionTrap.castFailure()
-            is RefTest -> {
-                stack.dropLast(1)
-                stack.addLastI32(if (matches) 1 else 0)
-            }
         }
     }
 
@@ -378,8 +366,10 @@ internal object Interpreter {
                     store.checkpoint(handleFuel = false, listenerAlreadyNotified = true)
                 }
             }
-            is RefCheck -> checkReference(instance, stack, instruction)
-            is Gc -> execGc(instance, stack, instruction)
+            is RefCheck, is Gc -> {
+                val control = frame.controls.last()
+                execGc(instance, stack, lower(instruction), control.body, control.pc - 1)
+            }
             is LocalGet -> store.stack.locals.copyTo(frame.localsBase + instruction.index, stack)
             is LocalSet -> stack.moveLastTo(store.stack.locals, frame.localsBase + instruction.index)
             is LocalTee -> stack.copyTo(stack.lastIndex, store.stack.locals, frame.localsBase + instruction.index)

@@ -508,12 +508,12 @@ class ExecutionTest {
                 listOf(
                     F32Const(Float.fromBits(f32)),
                     F64Const(Double.fromBits(f64)),
-                    Gc(0, firstIndex = 0),
+                    StructNew(0),
                 ),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Index(1), nullable = false), Mutability.CONST),
-                listOf(F32Const(Float.fromBits(f32)), I32Const(2), Gc(6, firstIndex = 1)),
+                listOf(F32Const(Float.fromBits(f32)), I32Const(2), ArrayNew(1)),
             )
         }
         for (deterministic in listOf(false, true)) {

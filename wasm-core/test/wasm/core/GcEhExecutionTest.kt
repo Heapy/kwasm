@@ -42,16 +42,16 @@ class GcEhExecutionTest {
             functions += Function(0, emptyList(), buildList {
                 for (heap in typesToCheck) {
                     add(I32Const(-7))
-                    add(Gc(28))
+                    add(RefI31)
                     add(RefTest(RefType(heap, nullable = false)))
                 }
                 add(I32Const(-7))
-                add(Gc(28))
+                add(RefI31)
                 add(RefCast(RefType(HeapType.I31, nullable = false)))
-                add(Gc(29))
+                add(I31GetS)
             })
             functions += Function(1, emptyList(), listOf(
-                I32Const(3), Gc(28), RefCast(RefType(HeapType.Struct, nullable = true)), Drop(),
+                I32Const(3), RefI31, RefCast(RefType(HeapType.Struct, nullable = true)), Drop(),
             ))
         }
         val metered = StoreConfig(fuelEnabled = true, initialFuel = 100, instructionCosts = InstructionCostTable { 1L })
@@ -157,11 +157,11 @@ class GcEhExecutionTest {
                 body = listOf(
                     I32Const(7),
                     I32Const(3),
-                    Gc(6, firstIndex = 0),
+                    ArrayNew(0),
                     I32Const(1),
-                    Gc(11, firstIndex = 0),
-                    Gc(28),
-                    Gc(29),
+                    ArrayGet(0),
+                    RefI31,
+                    I31GetS,
                 ),
             )
         }
@@ -341,7 +341,7 @@ class GcEhExecutionTest {
                 4,
                 listOf(source),
                 listOf(
-                    Gc(0, firstIndex = 1),
+                    StructNew(1),
                     LocalSet(0),
                     LocalGet(0),
                     RefTest(cast),
@@ -357,11 +357,11 @@ class GcEhExecutionTest {
                             Drop(),
                             Drop(),
                             I32Const(9),
-                            Gc(0, firstIndex = 1),
+                            StructNew(1),
                         ),
                     ),
                     Drop(),
-                    Gc(0, firstIndex = 0),
+                    StructNew(0),
                     LocalSet(0),
                     Block(
                         BlockType.TypeIndex(3),
@@ -372,7 +372,7 @@ class GcEhExecutionTest {
                             Drop(),
                             Drop(),
                             I32Const(13),
-                            Gc(0, firstIndex = 0),
+                            StructNew(0),
                         ),
                     ),
                     Drop(),

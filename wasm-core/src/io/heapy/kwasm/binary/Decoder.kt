@@ -948,12 +948,24 @@ public class ModuleDecoder(
         val sub = readU32Int(r, "GC opcode")
         fun index(): Int = readIndex(r, "GC")
         return when (sub) {
-            0, 1, 6, 7, 11, 12, 13, 14, 16 -> Gc(sub, firstIndex = index())
-            2, 3, 4, 5 -> Gc(sub, firstIndex = index(), secondIndex = index())
-            8 -> Gc(sub, firstIndex = index(), count = index())
-            9, 18 -> Gc(sub, firstIndex = index(), secondIndex = readDataIndex(r, allowDataIndices))
-            10, 17, 19 -> Gc(sub, firstIndex = index(), secondIndex = index())
-            15, 26, 27, 28, 29, 30 -> Gc(sub)
+            0, 1 -> StructNew(index(), defaults = sub == 1)
+            2 -> StructGet(index(), index())
+            3 -> StructGet(index(), index(), PackedExtension.Signed)
+            4 -> StructGet(index(), index(), PackedExtension.Unsigned)
+            5 -> StructSet(index(), index())
+            6, 7 -> ArrayNew(index(), defaults = sub == 7)
+            8 -> ArrayNewFixed(index(), index())
+            9 -> ArrayNewData(index(), readDataIndex(r, allowDataIndices))
+            10 -> ArrayNewElem(index(), index())
+            11 -> ArrayGet(index())
+            12 -> ArrayGet(index(), PackedExtension.Signed)
+            13 -> ArrayGet(index(), PackedExtension.Unsigned)
+            14 -> ArraySet(index())
+            15 -> ArrayLen
+            16 -> ArrayFill(index())
+            17 -> ArrayCopy(index(), index())
+            18 -> ArrayInitData(index(), readDataIndex(r, allowDataIndices))
+            19 -> ArrayInitElem(index(), index())
             20, 21 -> RefTest(RefType(readHeapType(r), nullable = sub == 21))
             22, 23 -> RefCast(RefType(readHeapType(r), nullable = sub == 23))
             24, 25 -> {
@@ -970,6 +982,11 @@ public class ModuleDecoder(
                 val target = RefType(readHeapType(r), nullable = (flags and 2) != 0)
                 BrOnCast(depth, source, target, onFailure = sub == 25)
             }
+            26 -> AnyConvertExtern
+            27 -> ExternConvertAny
+            28 -> RefI31
+            29 -> I31GetS
+            30 -> I31GetU
             else -> throw WasmDecodeException("invalid GC opcode $sub", subOpcodeOffset)
         }
     }

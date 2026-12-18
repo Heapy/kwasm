@@ -3,6 +3,7 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
+import io.heapy.kwasm.ir.lower
 
 /** One scratch stack per initialization, kept separate from any parked invocation. */
 internal class ConstExprEvaluator(private val instance: Instance) {
@@ -28,14 +29,14 @@ internal class ConstExprEvaluator(private val instance: Instance) {
             else -> Unit
         }
         val stack = scratch ?: RuntimeValueStack(initialCapacity = 8).also { scratch = it }
-        for (ins in expr) {
-            when (ins) {
+        for (pc in expr.indices) {
+            when (val ins = expr[pc]) {
                 is I32Const -> stack.addLastI32(ins.value)
                 is I64Const -> stack.addLastI64(ins.value)
                 is F32Const -> stack.addLastF32(ins.value)
                 is F64Const -> stack.addLastF64(ins.value)
                 is Numeric -> execNumeric(ins.opcode, stack)
-                is Gc -> execGc(instance, stack, ins, initializing = true)
+                is Gc -> execGc(instance, stack, lower(ins), expr, pc, initializing = true)
                 else -> stack.addLast(binding(ins))
             }
             if (canonicalize) stack.canonicalizeTopNaN()

@@ -518,6 +518,52 @@ private class Validator(
         )
     }
 
+    private fun fieldValue(field: FieldType): ValType = when (val storage = field.storage) {
+        StorageType.I8, StorageType.I16 -> ValType.I32
+        is StorageType.Value -> storage.type
+    }
+
+    private fun isDefaultable(type: ValType): Boolean = type !is RefType || type.nullable
+
+    private fun structType(index: Int, location: String): StructType =
+        requireDefinedType(index, location) as? StructType ?: invalid("$location type $index is not a struct")
+
+    private fun arrayType(index: Int, location: String): ArrayType =
+        requireDefinedType(index, location) as? ArrayType ?: invalid("$location type $index is not an array")
+
+    private fun requireDefaultable(field: FieldType, location: String) {
+        if (!isDefaultable(fieldValue(field))) invalid("$location non-null field has no default value")
+    }
+
+    /** Function bodies and constant expressions use the same allocation signatures. */
+    private inline fun validateInitializer(
+        instruction: GcInitializer,
+        location: String,
+        popValues: (ValType, Int) -> Unit,
+    ): RefType {
+        val index = instruction.typeIndex
+        when (instruction) {
+            is StructNew -> {
+                val fields = structType(index, location).fields
+                for (i in fields.indices.reversed()) {
+                    if (instruction.defaults) requireDefaultable(fields[i], location)
+                    else popValues(fieldValue(fields[i]), 1)
+                }
+            }
+            is ArrayNew -> {
+                val field = arrayType(index, location).field
+                popValues(ValType.I32, 1)
+                if (instruction.defaults) requireDefaultable(field, location)
+                else popValues(fieldValue(field), 1)
+            }
+            is ArrayNewFixed -> {
+                if (instruction.count < 0) invalid("$location array.new_fixed has a negative element count")
+                popValues(fieldValue(arrayType(index, location).field), instruction.count)
+            }
+        }
+        return RefType(HeapType.Index(index), nullable = false)
+    }
+
     private fun validateConstantExpression(
         expr: List<Instr>,
         expected: ValType,
@@ -531,26 +577,6 @@ private class Validator(
             if (stack.isEmpty()) invalid("$location has an operand stack underflow")
             val actual = stack.removeAt(stack.lastIndex)
             if (!isSubtype(actual, type)) invalid("$location expected $type but found $actual")
-        }
-
-        fun fieldValue(field: FieldType): ValType = when (val storage = field.storage) {
-            StorageType.I8, StorageType.I16 -> ValType.I32
-            is StorageType.Value -> storage.type
-        }
-
-        fun structType(index: Int): StructType =
-            requireDefinedType(index, location) as? StructType
-                ?: invalid("$location type $index is not a struct")
-
-        fun arrayType(index: Int): ArrayType =
-            requireDefinedType(index, location) as? ArrayType
-                ?: invalid("$location type $index is not an array")
-
-        fun requireDefaultable(field: FieldType) {
-            val valueType = (field.storage as? StorageType.Value)?.type ?: return
-            if (valueType is RefType && !valueType.nullable) {
-                invalid("$location non-null field has no default value")
-            }
         }
 
         fun popReference(expectedHeap: HeapType): RefType {
@@ -596,79 +622,15 @@ private class Validator(
                     repeat(instruction.arity) { pop(instruction.input) }
                     stack.add(instruction.result)
                 }
-                is Gc -> when (instruction.subOpcode) {
-                    0 -> {
-                        val type = structType(instruction.firstIndex)
-                        type.fields.asReversed().forEach { pop(fieldValue(it)) }
-                        stack.add(
-                            RefType(
-                                HeapType.Index(instruction.firstIndex),
-                                nullable = false,
-                            ),
-                        )
-                    }
-                    1 -> {
-                        val type = structType(instruction.firstIndex)
-                        type.fields.forEach(::requireDefaultable)
-                        stack.add(
-                            RefType(
-                                HeapType.Index(instruction.firstIndex),
-                                nullable = false,
-                            ),
-                        )
-                    }
-                    6 -> {
-                        val type = arrayType(instruction.firstIndex)
-                        pop(ValType.I32)
-                        pop(fieldValue(type.field))
-                        stack.add(
-                            RefType(
-                                HeapType.Index(instruction.firstIndex),
-                                nullable = false,
-                            ),
-                        )
-                    }
-                    7 -> {
-                        val type = arrayType(instruction.firstIndex)
-                        requireDefaultable(type.field)
-                        pop(ValType.I32)
-                        stack.add(
-                            RefType(
-                                HeapType.Index(instruction.firstIndex),
-                                nullable = false,
-                            ),
-                        )
-                    }
-                    8 -> {
-                        val type = arrayType(instruction.firstIndex)
-                        if (instruction.count < 0) {
-                            invalid("$location array.new_fixed has a negative element count")
-                        }
-                        repeat(instruction.count) { pop(fieldValue(type.field)) }
-                        stack.add(
-                            RefType(
-                                HeapType.Index(instruction.firstIndex),
-                                nullable = false,
-                            ),
-                        )
-                    }
-                    26 -> {
-                        val reference = popReference(HeapType.Extern)
-                        stack.add(RefType(HeapType.Any, reference.nullable))
-                    }
-                    27 -> {
-                        val reference = popReference(HeapType.Any)
-                        stack.add(RefType(HeapType.Extern, reference.nullable))
-                    }
-                    28 -> {
-                        pop(ValType.I32)
-                        stack.add(RefType(HeapType.I31, nullable = false))
-                    }
-                    else ->
-                        invalid(
-                            "$location contains non-constant GC instruction " +
-                                "0xfb/${instruction.subOpcode}",
-                        )
+                is GcInitializer -> stack.add(validateInitializer(instruction, location) { type, count ->
+                    if (count > stack.size) invalid("$location has an operand stack underflow")
+                    repeat(count) { pop(type) }
+                })
+                AnyConvertExtern -> stack.add(RefType(HeapType.Any, popReference(HeapType.Extern).nullable))
+                ExternConvertAny -> stack.add(RefType(HeapType.Extern, popReference(HeapType.Any).nullable))
+                RefI31 -> {
+                    pop(ValType.I32)
+                    stack.add(RefType(HeapType.I31, nullable = false))
                 }
                 is RawImmediate -> rejectRawFeature(instruction, location)
                 else -> invalid("$location contains non-constant instruction ${instructionName(instruction)}")
@@ -1084,23 +1046,32 @@ private class Validator(
 
         private fun validateGc(instruction: Gc, instructionIndex: Int) {
             val location = instructionLocation(instructionIndex)
-            fun struct(): StructType =
-                owner.requireDefinedType(instruction.firstIndex, location) as? StructType
-                    ?: invalidInstruction("type ${instruction.firstIndex} is not a struct", instructionIndex)
-            fun array(index: Int = instruction.firstIndex): ArrayType =
-                owner.requireDefinedType(index, location) as? ArrayType
-                    ?: invalidInstruction("type $index is not an array", instructionIndex)
-            fun fieldValue(field: FieldType): ValType = when (val storage = field.storage) {
-                StorageType.I8, StorageType.I16 -> ValType.I32
-                is StorageType.Value -> storage.type
-            }
-            fun objectRef(index: Int, nullable: Boolean = true): RefType =
-                RefType(HeapType.Index(index), nullable)
-            fun requireDefaultable(field: FieldType) {
-                val storage = field.storage
-                if (storage is StorageType.Value && !isDefaultable(storage.type)) {
-                    invalidInstruction("non-null field has no default value", instructionIndex)
+            fun structField(type: Int, field: Int): FieldType =
+                structType(type, location).fields.getOrNull(field)
+                    ?: invalidInstruction("unknown struct field $field", instructionIndex)
+            fun objectRef(index: Int): RefType = RefType(HeapType.Index(index), nullable = true)
+            fun checkAccess(field: FieldType, extension: PackedExtension, op: String) {
+                val packed = field.storage !is StorageType.Value
+                if (packed && extension == PackedExtension.None) {
+                    invalidInstruction("packed field requires ${op}_s or ${op}_u", instructionIndex)
                 }
+                if (!packed && extension != PackedExtension.None) {
+                    invalidInstruction("signed/unsigned $op requires a packed field", instructionIndex)
+                }
+            }
+            fun requireMutable(field: FieldType, op: String) {
+                if (field.mutability != Mutability.VAR) {
+                    invalidInstruction("$op targets an immutable field", instructionIndex)
+                }
+            }
+            fun checkData(field: FieldType, segment: Int, op: String) {
+                requireDataCount(instructionIndex)
+                owner.requireIndex(segment, module.dataSegments.size, "$op data")
+                validateDataArrayStorage(field.storage, instructionIndex)
+            }
+            fun checkElement(field: FieldType, segment: Int, op: String) {
+                owner.requireIndex(segment, module.elementSegments.size, "$op element")
+                validateElementArrayStorage(field.storage, segment, instructionIndex)
             }
             fun popReference(): RefType? {
                 val actual = popAny() ?: return null
@@ -1108,193 +1079,115 @@ private class Validator(
                     ?: invalidInstruction("expected a reference, found $actual", instructionIndex)
             }
 
-            when (instruction.subOpcode) {
-                0 -> {
-                    val type = struct()
-                    popAll(type.fields.map(::fieldValue))
-                    push(objectRef(instruction.firstIndex, nullable = false))
+            when (instruction) {
+                is GcInitializer -> push(validateInitializer(instruction, location) { type, count ->
+                    // Beyond the concrete stack, an unreachable frame supplies any number of bottom values.
+                    val frame = currentControl()
+                    val available = operands.size - frame.height
+                    if (count > available && !frame.unreachable) invalidInstruction("operand stack underflow")
+                    repeat(minOf(count, available)) { pop(type) }
+                })
+                is StructGet -> {
+                    val field = structField(instruction.typeIndex, instruction.fieldIndex)
+                    checkAccess(field, instruction.extension, "struct.get")
+                    pop(objectRef(instruction.typeIndex))
+                    push(fieldValue(field))
                 }
-                1 -> {
-                    struct().fields.forEach(::requireDefaultable)
-                    push(objectRef(instruction.firstIndex, nullable = false))
+                is StructSet -> {
+                    val field = structField(instruction.typeIndex, instruction.fieldIndex)
+                    requireMutable(field, "struct.set")
+                    pop(fieldValue(field))
+                    pop(objectRef(instruction.typeIndex))
                 }
-                in 2..5 -> {
-                    val type = struct()
-                    val field = type.fields.getOrNull(instruction.secondIndex)
-                        ?: invalidInstruction(
-                            "unknown struct field ${instruction.secondIndex}",
-                            instructionIndex,
-                        )
-                    if (instruction.subOpcode == 5) {
-                        if (field.mutability != Mutability.VAR) {
-                            invalidInstruction("struct.set targets an immutable field", instructionIndex)
-                        }
-                        pop(fieldValue(field))
-                        pop(objectRef(instruction.firstIndex))
-                    } else {
-                        if (
-                            instruction.subOpcode in 3..4 &&
-                            field.storage !is StorageType.I8 &&
-                            field.storage !is StorageType.I16
-                        ) {
-                            invalidInstruction("signed/unsigned struct.get requires a packed field", instructionIndex)
-                        }
-                        if (
-                            instruction.subOpcode == 2 &&
-                            (field.storage is StorageType.I8 || field.storage is StorageType.I16)
-                        ) {
-                            invalidInstruction("packed struct field requires struct.get_s or struct.get_u", instructionIndex)
-                        }
-                        pop(objectRef(instruction.firstIndex))
-                        push(fieldValue(field))
-                    }
+                is ArrayNewData -> {
+                    val field = arrayType(instruction.typeIndex, location).field
+                    checkData(field, instruction.dataSegment, "array.new_data")
+                    repeat(2) { pop(ValType.I32) }
+                    push(RefType(HeapType.Index(instruction.typeIndex), nullable = false))
                 }
-                6 -> {
-                    val type = array()
+                is ArrayNewElem -> {
+                    val field = arrayType(instruction.typeIndex, location).field
+                    checkElement(field, instruction.elementSegment, "array.new_elem")
+                    repeat(2) { pop(ValType.I32) }
+                    push(RefType(HeapType.Index(instruction.typeIndex), nullable = false))
+                }
+                is ArrayGet -> {
+                    val field = arrayType(instruction.typeIndex, location).field
+                    checkAccess(field, instruction.extension, "array.get")
                     pop(ValType.I32)
-                    pop(fieldValue(type.field))
-                    push(objectRef(instruction.firstIndex, nullable = false))
+                    pop(objectRef(instruction.typeIndex))
+                    push(fieldValue(field))
                 }
-                7 -> {
-                    requireDefaultable(array().field)
+                is ArraySet -> {
+                    val field = arrayType(instruction.typeIndex, location).field
+                    requireMutable(field, "array.set")
+                    pop(fieldValue(field))
                     pop(ValType.I32)
-                    push(objectRef(instruction.firstIndex, nullable = false))
+                    pop(objectRef(instruction.typeIndex))
                 }
-                8 -> {
-                    val type = array()
-                    repeat(instruction.count) { pop(fieldValue(type.field)) }
-                    push(objectRef(instruction.firstIndex, nullable = false))
-                }
-                9 -> {
-                    val type = array()
-                    requireDataCount(instructionIndex)
-                    owner.requireIndex(instruction.secondIndex, module.dataSegments.size, "array.new_data data")
-                    pop(ValType.I32)
-                    pop(ValType.I32)
-                    validateDataArrayStorage(type.field.storage, instructionIndex)
-                    push(objectRef(instruction.firstIndex, nullable = false))
-                }
-                10 -> {
-                    val type = array()
-                    owner.requireIndex(
-                        instruction.secondIndex,
-                        module.elementSegments.size,
-                        "array.new_elem element",
-                    )
-                    validateElementArrayStorage(type.field.storage, instruction.secondIndex, instructionIndex)
-                    pop(ValType.I32)
-                    pop(ValType.I32)
-                    push(objectRef(instruction.firstIndex, nullable = false))
-                }
-                in 11..14 -> {
-                    val type = array()
-                    if (instruction.subOpcode == 14) {
-                        if (type.field.mutability != Mutability.VAR) {
-                            invalidInstruction("array.set targets an immutable field", instructionIndex)
-                        }
-                        pop(fieldValue(type.field))
-                        pop(ValType.I32)
-                        pop(objectRef(instruction.firstIndex))
-                    } else {
-                        if (
-                            instruction.subOpcode in 12..13 &&
-                            type.field.storage !is StorageType.I8 &&
-                            type.field.storage !is StorageType.I16
-                        ) {
-                            invalidInstruction("signed/unsigned array.get requires a packed field", instructionIndex)
-                        }
-                        if (
-                            instruction.subOpcode == 11 &&
-                            (type.field.storage is StorageType.I8 ||
-                                type.field.storage is StorageType.I16)
-                        ) {
-                            invalidInstruction("packed array field requires array.get_s or array.get_u", instructionIndex)
-                        }
-                        pop(ValType.I32)
-                        pop(objectRef(instruction.firstIndex))
-                        push(fieldValue(type.field))
-                    }
-                }
-                15 -> {
+                ArrayLen -> {
                     val ref = popReference()
                     if (ref != null && !owner.heapSubtype(ref.heap, HeapType.Array)) {
                         invalidInstruction("array.len expected an array reference", instructionIndex)
                     }
                     push(ValType.I32)
                 }
-                16 -> {
-                    val type = array()
-                    if (type.field.mutability != Mutability.VAR) {
-                        invalidInstruction("array.fill targets an immutable array", instructionIndex)
-                    }
+                is ArrayFill -> {
+                    val field = arrayType(instruction.typeIndex, location).field
+                    requireMutable(field, "array.fill")
                     pop(ValType.I32)
-                    pop(fieldValue(type.field))
+                    pop(fieldValue(field))
                     pop(ValType.I32)
-                    pop(objectRef(instruction.firstIndex))
+                    pop(objectRef(instruction.typeIndex))
                 }
-                17 -> {
-                    val destination = array()
-                    val source = array(instruction.secondIndex)
-                    if (
-                        destination.field.mutability != Mutability.VAR ||
-                        !owner.isStorageSubtype(source.field.storage, destination.field.storage)
-                    ) {
+                is ArrayCopy -> {
+                    val destination = arrayType(instruction.destinationType, location).field
+                    val source = arrayType(instruction.sourceType, location).field
+                    requireMutable(destination, "array.copy")
+                    if (!owner.isStorageSubtype(source.storage, destination.storage)) {
                         invalidInstruction("array.copy field types are incompatible", instructionIndex)
                     }
+                    repeat(2) { pop(ValType.I32) }
+                    pop(objectRef(instruction.sourceType))
                     pop(ValType.I32)
-                    pop(ValType.I32)
-                    pop(objectRef(instruction.secondIndex))
-                    pop(ValType.I32)
-                    pop(objectRef(instruction.firstIndex))
+                    pop(objectRef(instruction.destinationType))
                 }
-                18 -> {
-                    val type = array()
-                    if (type.field.mutability != Mutability.VAR) {
-                        invalidInstruction("array.init_data targets an immutable array", instructionIndex)
-                    }
-                    requireDataCount(instructionIndex)
-                    owner.requireIndex(instruction.secondIndex, module.dataSegments.size, "array.init_data data")
-                    validateDataArrayStorage(type.field.storage, instructionIndex)
+                is ArrayInitData -> {
+                    val field = arrayType(instruction.typeIndex, location).field
+                    requireMutable(field, "array.init_data")
+                    checkData(field, instruction.dataSegment, "array.init_data")
                     repeat(3) { pop(ValType.I32) }
-                    pop(objectRef(instruction.firstIndex))
+                    pop(objectRef(instruction.typeIndex))
                 }
-                19 -> {
-                    val type = array()
-                    if (type.field.mutability != Mutability.VAR) {
-                        invalidInstruction("array.init_elem targets an immutable array", instructionIndex)
-                    }
-                    owner.requireIndex(
-                        instruction.secondIndex,
-                        module.elementSegments.size,
-                        "array.init_elem element",
-                    )
-                    validateElementArrayStorage(type.field.storage, instruction.secondIndex, instructionIndex)
+                is ArrayInitElem -> {
+                    val field = arrayType(instruction.typeIndex, location).field
+                    requireMutable(field, "array.init_elem")
+                    checkElement(field, instruction.elementSegment, "array.init_elem")
                     repeat(3) { pop(ValType.I32) }
-                    pop(objectRef(instruction.firstIndex))
+                    pop(objectRef(instruction.typeIndex))
                 }
-                26 -> {
+                AnyConvertExtern -> {
                     val ref = popReference()
                     if (ref != null && !owner.heapSubtype(ref.heap, HeapType.Extern)) {
                         invalidInstruction("any.convert_extern expected externref", instructionIndex)
                     }
                     push(RefType(HeapType.Any, ref?.nullable ?: true))
                 }
-                27 -> {
+                ExternConvertAny -> {
                     val ref = popReference()
                     if (ref != null && !owner.heapSubtype(ref.heap, HeapType.Any)) {
                         invalidInstruction("extern.convert_any expected anyref", instructionIndex)
                     }
                     push(RefType(HeapType.Extern, ref?.nullable ?: true))
                 }
-                28 -> {
+                RefI31 -> {
                     pop(ValType.I32)
                     push(RefType(HeapType.I31, nullable = false))
                 }
-                29, 30 -> {
+                I31GetS, I31GetU -> {
                     pop(I31RefType)
                     push(ValType.I32)
                 }
-                else -> invalidInstruction("unknown GC opcode ${instruction.subOpcode}", instructionIndex)
             }
         }
 
@@ -1904,8 +1797,6 @@ private class Validator(
             initializedLocals[index] = true
             initializations.addLast(index)
         }
-
-        private fun isDefaultable(type: ValType): Boolean = type !is RefType || type.nullable
 
         private fun memoryIndexType(index: Int, instructionIndex: Int): ValType {
             val memory = owner.memoryType(index, instructionLocation(instructionIndex))

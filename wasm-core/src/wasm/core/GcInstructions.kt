@@ -1,23 +1,27 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ArrayType
-import io.heapy.kwasm.binary.Instr.Gc
+import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.SlotKind
 import io.heapy.kwasm.binary.slotKind
+import io.heapy.kwasm.ir.IrInstruction
 
 internal fun execGc(
     instance: Instance,
     stack: RuntimeValueStack,
-    instruction: Gc,
+    op: IrInstruction,
+    body: List<Instr>,
+    pc: Int,
     initializing: Boolean = false,
 ) {
-    val module = instance.module
+    val sub = op.subOpcode
+    val immediate = op.immediate
     val origin = instance.gcOwner
 
-    when (instruction.subOpcode) {
+    when (sub) {
         0, 1 -> {
-            val defaults = instruction.subOpcode == 1
-            val struct = instance.newStruct(instruction.firstIndex, defaults, if (initializing) stack else null)
+            val defaults = sub == 1
+            val struct = instance.newStruct(immediate, defaults, if (initializing) stack else null)
             if (!defaults) {
                 for (i in struct.indices.reversed()) struct.popFrom(i, stack, origin)
             }
@@ -25,22 +29,22 @@ internal fun execGc(
         }
         in 2..4 -> {
             val struct = requireStruct(stack.removeLast())
-            struct.pushTo(instruction.secondIndex, stack, signed = instruction.subOpcode == 3)
+            struct.pushTo(immediate, stack, signed = sub == 3)
         }
         5 -> {
             val struct = requireStruct(stack[stack.lastIndex - 1])
-            struct.popFrom(instruction.secondIndex, stack, origin)
+            struct.popFrom(immediate, stack, origin)
             stack.dropLast(1)
         }
         6, 7, 8 -> {
-            val length = if (instruction.subOpcode == 8) instruction.count else stack.removeLastI32()
+            val length = if (sub == 8) (body[pc] as Instr.ArrayNewFixed).count else stack.removeLastI32()
             val array = instance.newArray(
-                instruction.firstIndex,
+                immediate,
                 length,
-                defaults = instruction.subOpcode == 7,
+                defaults = sub == 7,
                 constants = if (initializing) stack else null,
             )
-            when (instruction.subOpcode) {
+            when (sub) {
                 6 -> array.fill(stack.removeLast(), origin = origin)
                 8 -> for (i in array.indices.reversed()) array.popFrom(i, stack, origin)
             }
@@ -49,17 +53,17 @@ internal fun execGc(
         9, 10 -> {
             val count = stack.removeLastI32()
             val offset = stack.removeLastI32()
-            val array = if (instruction.subOpcode == 9) {
-                val bytes = instance.dataSegments[instruction.secondIndex].rawInit
-                val type = module.types[instruction.firstIndex] as ArrayType
+            val array = if (sub == 9) {
+                val bytes = instance.dataSegments[(body[pc] as Instr.ArrayNewData).dataSegment].rawInit
+                val type = instance.module.types[immediate] as ArrayType
                 checkDataRange(type.field.storage.slotKind(), bytes.size, offset, count)
-                instance.newArray(instruction.firstIndex, count).also {
+                instance.newArray(immediate, count).also {
                     it.readBytes(bytes, offset, 0, count, canonicalize = false)
                 }
             } else {
-                val segment = instance.elementSegments[instruction.secondIndex]
+                val segment = instance.elementSegments[(body[pc] as Instr.ArrayNewElem).elementSegment]
                 checkElementRange(segment.size, offset, count)
-                instance.newArray(instruction.firstIndex, count).also { target ->
+                instance.newArray(immediate, count).also { target ->
                     repeat(count) { target.putReference(it, segment[offset + it], origin) }
                 }
             }
@@ -69,7 +73,7 @@ internal fun execGc(
             val index = stack.removeLastI32()
             val array = popArray(stack)
             checkArrayIndex(array, index)
-            array.pushTo(index, stack, signed = instruction.subOpcode == 12)
+            array.pushTo(index, stack, signed = sub == 12)
         }
         14 -> {
             val index = stack.getI32(stack.lastIndex - 1)
@@ -103,15 +107,26 @@ internal fun execGc(
             val destinationOffset = stack.removeLastI32()
             val destination = popArray(stack)
             checkArrayRange(destination, destinationOffset, count)
-            if (instruction.subOpcode == 18) {
-                val bytes = instance.dataSegments[instruction.secondIndex].rawInit
+            if (sub == 18) {
+                val bytes = instance.dataSegments[immediate].rawInit
                 checkDataRange(destination.kind, bytes.size, sourceOffset, count)
                 destination.readBytes(bytes, sourceOffset, destinationOffset, count, canonicalize = false)
             } else {
-                val segment = instance.elementSegments[instruction.secondIndex]
+                val segment = instance.elementSegments[immediate]
                 checkElementRange(segment.size, sourceOffset, count)
                 repeat(count) { index ->
                     destination.putReference(destinationOffset + index, segment[sourceOffset + index], origin)
+                }
+            }
+        }
+        in 20..23 -> {
+            val check = body[pc] as Instr.RefCheck
+            val matches = stack.lastMatchesReference(instance.module, check.targetType)
+            when (check) {
+                is Instr.RefCast -> if (!matches) throw ExecutionTrap.castFailure()
+                is Instr.RefTest -> {
+                    stack.dropLast(1)
+                    stack.addLastI32(if (matches) 1 else 0)
                 }
             }
         }
@@ -120,11 +135,11 @@ internal fun execGc(
         28 -> stack.addLastI31(stack.removeLastI32())
         29, 30 -> {
             val value = stack.removeLastI31()
-            stack.addLastI32(if (instruction.subOpcode == 29) value else value and 0x7FFF_FFFF)
+            stack.addLastI32(if (sub == 29) value else value and 0x7FFF_FFFF)
         }
         else -> throw ExecutionTrap(
             TrapKind.UNREACHABLE_PARENT,
-            "unknown GC opcode ${instruction.subOpcode}",
+            "unknown GC opcode $sub",
         )
     }
 }

@@ -233,14 +233,66 @@ public sealed class Instr {
         }
     }
 
-    public data class Gc(
-        public val subOpcode: Int,
-        public val firstIndex: Int = -1,
-        public val secondIndex: Int = -1,
-        public val count: Int = -1,
-    ) : Instr() {
-        override val opcode: Int = 0xFB
+    /** FB-prefixed heap operations. Reference tests and cast branches have their own effects. */
+    public sealed class Gc : Instr()
+    public enum class PackedExtension(internal val code: Int) { None(0), Signed(1), Unsigned(2) }
+
+    /** Allocations allowed in both constant expressions and function bodies. */
+    public sealed class GcInitializer : Gc() {
+        public abstract val typeIndex: Int
     }
+    public data class StructNew(override val typeIndex: Int, public val defaults: Boolean = false) : GcInitializer() {
+        override val opcode: Int get() = if (defaults) 0x01_FB else 0x00_FB
+    }
+    public data class StructGet(
+        public val typeIndex: Int,
+        public val fieldIndex: Int,
+        public val extension: PackedExtension = PackedExtension.None,
+    ) : Gc() {
+        override val opcode: Int get() = 0x02_FB + (extension.code shl 8)
+    }
+    public data class StructSet(public val typeIndex: Int, public val fieldIndex: Int) : Gc() {
+        override val opcode: Int get() = 0x05_FB
+    }
+    public data class ArrayNew(override val typeIndex: Int, public val defaults: Boolean = false) : GcInitializer() {
+        override val opcode: Int get() = if (defaults) 0x07_FB else 0x06_FB
+    }
+    public data class ArrayNewFixed(override val typeIndex: Int, public val count: Int) : GcInitializer() {
+        override val opcode: Int get() = 0x08_FB
+    }
+    public data class ArrayNewData(public val typeIndex: Int, public val dataSegment: Int) : Gc() {
+        override val opcode: Int get() = 0x09_FB
+    }
+    public data class ArrayNewElem(public val typeIndex: Int, public val elementSegment: Int) : Gc() {
+        override val opcode: Int get() = 0x0A_FB
+    }
+    public data class ArrayGet(
+        public val typeIndex: Int,
+        public val extension: PackedExtension = PackedExtension.None,
+    ) : Gc() {
+        override val opcode: Int get() = 0x0B_FB + (extension.code shl 8)
+    }
+    public data class ArraySet(public val typeIndex: Int) : Gc() {
+        override val opcode: Int get() = 0x0E_FB
+    }
+    public object ArrayLen : Gc() { override val opcode: Int = 0x0F_FB }
+    public data class ArrayFill(public val typeIndex: Int) : Gc() {
+        override val opcode: Int get() = 0x10_FB
+    }
+    public data class ArrayCopy(public val destinationType: Int, public val sourceType: Int) : Gc() {
+        override val opcode: Int get() = 0x11_FB
+    }
+    public data class ArrayInitData(public val typeIndex: Int, public val dataSegment: Int) : Gc() {
+        override val opcode: Int get() = 0x12_FB
+    }
+    public data class ArrayInitElem(public val typeIndex: Int, public val elementSegment: Int) : Gc() {
+        override val opcode: Int get() = 0x13_FB
+    }
+    public object AnyConvertExtern : Gc() { override val opcode: Int = 0x1A_FB }
+    public object ExternConvertAny : Gc() { override val opcode: Int = 0x1B_FB }
+    public object RefI31 : Gc() { override val opcode: Int = 0x1C_FB }
+    public object I31GetS : Gc() { override val opcode: Int = 0x1D_FB }
+    public object I31GetU : Gc() { override val opcode: Int = 0x1E_FB }
 
     /** SIMD / miscellaneous with raw immediate bytes for full fidelity. */
     public class RawImmediate(

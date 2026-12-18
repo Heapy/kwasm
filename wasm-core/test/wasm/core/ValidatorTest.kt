@@ -192,7 +192,7 @@ class ValidatorTest {
                 2,
                 listOf(baseRef),
                 listOf(
-                    Gc(0, firstIndex = 1),
+                    StructNew(1),
                     LocalSet(0),
                     LocalGet(0),
                     RefTest(derivedRef),
@@ -283,7 +283,7 @@ class ValidatorTest {
                             Drop(),
                             Drop(),
                             I32Const(0),
-                            Gc(0, firstIndex = 1),
+                            StructNew(1),
                         ),
                     ),
                     Drop(),
@@ -504,38 +504,38 @@ class ValidatorTest {
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Any, nullable = true), Mutability.CONST),
-                listOf(GlobalGet(0), Gc(26)),
+                listOf(GlobalGet(0), AnyConvertExtern),
             )
             globals += Global(
                 GlobalType(nullableExtern, Mutability.CONST),
-                listOf(GlobalGet(1), Gc(27)),
+                listOf(GlobalGet(1), ExternConvertAny),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.I31, nullable = false), Mutability.CONST),
-                listOf(I32Const(-1), Gc(28)),
+                listOf(I32Const(-1), RefI31),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Index(0), nullable = false), Mutability.CONST),
-                listOf(I32Const(0x123), GlobalGet(0), Gc(0, firstIndex = 0)),
+                listOf(I32Const(0x123), GlobalGet(0), StructNew(0)),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Index(1), nullable = false), Mutability.CONST),
-                listOf(Gc(1, firstIndex = 1)),
+                listOf(StructNew(1, defaults = true)),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Index(2), nullable = false), Mutability.CONST),
-                listOf(I32Const(0x1_2345), I32Const(2), Gc(6, firstIndex = 2)),
+                listOf(I32Const(0x1_2345), I32Const(2), ArrayNew(2)),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Index(2), nullable = false), Mutability.CONST),
-                listOf(I32Const(3), Gc(7, firstIndex = 2)),
+                listOf(I32Const(3), ArrayNew(2, defaults = true)),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Index(2), nullable = false), Mutability.CONST),
                 listOf(
                     I32Const(1),
                     I32Const(2),
-                    Gc(8, firstIndex = 2, count = 2),
+                    ArrayNewFixed(2, 2),
                 ),
             )
         }
@@ -582,7 +582,7 @@ class ValidatorTest {
                 listOf(
                     I32Const(0),
                     I32Const(0),
-                    Gc(9, firstIndex = 0, secondIndex = 0),
+                    ArrayNewData(0, 0),
                 ),
             )
         }
@@ -619,7 +619,7 @@ class ValidatorTest {
             functions += Function(
                 1,
                 emptyList(),
-                listOf(I32Const(0), I32Const(0), Gc(9, firstIndex = 0, secondIndex = 0)),
+                listOf(I32Const(0), I32Const(0), ArrayNewData(0, 0)),
             )
         }
         assertFailsWith<InvalidModule> { ModuleValidator.validate(missingDataCountForGc) }
