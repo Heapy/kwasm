@@ -6,9 +6,7 @@ import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.IrInstruction
-import io.heapy.kwasm.ir.lower
 import io.heapy.kwasm.ir.operation
-import io.heapy.kwasm.ir.requiresCallCheckpoint
 
 /**
  * Suspendable interpreter whose value stack, call frames, and control frames
@@ -29,7 +27,7 @@ internal object Interpreter {
                 finishControl(store, frame, control)
                 continue
             }
-            if (!customCosts && control.bodyPlan !== EMPTY_BODY_PLAN) {
+            if (!customCosts) {
                 if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
                     continue
                 }
@@ -52,19 +50,26 @@ internal object Interpreter {
                     if (!paid) continue@dispatch
                 }
             }
-            val instruction = control.body[control.pc]
+            val pc = control.pc
+            val instruction = control.body[pc]
+            val op = control.bodyPlan.ir.operation(control.body, pc)
             if (customCosts) {
-                store.beforeMeteredInstruction(instruction, instruction.requiresCallCheckpoint())
+                store.beforeMeteredInstruction(instruction, op.callCheckpoint)
             } else if (checkpoints) {
                 store.meter.remaining--
-                if ((store.meter.remaining <= 0 || instruction.requiresCallCheckpoint()) &&
+                if ((store.meter.remaining <= 0 || op.callCheckpoint) &&
                     store.pollCheckpoint(beforeInstruction = true)
                 ) {
                     store.awaitCheckpoint(beforeInstruction = true)
                 }
             }
-            control.pc++
-            executeInstruction(store, frame, instruction)
+            control.pc = pc + 1
+            when (executeStep(store, frame, control, pc, op, instruction)) {
+                DispatchExit.HostImport -> store.invokePendingImport()
+                DispatchExit.AfterInstruction -> store.awaitCheckpoint(beforeInstruction = false)
+                DispatchExit.Redispatch, null -> Unit
+                else -> error("a charged instruction cannot exit before execution")
+            }
             if (store.config.canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
             store.stack.ensureValueLimit()
         }
@@ -189,21 +194,11 @@ internal object Interpreter {
                 if (checkpoints) store.meter.remaining = remaining
             }
             if (op.changesControl) {
-                if (op.callCheckpoint) {
-                    // A tail call can immediately reuse both the frame and the control.
-                    return if (instance.prepareCall(op)) DispatchExit.HostImport else DispatchExit.Redispatch
-                }
-                if (op.opcode in 0x08..0x0A) {
-                    // A legacy catch replaces the current body's code without changing its control.
-                    return if (dispatchGuestException(store, frame, op)) DispatchExit.AfterInstruction
-                    else DispatchExit.Redispatch
-                }
-                if (executeIrControl(store, frame, op, body, pc)) return DispatchExit.AfterInstruction
-                if (store.stack.left(frame, control)) return DispatchExit.Redispatch
+                transfer(store, frame, control, op, pc)?.let { return it }
                 pc = control.pc
                 if (checkpoints) remaining = store.meter.remaining
             } else {
-                executeLinearHotInstruction(stack, locals, base, instance, op, body, pc)
+                executeLinear(stack, locals, base, instance, op, body, pc)
                 pc++
             }
             if (canonicalizeNaNs) stack.canonicalizeTopNaN()
@@ -220,7 +215,7 @@ internal object Interpreter {
     }
 
     @Suppress("NOTHING_TO_INLINE")
-    private inline fun executeLinearHotInstruction(
+    private inline fun executeLinear(
         stack: RuntimeValueStack,
         locals: RuntimeValueStack,
         localsBase: Int,
@@ -267,6 +262,28 @@ internal object Interpreter {
             0xFC -> if (op.subOpcode < 8) execTruncSat(op.opcode, stack) else execBulk(instance, body[pc] as Bulk, stack)
             else -> error("invalid linear operation")
         }
+    }
+
+    /** Null continues in the same body. Any transfer may immediately recycle its frame. */
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun transfer(
+        store: Store,
+        frame: GuestCallFrame,
+        control: GuestControlFrame,
+        op: IrInstruction,
+        pc: Int,
+    ): DispatchExit? {
+        if (op.callCheckpoint) {
+            // A tail call can immediately reuse both the frame and the control.
+            return if (frame.instance.prepareCall(op)) DispatchExit.HostImport else DispatchExit.Redispatch
+        }
+        if (op.opcode in 0x08..0x0A) {
+            // A legacy catch replaces the current body's code without changing its control.
+            return if (dispatchGuestException(store, frame, op)) DispatchExit.AfterInstruction
+            else DispatchExit.Redispatch
+        }
+        if (executeIrControl(store, frame, op, control.body, pc)) return DispatchExit.AfterInstruction
+        return if (store.stack.left(frame, control)) DispatchExit.Redispatch else null
     }
 
     /** The caller publishes the next PC before transferring control. Only a loop edge can park. */
@@ -319,75 +336,37 @@ internal object Interpreter {
         stack.addLastI32(if (isNull) 1 else 0)
     }
 
-    private suspend fun executeInstruction(
+    /** Custom costs step the same IR one instruction at a time. Wide operands use frozen source. */
+    private fun executeStep(
         store: Store,
         frame: GuestCallFrame,
+        control: GuestControlFrame,
+        pc: Int,
+        op: IrInstruction,
         instruction: Instr,
-    ) {
+    ): DispatchExit? {
         val instance = frame.instance
         val stack = store.stack.values
+        if (!op.needsRuntime) {
+            if (op.changesControl) return transfer(store, frame, control, op, pc)
+            executeLinear(stack, store.stack.locals, frame.localsBase, instance, op, control.body, pc)
+            return null
+        }
         when (instruction) {
-            is Block, is Loop, is If, is ExceptionBlock -> enterBlock(frame, stack, instruction)
-            Else, End, Nop -> Unit
-            Unreachable -> throw ExecutionTrap.unreachable()
-            Return -> finishFunction(store, frame)
-            is Br, is BrIf, is BrTable, is BrOnNull, is BrOnNonNull, is BrOnCast -> {
-                val control = frame.controls.last()
-                if (executeIrControl(store, frame, lower(instruction), control.body, control.pc - 1)) {
-                    store.awaitCheckpoint(beforeInstruction = false)
-                }
-            }
-            is CallSite -> {
-                val host = when (instruction) {
-                    is Call -> instance.prepareCall(instruction.funcIndex, instruction.tail)
-                    is CallRef -> instance.prepareReferenceCall(instruction.typeIndex, instruction.tail)
-                    is CallIndirect -> instance.prepareTableCall(
-                        instruction.typeIndex, instruction.tableIndex, instruction.tail,
-                    )
-                }
-                if (host) store.invokePendingImport()
-            }
-            is Drop -> stack.dropLast(instruction.n)
-            Select -> select(stack)
-            is SelectT -> select(stack)
-            is I32Const -> stack.addLastI32(instruction.value)
-            is I64Const -> stack.addLastI64(instruction.value)
-            is F32Const -> stack.addLastF32(instruction.value)
-            is F64Const -> stack.addLastF64(instruction.value)
-            is RefNull -> stack.addLast(nullValue(instruction.heap, instance.module))
-            RefIsNull -> refIsNull(stack)
-            is RefFunc -> stack.addLast(Value.Ref.Func(instruction.funcIndex, instance))
-            RefEq -> {
-                stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
-            }
-            RefAsNonNull -> {
-                if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
-            }
-            is Throw, ThrowRef, is Rethrow -> {
-                if (dispatchGuestException(store, frame, lower(instruction))) {
-                    store.awaitCheckpoint(beforeInstruction = false)
-                }
-            }
-            is RefCheck, is Gc -> {
-                val control = frame.controls.last()
-                execGc(instance, stack, lower(instruction), control.body, control.pc - 1)
-            }
-            is LocalGet -> store.stack.locals.copyTo(frame.localsBase + instruction.index, stack)
-            is LocalSet -> stack.moveLastTo(store.stack.locals, frame.localsBase + instruction.index)
-            is LocalTee -> stack.copyTo(stack.lastIndex, store.stack.locals, frame.localsBase + instruction.index)
-            is GlobalGet, is GlobalSet, is TableGet, is TableSet ->
-                execGlobalOrTable(instance, instruction.opcode, instruction.index, stack)
             is Load -> execLoad(instance, instruction.opcode, instruction.memoryIndex, instruction.offset, stack)
             is Instr.Store -> execStore(instance, instruction.opcode, instruction.memoryIndex, instruction.offset, stack)
-            is MemorySize -> execMemorySize(instance, instruction.memoryIndex, stack)
-            is MemoryGrow -> execMemoryGrow(instance, instruction.memoryIndex, stack)
-            is Bulk -> execBulk(instance, instruction, stack)
-            is Numeric -> execNumeric(instruction.opcode, stack)
+            is CallIndirect -> {
+                val host = instance.prepareTableCall(instruction.typeIndex, instruction.tableIndex, instruction.tail)
+                return if (host) DispatchExit.HostImport else DispatchExit.Redispatch
+            }
+            Else, End -> Unit
             is RawImmediate -> throw ExecutionTrap(
                 TrapKind.UNREACHABLE,
                 "unsupported deferred feature opcode 0x${instruction.opcode.toString(16)}",
             )
+            else -> error("missing executable instruction $instruction")
         }
+        return null
     }
 
     private fun pushControl(

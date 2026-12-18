@@ -5,6 +5,8 @@ import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
+import io.heapy.kwasm.binary.Import
+import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
@@ -21,6 +23,35 @@ import kotlin.test.assertSame
 import kotlinx.coroutines.runBlocking
 
 class CallTransferTest {
+    @Test
+    fun aWideTableCallUsesItsOriginalIndexAndChargesExactlyOnce(): Unit = runBlocking {
+        val signature = FuncType(emptyList(), listOf(ValType.I32))
+        val module = ModuleBuilder().apply {
+            types += signature
+            imports += Import("host", "value", ImportDesc.Function(0))
+            repeat(4096) { tables += Table(TableType(FuncRefType, Limits(0u, 0u))) }
+            tables += Table(TableType(FuncRefType, Limits(1u, 1u)))
+            for (tail in listOf(false, true)) {
+                functions += Function(0, emptyList(), listOf(I32Const(0), CallIndirect(0, 4096, tail)))
+            }
+        }.build(ByteArray(0)).also(ModuleValidator::validate)
+        for (costs in listOf(null, InstructionCostTable { 1L })) {
+            var calls = 0
+            val store = Store(StoreConfig(fuelEnabled = true, initialFuel = 4, instructionCosts = costs))
+            val guest = Instance(store, module, ResolvedImports(functions = listOf(HostImport(signature) {
+                calls++
+                listOf(Value.I32(42))
+            })))
+            guest.tables.last().set(0, Value.Ref.Func(0, guest))
+            for (index in 1..2) {
+                assertEquals(listOf(Value.I32(42)), guest.invokeFunction(index))
+                assertEquals(index, calls)
+                assertEquals(4L - index * 2, store.fuel)
+            }
+            store.cancel()
+        }
+    }
+
     @Test
     fun replacingAPooledFrameReloadsCodeAndDropsOnlyTheTailCallersOperands(): Unit = runBlocking {
         for (transfer in listOf(

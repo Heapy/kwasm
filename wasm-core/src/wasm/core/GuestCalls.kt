@@ -16,7 +16,7 @@ internal fun Instance.prepareTableCall(typeIndex: Int, tableIndex: Int, tail: Bo
     return prepareDynamicCall(reference, typeIndex, tail)
 }
 
-internal fun Instance.prepareReferenceCall(typeIndex: Int, tail: Boolean): Boolean {
+private fun Instance.prepareReferenceCall(typeIndex: Int, tail: Boolean): Boolean {
     val reference = store.stack.values.removeLast() as Value.Ref.Func
     if (reference.isNullRef()) throw ExecutionTrap.nullFunctionReference()
     return prepareDynamicCall(reference, typeIndex, tail)

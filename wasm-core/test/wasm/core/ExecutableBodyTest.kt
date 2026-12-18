@@ -16,7 +16,6 @@ import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.lower
 import io.heapy.kwasm.ir.operation
-import io.heapy.kwasm.ir.requiresCallCheckpoint
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -128,7 +127,7 @@ class ExecutableBodyTest {
         )
         for (call in calls) {
             val op = lower(call)
-            assertTrue(op.callCheckpoint && call.requiresCallCheckpoint())
+            assertTrue(op.callCheckpoint)
             assertTrue(op.changesControl)
             assertFalse(op.needsRuntime)
             assertEquals(if (call is Instr.Call) 21 else 2, op.immediate)
@@ -160,6 +159,7 @@ class ExecutableBodyTest {
                 val trap = assertFailsWith<ExecutionTrap> { guest.invokeFunction(0) }
                 assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, trap.kind)
                 assertEquals(1, trap.guestStack.single().instructionIndex)
+                assertEquals(config.initialFuel - 2, store.fuel)
             } finally {
                 store.cancel()
             }

@@ -73,7 +73,6 @@ private fun effects(opcode: Int): Int = when {
     else -> RUNTIME or TRAP
 }
 
-internal fun Instr.requiresCallCheckpoint(): Boolean = effects(opcode) and CALL != 0
 private fun Instr.loweredEffects(): Int = when {
     this is Instr.RawImmediate -> RUNTIME or TRAP
     this is Instr.Bulk -> TRAP
