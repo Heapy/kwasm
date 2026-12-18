@@ -28,12 +28,13 @@ between two warmed stores sharing a single module after every operation.
 
 To check the same pattern on linked Kotlin/WASI code, run
 `./gradlew :bindgen-runtime:jvmTest --tests '*KotlinWasmCompilerCompatibilityTest*' -Pkwasm.guestCodeSamples=5`.
-Replace `jvmTest` with `macosArm64Test` on Apple Silicon. Compare only matching
+Replace `jvmTest` with `macosArm64Test` on Apple Silicon or `linuxX64Test` on Linux.
+A positive sample count selects the **release** test binary on Native hosts.
+Ordinary tests still use debug binaries. Compare only matching
 `KWASM_GUEST_PROGRAM` hashes and host builds. Each `KWASM_GUEST_EXECUTION` row
 times `startUnitTests` in microseconds on a fresh instance, after running a
 second instance, and on an immediate repeat. Decoding, linking, starting and
-checking the guest's output are outside the timer. These diagnostic test
-binaries use the normal test build settings, including Native debug mode.
+checking the guest's output are outside the timer.
 `KWASM_GUEST_LIMIT` reports a separate fresh run with a 256 MiB WasmGC
 quota. Trace counters include initialization and the test suite. Compare
 the number of graph visits, since this row has only one timing sample.

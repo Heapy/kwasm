@@ -1,5 +1,7 @@
 import java.io.File
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTargetWithHostTests
+import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
 import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
@@ -109,6 +111,15 @@ val requiredKotlinWasmCompatibilityVersions =
 val guestCodeSamples = providers.gradleProperty("kwasm.guestCodeSamples").orNull?.toInt() ?: 0
 require(guestCodeSamples >= 0)
 val profileHeap = providers.gradleProperty("kwasm.profileGuestHeap").orNull.toBoolean()
+
+// Keep ordinary tests fast. Timed runs need the same optimizer as Native benchmarks.
+if (guestCodeSamples > 0) {
+    kotlin.targets.withType<KotlinNativeTargetWithHostTests>().configureEach {
+        binaries.test(listOf(NativeBuildType.RELEASE))
+        val release = binaries.getTest(NativeBuildType.RELEASE)
+        testRuns.named("test") { setExecutionSourceFrom(release) }
+    }
+}
 
 tasks.withType<KotlinNativeTest>().configureEach {
     dependsOn(":bindgen-api:compileTestDevelopmentExecutableKotlinWasmWasi")
