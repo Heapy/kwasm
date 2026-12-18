@@ -370,6 +370,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         }
         val oldSize = size
         val sourceStart = oldSize - count
+        if (sourceStart == base) return
         repeat(count) { offset ->
             copySlot(sourceStart + offset, this, base + offset)
         }

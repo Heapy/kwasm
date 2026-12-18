@@ -301,7 +301,7 @@ internal object Interpreter {
             0x0C -> return branch(store, frame, op.immediate)
             0x0D -> return stack.removeLastI32() != 0 && branch(store, frame, op.immediate)
             0x0E -> return branch(store, frame, (body[pc] as BrTable).depthFor(stack.removeLastI32()))
-            0x0F -> finishFunction(store, frame)
+            0x0F -> return branch(store, frame, frame.controls.lastIndex)
             0xD5, 0xD6 -> return stack.branchOnNull(op.opcode == 0xD5) && branch(store, frame, op.immediate)
             0x18_FB, 0x19_FB -> {
                 val cast = body[pc] as BrOnCast

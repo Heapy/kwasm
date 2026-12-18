@@ -223,6 +223,22 @@ class RuntimeValueStackTest {
     }
 
     @Test
+    fun retainingResultsAlreadyAtTheBasePreservesReferencesAndRawBits() {
+        val stack = RuntimeValueStack()
+        val host = Value.Ref.Host(Any())
+        stack.addLastI32(17)
+        stack.addLast(host)
+        stack.addLastF64(-0.0)
+        stack.retainTopAt(1, 2)
+        stack.retainTopAt(3, 0)
+        assertFailsWith<IllegalStateException> { stack.retainTopAt(2, 2) }
+        assertFailsWith<IllegalArgumentException> { stack.retainTopAt(4, -1) }
+        assertEquals((-0.0).toRawBits(), stack.removeLastF64().toRawBits())
+        assertSame(host, stack.removeLast())
+        assertEquals(17, stack.removeLastI32())
+    }
+
+    @Test
     fun invalidRangesAreRejectedBeforeAllocatingOrReadingSlots() {
         val stack = RuntimeValueStack()
         stack.addLastI32(42)
