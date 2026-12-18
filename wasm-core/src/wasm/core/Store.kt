@@ -103,7 +103,8 @@ public class Store(
     private var stateRevision: Long = 0
 
     internal val code = ExecutionCode()
-    internal val stack = ExecutionStack(config.limits, code)
+    internal var stack = ExecutionStack(config.limits, code)
+        private set
     internal var instructionsUntilCheckpoint: Int = config.checkpointInterval
 
     /**
@@ -755,62 +756,9 @@ public class Store(
         }
     }
 
-    private fun framesSpanOtherInstance(instance: Instance): Boolean {
-        for (index in 0 until stack.frames.size) {
-            if (stack.frames[index].instance !== instance) return true
-        }
-        return false
-    }
-
     private fun copySnapshotState(instance: Instance, copyMemories: Boolean): RuntimeStoreSnapshot {
         val hostCall = hostCalls.capture(instance)
-        if (framesSpanOtherInstance(instance)) {
-            throw SnapshotStateException(
-                "the suspended frame stack spans an instance not being snapshotted",
-            )
-        }
-
-        val frameSnapshots = ArrayList<RuntimeFrameSnapshot>(stack.frames.size)
-        for (frameIndex in 0 until stack.frames.size) {
-            val frame = stack.frames[frameIndex]
-            val function = instance.module.functions.getOrNull(
-                frame.functionIndex - instance.imports.functions.size,
-            ) ?: throw SnapshotStateException(
-                "frame function ${frame.functionIndex} is not a local function in the snapshotted instance",
-            )
-            val controlSnapshots = ArrayList<RuntimeControlSnapshot>(frame.controls.size)
-            val route = RuntimeBodyPathBuilder()
-            for (controlIndex in 0 until frame.controls.size) {
-                val control = frame.controls[controlIndex]
-                controlSnapshots.add(
-                    RuntimeControlSnapshot(
-                        kind = control.kind.toRuntimeKind(),
-                        bodyPath = if (controlIndex == 0) {
-                            if (function.body !== control.body) {
-                                throw SnapshotStateException("unknown root body in function ${frame.functionIndex}")
-                            }
-                            emptyList()
-                        } else {
-                            route.append(snapshotBodyStep(frame.controls[controlIndex - 1], control))
-                        },
-                        pc = control.pc,
-                        stackBase = control.stackBase,
-                        parameterCount = control.parameterCount,
-                        resultCount = control.resultCount,
-                        labelArity = control.labelArity,
-                        caughtException = control.caughtException,
-                    ),
-                )
-            }
-            frameSnapshots.add(
-                RuntimeFrameSnapshot(
-                    functionIndex = frame.functionIndex,
-                    locals = stack.locals.toList(frame.localsBase, frame.localCount),
-                    stackBase = frame.stackBase,
-                    controls = controlSnapshots,
-                ),
-            )
-        }
+        val frameSnapshots = stack.snapshotFrames(instance)
         return RuntimeStoreSnapshot(
             instance = instance.captureRuntimeSnapshot(copyMemories),
             valueStack = stack.values.toList(),
@@ -872,7 +820,9 @@ public class Store(
         hooks: HostSnapshotHooks?,
         freshInstance: Boolean,
     ): Unit = storage.duringRestore {
-        val controls = validateSnapshotForRestore(instance, snapshot)
+        requireOwned(instance)
+        requireRestoreTarget()
+        val prepared = prepareExecution(instance, snapshot)
         val hostRestore = prepareHostSnapshotRestore(
             snapshots = hostSnapshots,
             instance = instance,
@@ -883,7 +833,7 @@ public class Store(
         // the store inside commit, as does a failure after successful commit.
         hostRestore.commit()
         try {
-            installRuntimeSnapshot(instance, snapshot, controls, expectedFuel, freshInstance)
+            installRuntimeSnapshot(prepared, expectedFuel, freshInstance)
         } catch (failure: Throwable) {
             poison()
             throw failure
@@ -942,57 +892,19 @@ public class Store(
         }
     }
 
-    private fun validateSnapshotForRestore(
-        instance: Instance,
-        snapshot: RuntimeStoreSnapshot,
-    ): List<RuntimeObjectStack<GuestControlFrame>> {
-        requireOwned(instance)
-        requireRestoreTarget()
-        instance.imports.aliases.requireMatch(snapshot.instance.aliases)
-        storage.validateRestore(instance, snapshot.instance)
-        instance.rebindAndValidateSnapshotGraph(snapshot)
-        gcHeap.validateRestore(instance, snapshot)
-        return validateRuntimeSnapshot(instance, snapshot)
-    }
-
     private fun installRuntimeSnapshot(
-        instance: Instance,
-        snapshot: RuntimeStoreSnapshot,
-        controls: List<RuntimeObjectStack<GuestControlFrame>>,
+        prepared: PreparedExecution,
         expectedFuel: Long,
-        freshInstance: Boolean = false,
+        freshInstance: Boolean,
     ) {
         requireRestoreTarget()
+        val instance = prepared.instance
+        val snapshot = prepared.snapshot
         controller.restoreFuel(expectedFuel, snapshot.fuel)
         instance.restoreRuntimeSnapshot(snapshot.instance, freshInstance)
-        stack.clear()
-        snapshot.valueStack(instance).forEach(stack.values::addLast)
-        snapshot.frames.forEachIndexed { index, frameSnapshot ->
-            val type = instance.functionType(frameSnapshot.functionIndex)
-            val scopes = controls[index]
-            for (depth in 0 until scopes.size) scopes[depth].bodyPlan = code.planFor(scopes[depth].body)
-            val locals = frameSnapshot.locals(instance)
-            val localsBase = stack.locals.size
-            locals.forEach(stack.locals::addLast)
-            stack.frames.addLast(
-                GuestCallFrame(
-                    instance = instance,
-                    functionIndex = frameSnapshot.functionIndex,
-                    functionName = instance.module.nameSection
-                        ?.functionNames
-                        ?.get(frameSnapshot.functionIndex),
-                    type = type,
-                    localsBase = localsBase,
-                    localCount = locals.size,
-                    stackBase = frameSnapshot.stackBase,
-                    controls = scopes,
-                ),
-            )
-        }
-        pendingImportOwner = if (snapshot.pendingImport == null) null else instance
-        currentPendingImport = snapshot.pendingImport?.let {
-            RuntimePendingImportSnapshot(it.functionIndex, it.arguments(instance))
-        }
+        stack = prepared.linkCode()
+        currentPendingImport = prepared.pendingImport
+        pendingImportOwner = if (currentPendingImport != null) instance else null
         unsettledFuelBurn = 0
         fuelPendingCharge = false
         instructionsUntilCheckpoint =
@@ -1009,88 +921,6 @@ public class Store(
         stateRevision++
     }
 
-    private fun validateRuntimeSnapshot(
-        instance: Instance,
-        snapshot: RuntimeStoreSnapshot,
-    ): List<RuntimeObjectStack<GuestControlFrame>> {
-        if (snapshot.fuel < 0) {
-            throw SnapshotStateException("fuel is negative")
-        }
-        if (
-            snapshot.instructionsUntilCheckpoint < 0 ||
-            snapshot.instructionsUntilCheckpoint > config.checkpointInterval
-        ) {
-            throw SnapshotStateException(
-                "checkpoint countdown ${snapshot.instructionsUntilCheckpoint} is outside " +
-                    "0..${config.checkpointInterval}",
-            )
-        }
-        if (snapshot.hostCall != null && snapshot.frames.isEmpty() && snapshot.pendingImport == null) {
-            throw SnapshotStateException("a host call needs a suspended guest dispatch")
-        }
-        val values = snapshot.valueStack(instance)
-        if (values.size > config.limits.maxValueStackSlots) {
-            throw SnapshotStateException(
-                "value stack has ${values.size} slots; limit is ${config.limits.maxValueStackSlots}",
-            )
-        }
-        values.forEachIndexed { index, value ->
-            instance.validateSnapshotValue(value) { "value stack slot $index" }
-        }
-        if (snapshot.frames.size > config.limits.maxFrames) {
-            throw SnapshotStateException(
-                "frame stack has ${snapshot.frames.size} frames; limit is ${config.limits.maxFrames}",
-            )
-        }
-        val controls = ArrayList<RuntimeObjectStack<GuestControlFrame>>(snapshot.frames.size)
-        var remainingLocals = config.limits.maxLocalStackSlots
-        snapshot.frames.forEachIndexed { frameIndex, frame ->
-            if (frame.localCount > remainingLocals) {
-                throw SnapshotStateException("local stack exceeds limit ${config.limits.maxLocalStackSlots}")
-            }
-            remainingLocals -= frame.localCount
-            val localFunctionIndex = frame.functionIndex - instance.imports.functions.size
-            val function = instance.module.functions.getOrNull(localFunctionIndex)
-                ?: throw SnapshotStateException(
-                    "frame $frameIndex refers to non-local function ${frame.functionIndex}",
-                )
-            if (frame.stackBase !in 0..values.size) {
-                throw SnapshotStateException(
-                    "frame $frameIndex stack base ${frame.stackBase} is outside 0..${values.size}",
-                )
-            }
-            controls.add(prepareSnapshotControls(frame, frameIndex, function.body, values.size))
-        }
-        snapshot.pendingImport?.let { pending ->
-            if (pending.functionIndex !in instance.imports.functions.indices) {
-                throw SnapshotStateException(
-                    "pending import function ${pending.functionIndex} is not an imported function",
-                )
-            }
-            if (instance.guestTarget(pending.functionIndex) != null) {
-                throw SnapshotStateException("pending import function ${pending.functionIndex} is a guest alias")
-            }
-            val arguments = pending.arguments(instance)
-            val type = instance.functionType(pending.functionIndex)
-            if (arguments.size != type.params.size) {
-                throw SnapshotStateException(
-                    "pending import has ${arguments.size} arguments; expected ${type.params.size}",
-                )
-            }
-            arguments.forEachIndexed { index, value ->
-                if (!value.matches(type.params[index], instance.module)) {
-                    throw SnapshotStateException(
-                        "pending import argument $index has ${value.valueType()}, expected ${type.params[index]}",
-                    )
-                }
-                instance.validateSnapshotValue(value) { "pending import argument $index" }
-            }
-        }
-        instance.validateSnapshotOperands(snapshot, values, controls)
-        instance.validateRuntimeSnapshot(snapshot.instance)
-        return controls
-    }
-
     private fun requireOwned(instance: Instance) {
         if (instance.store !== this || instance !in ownedInstances) {
             throw SnapshotStateException("instance is not owned by this store")
@@ -1102,12 +932,3 @@ private val StoreStatus.acceptsSnapshotCapture: Boolean
     get() = this == StoreStatus.Paused ||
         this == StoreStatus.WaitingForFuel ||
         this == StoreStatus.InHostImport
-
-internal fun ControlKind.toRuntimeKind(): RuntimeControlKind = when (this) {
-    ControlKind.Function -> RuntimeControlKind.Function
-    ControlKind.Block -> RuntimeControlKind.Block
-    ControlKind.Loop -> RuntimeControlKind.Loop
-    ControlKind.If -> RuntimeControlKind.If
-    ControlKind.TryTable -> RuntimeControlKind.TryTable
-    ControlKind.LegacyTry -> RuntimeControlKind.LegacyTry
-}

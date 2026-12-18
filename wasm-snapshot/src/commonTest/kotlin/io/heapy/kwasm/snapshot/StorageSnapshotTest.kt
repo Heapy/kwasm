@@ -179,14 +179,17 @@ class StorageSnapshotTest {
         owner.registerHostSnapshotParticipant(participant)
         owner.addFuel(123)
         val before = owner.storageStats()
+        val code = owner.codeCacheStats()
         val fuel = owner.fuel
         assertFailsWith<SnapshotStateException> { owner.restoreSnapshotState(target, state) }
         assertEquals(0, commits)
         assertEquals(StoreStatus.Idle, owner.status.value)
         assertEquals(fuel, owner.fuel)
         assertEquals(before, owner.storageStats())
+        assertEquals(code, owner.codeCacheStats())
         owner.restoreSnapshotState(target, state, host)
         assertEquals(1, commits)
+        assertEquals(1, owner.codeCacheStats().plannedBodies)
         assertEquals(listOf(Value.I32(2), Value.I32(1)), target.resume())
     }
 

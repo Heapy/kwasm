@@ -125,3 +125,60 @@ internal fun prepareSnapshotControls(
     }
     return controls
 }
+
+internal fun ExecutionStack.snapshotFrames(instance: Instance): List<RuntimeFrameSnapshot> {
+    val frameSnapshots = ArrayList<RuntimeFrameSnapshot>(frames.size)
+    for (frameIndex in 0 until frames.size) {
+        val frame = frames[frameIndex]
+        if (frame.instance !== instance) {
+            throw SnapshotStateException("the suspended frame stack spans an instance not being snapshotted")
+        }
+        val function = instance.module.functions.getOrNull(
+            frame.functionIndex - instance.imports.functions.size,
+        ) ?: throw SnapshotStateException(
+            "frame function ${frame.functionIndex} is not a local function in the snapshotted instance",
+        )
+        val controlSnapshots = ArrayList<RuntimeControlSnapshot>(frame.controls.size)
+        val route = RuntimeBodyPathBuilder()
+        for (controlIndex in 0 until frame.controls.size) {
+            val control = frame.controls[controlIndex]
+            controlSnapshots.add(
+                RuntimeControlSnapshot(
+                    kind = control.kind.toRuntimeKind(),
+                    bodyPath = if (controlIndex == 0) {
+                        if (function.body !== control.body) {
+                            throw SnapshotStateException("unknown root body in function ${frame.functionIndex}")
+                        }
+                        emptyList()
+                    } else {
+                        route.append(snapshotBodyStep(frame.controls[controlIndex - 1], control))
+                    },
+                    pc = control.pc,
+                    stackBase = control.stackBase,
+                    parameterCount = control.parameterCount,
+                    resultCount = control.resultCount,
+                    labelArity = control.labelArity,
+                    caughtException = control.caughtException,
+                ),
+            )
+        }
+        frameSnapshots.add(
+            RuntimeFrameSnapshot(
+                functionIndex = frame.functionIndex,
+                locals = locals.toList(frame.localsBase, frame.localCount),
+                stackBase = frame.stackBase,
+                controls = controlSnapshots,
+            ),
+        )
+    }
+    return frameSnapshots
+}
+
+internal fun ControlKind.toRuntimeKind(): RuntimeControlKind = when (this) {
+    ControlKind.Function -> RuntimeControlKind.Function
+    ControlKind.Block -> RuntimeControlKind.Block
+    ControlKind.Loop -> RuntimeControlKind.Loop
+    ControlKind.If -> RuntimeControlKind.If
+    ControlKind.TryTable -> RuntimeControlKind.TryTable
+    ControlKind.LegacyTry -> RuntimeControlKind.LegacyTry
+}

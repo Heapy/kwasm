@@ -11,26 +11,26 @@ import io.heapy.kwasm.ir.visitStackMaps
  * Check the live operands and locals there before committing any host state.
  */
 internal fun Instance.validateSnapshotOperands(
-    snapshot: RuntimeStoreSnapshot,
+    frames: List<BoundFrame>,
     values: List<Value>,
-    controls: List<RuntimeObjectStack<GuestControlFrame>>,
+    pendingImport: RuntimePendingImportSnapshot?,
 ) {
-    val frames = snapshot.frames
     if (frames.isEmpty()) {
         if (values.isNotEmpty()) throw SnapshotStateException("value stack has no owning function")
         return
     }
-    if (frames.first().stackBase != 0) throw SnapshotStateException("first frame has a nonzero stack base")
-    val points = frames.mapIndexed { index, frame ->
-        val control = controls[index].last()
+    if (frames.first().guest.stackBase != 0) throw SnapshotStateException("first frame has a nonzero stack base")
+    val points = frames.map { bound ->
+        val frame = bound.guest
+        val control = frame.controls.last()
         sourcePosition(frame.functionIndex, control.body, control.pc)
     }
     module.visitStackMaps(points) { index, state ->
-        val frame = frames[index]
-        val control = controls[index].last()
-        validateFrameState(index, frame, controls[index], state)
-        val child = frames.getOrNull(index + 1)
-        val pending = if (child == null) snapshot.pendingImport else null
+        val frame = frames[index].guest
+        val control = frame.controls.last()
+        validateFrameState(index, frame, frames[index].locals, state)
+        val child = frames.getOrNull(index + 1)?.guest
+        val pending = if (child == null) pendingImport else null
         val callee = child?.functionIndex ?: pending?.functionIndex
         val waiting = if (callee == null) 0 else {
             checkReturnTypes(index, control, callee, pending != null)
@@ -53,11 +53,12 @@ internal fun Instance.validateSnapshotOperands(
 
 private fun Instance.validateFrameState(
     index: Int,
-    frame: RuntimeFrameSnapshot,
-    controls: RuntimeObjectStack<GuestControlFrame>,
+    frame: GuestCallFrame,
+    locals: List<Value>,
     state: InstructionState,
 ) {
     if (!state.reachable) throw SnapshotStateException("frame $index cannot resume at an unreachable instruction")
+    val controls = frame.controls
     if (state.controls.size != controls.size) {
         throw SnapshotStateException("frame $index has the wrong control depth")
     }
@@ -72,7 +73,6 @@ private fun Instance.validateFrameState(
             throw SnapshotStateException("frame $index control $depth has arities inconsistent with its block signature")
         }
     }
-    val locals = frame.locals(this)
     if (locals.size != state.locals.size) {
         throw SnapshotStateException("frame $index has ${locals.size} locals; expected ${state.locals.size}")
     }
