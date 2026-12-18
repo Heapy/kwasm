@@ -59,24 +59,37 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Run focused JVM checks
-        run: >-
-          ./gradlew --stacktrace
-          :core:jvmTest
-          :snapshot:jvmTest
-          :wasi:jvmTest
-          :bindgen-api:jvmTest
-          :bindgen-runtime:jvmTest
-          :bindgen-ksp:test
-          :gradle-plugin:check
-          :test-support-wat:jvmTest
-          :benchmarks:jvmTest
-          :benchmarks:performanceGateToolTest
-          :benchmarks:jvmSmokeBenchmark
-          :benchmarks:jvmHotSmokeBenchmark
-          :tck:jvmTest
-          :tck:verifyTckExclusions
-          :tck:verifyWast2JsonExclusions
-          :tck:verifyWasiTestsuiteExclusions
+        shell: bash
+        run: |
+          tests=(
+            :core:jvmTest
+            :snapshot:jvmTest
+            :wasi:jvmTest
+            :bindgen-api:jvmTest
+            :bindgen-runtime:jvmTest
+            :bindgen-ksp:test
+            :gradle-plugin:test
+            :test-support-wat:jvmTest
+            :benchmarks:jvmTest
+            :tck:jvmTest
+          )
+          ./gradlew --stacktrace "${tests[@]}" \
+            :gradle-plugin:check \
+            :benchmarks:performanceGateToolTest \
+            :benchmarks:jvmSmokeBenchmark \
+            :benchmarks:jvmHotSmokeBenchmark \
+            :tck:verifyTckExclusions \
+            :tck:verifyWast2JsonExclusions \
+            :tck:verifyWasiTestsuiteExclusions
+          python3 scripts/verify_target_tests.py "${tests[@]}"
+
+      - name: Set up Node for the generated Wasm/JS guest
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Verify the Wasm/JS bindgen allocator and callback
+        run: node scripts/verify-bindgen-wasm-js.mjs
 
       - name: Run core and TCK tests with validated-stack checks enabled
         run: >-
@@ -127,6 +140,7 @@ jobs:
 
           - name: Linux x64 tests
             runner: ubuntu-24.04
+            cli_target: linuxX64
             tasks: >-
               :core:linuxX64Test
               :snapshot:linuxX64Test
@@ -134,6 +148,9 @@ jobs:
               :bindgen-api:linuxX64Test
               :bindgen-runtime:linuxX64Test
               :tck:linuxX64Test
+              :benchmarks:linuxX64Test
+              :samples-wasi-cli:linuxX64Test
+              :samples-wasi-cli:linkDebugExecutableLinuxX64
 
           - name: Linux arm64 compile
             runner: ubuntu-24.04
@@ -144,11 +161,14 @@ jobs:
               :bindgen-api:compileTestKotlinLinuxArm64
               :bindgen-runtime:compileTestKotlinLinuxArm64
               :tck:compileTestKotlinLinuxArm64
+              :benchmarks:compileTestKotlinLinuxArm64
+              :samples-wasi-cli:compileTestKotlinLinuxArm64
 
           # Share one Apple runner and one Gradle build. Continue independent
           # targets after a failure while still failing the job at the end.
           - name: macOS arm64 tests, iOS simulator tests and iOS device compile
             runner: macos-26
+            cli_target: macosArm64
             tasks: >-
               --continue
               :core:macosArm64Test
@@ -157,6 +177,10 @@ jobs:
               :bindgen-api:macosArm64Test
               :bindgen-runtime:macosArm64Test
               :tck:macosArm64Test
+              :benchmarks:macosArm64Test
+              :samples-wasi-cli:macosArm64Test
+              :samples-wasi-cli:iosSimulatorArm64Test
+              :samples-wasi-cli:linkDebugExecutableMacosArm64
               :core:iosSimulatorArm64Test
               :snapshot:iosSimulatorArm64Test
               :wasi:iosSimulatorArm64Test
@@ -192,6 +216,19 @@ jobs:
           read -r -a gradle_tasks <<< "$GRADLE_TASKS"
           ./gradlew --stacktrace "${gradle_tasks[@]}"
           python3 scripts/verify_target_tests.py "${gradle_tasks[@]}"
+
+      - name: Run the Kotlin/WASI script in the Kotlin/Native CLI
+        if: matrix.cli_target
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.cli_target }}
+        run: |
+          set -euo pipefail
+          cli="samples/wasi-cli/build/bin/$CLI_TARGET/debugExecutable/kwasm.kexe"
+          guest="samples/wasi-cli/build/compileSync/wasmWasi/main/productionExecutable/kotlin/kwasm-samples-wasi-cli.wasm"
+          output=$("$cli" --heap-stats "$guest" 10 -3 35 2>"$RUNNER_TEMP/kwasm-heap.log")
+          test "$output" = "sum = 42"
+          grep -E '^GcHeapStats\(.*allocatedObjects=[1-9]' "$RUNNER_TEMP/kwasm-heap.log"
 
       - name: Upload test reports
         if: failure()

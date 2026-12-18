@@ -50,3 +50,30 @@ class TargetTests(unittest.TestCase):
 
     def test_compile_only_matrix_entries_need_no_reports(self):
         self.assertEqual(verify([":core:compileAndroidMain", ":tck:compileTestKotlinLinuxArm64"], self.root), {})
+
+    def test_jvm_reports_include_plain_test_tasks_and_the_wat_project(self):
+        tasks = {
+            ":bindgen-ksp:test": "wasm-bindgen-ksp/build/test-results/test",
+            ":test-support-wat:jvmTest": "wasm-wat/build/test-results/jvmTest",
+        }
+        for task, path in tasks.items():
+            with self.assertRaisesRegex(SystemExit, task):
+                verify(tasks, self.root)
+            self.directory = self.root / path
+            self.directory.mkdir(parents=True)
+            self.report("<testcase/>")
+        self.assertEqual(verify(tasks, self.root), dict.fromkeys(tasks, 1))
+
+    def test_native_benchmark_fixtures_use_the_benchmarks_project(self):
+        task = ":benchmarks:linuxX64Test"
+        self.directory = self.root / "benchmarks/build/test-results/linuxX64Test"
+        self.directory.mkdir(parents=True)
+        self.report("<testcase/>")
+        self.assertEqual(verify([task], self.root), {task: 1})
+
+    def test_native_command_transfer_uses_the_sample_project(self):
+        task = ":samples-wasi-cli:macosArm64Test"
+        self.directory = self.root / "samples/wasi-cli/build/test-results/macosArm64Test"
+        self.directory.mkdir(parents=True)
+        self.report("<testcase/>")
+        self.assertEqual(verify([task], self.root), {task: 1})

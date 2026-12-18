@@ -535,15 +535,16 @@ val checkedInWasiExclusionFiles = fileTree("src/commonMain/resources/wasi-exclus
 val preview1WasiExclusions =
     layout.projectDirectory.file("src/commonMain/resources/wasi-exclusions/preview1.txt")
 val configuredWasiTestsuite = providers.gradleProperty("kwasm.wasi.testsuiteDir")
+val incomingSnapshot = providers.gradleProperty("kwasm.tck.snapshotInput").orNull?.let { rootProject.file(it) }
 val configuredNativeCorpusTestTasks = setOf(
     "iosSimulatorArm64Test",
     "macosArm64Test",
     "linuxX64Test",
+    "linuxArm64Test",
 )
 
 tasks.named<Test>("jvmTest") {
-    providers.gradleProperty("kwasm.tck.snapshotInput").orNull?.let { input ->
-        val snapshot = rootProject.file(input)
+    incomingSnapshot?.let { snapshot ->
         inputs.file(snapshot).withPropertyName("kwasm.tck.snapshotInput").withPathSensitivity(PathSensitivity.NONE)
         systemProperty("kwasm.tck.snapshotInput", snapshot.absolutePath)
     }
@@ -607,6 +608,10 @@ private fun KotlinNativeTest.corpusEnvironment(key: String, path: File) {
 
 tasks.withType<KotlinNativeTest>().configureEach {
     if (name !in configuredNativeCorpusTestTasks) return@configureEach
+    incomingSnapshot?.let { snapshot ->
+        inputs.file(snapshot).withPropertyName("kwasm.tck.snapshotInput").withPathSensitivity(PathSensitivity.NONE)
+        corpusEnvironment("KWASM_TCK_SNAPSHOT_INPUT", snapshot)
+    }
     inputs.property(
         "kwasm.tck.corpusConfigured",
         configuredTckCorpus.map { true }.orElse(false),

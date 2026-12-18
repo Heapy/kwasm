@@ -26,7 +26,7 @@ explicit baseline, every discovered script must be accepted by the configured
 converter.
 
 The same generated corpus can run in a standalone Native test executable on
-macOS, the arm64 iOS simulator or Linux x64.
+macOS, the arm64 iOS simulator or Linux.
 
 ```shell
 # Apple silicon host with an installed iOS simulator.
@@ -39,6 +39,22 @@ macOS, the arm64 iOS simulator or Linux x64.
   -Pkwasm.tck.wastDir=/path/to/spec/test/core \
   -Pkwasm.wabt.wast2json=/path/to/wast2json
 ```
+
+To test a checkpoint across hosts, capture the portable fixture from two
+producers, then give their identical bytes to a third target. For example,
+on an Apple silicon Mac with an arm64 iOS simulator, run the following
+from the repository root.
+
+```sh
+./gradlew :tck:jvmTest :tck:macosArm64Test
+python3 scripts/verify-snapshot-transfer.py --write wasm-tck/build/portable.bin jvmTest macosArm64Test
+./gradlew :tck:iosSimulatorArm64Test -Pkwasm.tck.snapshotInput=wasm-tck/build/portable.bin
+python3 scripts/verify-snapshot-transfer.py --received wasm-tck/build/portable.bin iosSimulatorArm64Test
+```
+
+The receiver restores the supplied bytes and compares its own capture.
+The [Kotlin/WASI command test](../README.md#run-a-kotlin-script-as-a-wasi-command)
+also checks that resuming a parked host call produces the expected output once.
 
 The configured JVM and host-runnable Native tests depend on
 `:tck:generateWastJson`. The generator recursively

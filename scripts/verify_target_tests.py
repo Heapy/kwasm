@@ -1,17 +1,24 @@
-"""Check for real test cases in each Android host or Native test task from the CI target matrix."""
+"""Check for real test cases in each test task from the CI target matrix."""
 
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
+PROJECT_DIRS = {
+    "benchmarks": "benchmarks",
+    "samples-wasi-cli": "samples/wasi-cli",
+    "test-support-wat": "wasm-wat",
+}
+
 
 def verify(tasks, root=Path(".")):
     counts = {}
     for task in tasks:
-        if not task.endswith("Test"):
+        if not task.endswith((":test", "Test")):
             continue  # Build flags and compile-only tasks do not produce test reports.
         _, module, target = task.split(":")
-        directory = root / f"wasm-{module}" / "build" / "test-results" / target
+        project = PROJECT_DIRS.get(module, f"wasm-{module}")
+        directory = root / project / "build" / "test-results" / target
         passed = 0
         for report in directory.glob("TEST-*.xml"):
             for case in ET.parse(report).iter("testcase"):
