@@ -196,6 +196,17 @@ internal fun Value.Ref.internalizeExtern(): Value.Ref = when {
     else -> throw ExecutionTrap.castFailure()
 }
 
+/** Snapshots canonicalize NaNs, preserve signed zero and compare host references by identity. */
+internal fun Value.sameSnapshotValue(other: Value): Boolean = when (this) {
+    is Value.F32 -> other is Value.F32 && v.toBits() == other.v.toBits()
+    is Value.F64 -> other is Value.F64 && v.toBits() == other.v.toBits()
+    is Value.Ref -> other is Value.Ref && sameReference(
+        (this as? Value.Ref.Host)?.externalizedGuestOrNull() ?: this,
+        (other as? Value.Ref.Host)?.externalizedGuestOrNull() ?: other,
+    )
+    else -> this == other
+}
+
 internal tailrec fun sameReference(left: Value.Ref, right: Value.Ref): Boolean = when {
     left.isNullRef() && right.isNullRef() -> true
     left is Value.Ref.I31 && right is Value.Ref.I31 -> left.value == right.value

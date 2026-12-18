@@ -15,6 +15,7 @@ import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
@@ -492,6 +493,9 @@ public class Instance private constructor(
                 )
             }
             validateSnapshotValue(value) { "global $index" }
+            if (isImportedConstant(index) && !globals[index].value.sameSnapshotValue(value)) {
+                throw SnapshotStateException("immutable imported global $index differs from the snapshot")
+            }
         }
         snapshotDataSegments.forEachIndexed { index, bytes ->
             val original = module.dataSegments[index]
@@ -503,6 +507,9 @@ public class Instance private constructor(
         }
     }
 
+    private fun isImportedConstant(index: Int): Boolean =
+        index < imports.globals.size && globals[index].type.mutability == Mutability.CONST
+
     internal fun restoreRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot, freshInstance: Boolean) {
         snapshot.memories.forEachIndexed { index, memory ->
             memories[index].restoreSnapshotMemory(memory, freshInstance)
@@ -511,7 +518,7 @@ public class Instance private constructor(
             tables[index].restoreSnapshotRefs(table.values(this))
         }
         snapshot.globals(this).forEachIndexed { index, value ->
-            globals[index].restoreSnapshotValue(value)
+            if (!isImportedConstant(index)) globals[index].restoreSnapshotValue(value)
         }
         snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
             val original = module.elementSegments[index]

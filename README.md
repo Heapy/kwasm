@@ -509,6 +509,9 @@ module supplies the element types. References still use graph IDs, so
 sharing and cycles survive a round trip. Older formats are rejected.
 Restoring into a fresh store links the module and installs the saved state
 without running its global initializers or applying active segments again.
+Imported constants belong to the host. Restore checks numeric bits (canonical NaNs,
+distinct signed zeros) or reference identity and rejects a mismatch before applying state.
+For an imported host object, rehydrate its key to the same target object.
 
 For repeated captures, `KwasmSnapshot.captureInto(instance, buffer, offset)`
 writes into an existing byte array and returns the byte count. Keep the
