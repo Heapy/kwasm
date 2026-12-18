@@ -57,6 +57,8 @@ public class Instance(
     internal val flatDirectCalls: FlatDirectCallTable? =
         if (USE_FLAT_DIRECT_CALL_METADATA) buildFlatDirectCallTable() else null
 
+    internal val gcOwner = GcOwner(module.typeSpace)
+
     public val memories: List<MemoryInstance> =
         (imports.memories + module.memories.map { MemoryInstance(it.type) })
     public val tables: List<TableInstance> =
@@ -329,7 +331,7 @@ public class Instance(
     internal fun functionTypeContext(absIndex: Int): Module? {
         if (absIndex !in 0 until functionCount) throw LinkException("unknown guest function $absIndex")
         if (!isImportedFunction(absIndex)) return module
-        val target = guestTarget(absIndex) ?: return imports.functions[absIndex].typeContext
+        val target = guestTarget(absIndex) ?: return imports.functions[absIndex].resolvedTypeContext(module)
         return target.instance.functionTypeContext(target.functionIndex)
     }
 
@@ -554,12 +556,12 @@ public class Instance(
                 is Value.Ref.Gc -> {
                     val objectValue = value.value ?: continue
                     val originalOwner = objectValue.owner
-                    if (originalOwner != null && originalOwner !== this) {
+                    if (originalOwner != null && originalOwner !== gcOwner) {
                         throw SnapshotStateException(
                             "$location belongs to a different instance",
                         )
                     }
-                    objectValue.owner = this
+                    objectValue.owner = gcOwner
                     when (objectValue) {
                         is StructObject -> {
                             val type = module.types.getOrNull(objectValue.typeIndex)
@@ -670,8 +672,8 @@ public class Instance(
             if (reference is Value.Ref.Gc) {
                 val objectValue = reference.value
                 if (objectValue != null) {
-                    if (objectValue.owner != null && objectValue.owner !== this) return false
-                    objectValue.owner = this
+                    if (objectValue.owner != null && objectValue.owner !== gcOwner) return false
+                    objectValue.owner = gcOwner
                 }
             }
             module.referenceMatches(reference, referenceType)
@@ -846,8 +848,12 @@ public class HostImport(
         this.typeContext = typeContext
     }
 
-    internal fun resolvedTypeContext(): Module? =
-        guestAddress?.instance?.functionTypeContext(guestAddress.functionIndex) ?: typeContext
+    internal fun resolvedTypeContext(importer: Module): Module? {
+        guestAddress?.let { return it.instance.functionTypeContext(it.functionIndex) }
+        // A host can bind the exact signature returned by importer.functionType().
+        // A matching numeric index alone says nothing about a different type space.
+        return typeContext ?: importer.takeIf { it.types.getOrNull(type.definitionIndex) === type }
+    }
 }
 
 /** Direct cross-instance guest function address retained by [Linker]. */

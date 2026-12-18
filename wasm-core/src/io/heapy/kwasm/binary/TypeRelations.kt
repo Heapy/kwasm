@@ -1,7 +1,10 @@
 package io.heapy.kwasm.binary
 
 /** Core GC/typed-reference subtyping over a validated module's type graph. */
-internal fun Module.isHeapSubtype(actual: HeapType, expected: HeapType): Boolean {
+internal fun Module.isHeapSubtype(actual: HeapType, expected: HeapType): Boolean =
+    typeSpace.isHeapSubtype(actual, expected)
+
+private fun TypeSpace.isHeapSubtype(actual: HeapType, expected: HeapType): Boolean {
     if (actual == expected) return actual !is HeapType.Index || actual.value in types.indices
 
     if (actual is HeapType.Index) {
@@ -71,7 +74,7 @@ internal fun functionTypeMatches(
     ) {
         return functionTypesEquivalent(actualModule, actual, expectedModule, expected)
     }
-    return actualModule.anySupertype(actual.definitionIndex) { index ->
+    return actualModule.typeSpace.anySupertype(actual.definitionIndex) { index ->
         val candidate = actualModule.types[index] as? FuncType ?: return@anySupertype false
         functionTypesEquivalent(actualModule, candidate, expectedModule, expected)
     }
@@ -91,14 +94,14 @@ internal fun functionTypesEquivalent(
     left: FuncType,
     rightModule: Module?,
     right: FuncType,
-): Boolean = CrossModuleTypeEquivalence(leftModule, rightModule).function(left, right)
+): Boolean = CrossModuleTypeEquivalence(leftModule?.typeSpace, rightModule?.typeSpace).function(left, right)
 
 internal fun valueTypesEquivalent(
     leftModule: Module?,
     left: ValType,
     rightModule: Module?,
     right: ValType,
-): Boolean = CrossModuleTypeEquivalence(leftModule, rightModule).valueType(left, right)
+): Boolean = CrossModuleTypeEquivalence(leftModule?.typeSpace, rightModule?.typeSpace).valueType(left, right)
 
 internal fun valueTypeSubtypeAcross(
     actualModule: Module?,
@@ -113,8 +116,15 @@ internal fun valueTypeSubtypeAcross(
     val expectedRef = normalizeRefType(expected) as? RefType ?: return false
     if (actualRef.nullable && !expectedRef.nullable) return false
 
-    val actualHeap = actualRef.heap
-    val expectedHeap = expectedRef.heap
+    return heapTypeSubtypeAcross(actualModule?.typeSpace, actualRef.heap, expectedModule?.typeSpace, expectedRef.heap)
+}
+
+internal fun heapTypeSubtypeAcross(
+    actualModule: TypeSpace?,
+    actualHeap: HeapType,
+    expectedModule: TypeSpace?,
+    expectedHeap: HeapType,
+): Boolean {
     return when {
         actualHeap is HeapType.Index && expectedHeap is HeapType.Index -> {
             if (actualModule == null || expectedModule == null) return false
@@ -138,8 +148,8 @@ internal fun valueTypeSubtypeAcross(
 }
 
 private class CrossModuleTypeEquivalence(
-    private val leftModule: Module?,
-    private val rightModule: Module?,
+    private val leftModule: TypeSpace?,
+    private val rightModule: TypeSpace?,
 ) {
     // Most comparisons terminate without following an index. Allocate traversal
     // state only when comparing distinct definitions, and never recurse on the
@@ -301,7 +311,7 @@ internal fun isAbstractHeapSubtype(actual: HeapType, expected: HeapType): Boolea
 }
 
 /** A valid definition has at most one supertype, always at an earlier index. */
-private inline fun Module.anySupertype(actual: Int, matches: (Int) -> Boolean): Boolean {
+private inline fun TypeSpace.anySupertype(actual: Int, matches: (Int) -> Boolean): Boolean {
     var current = actual
     while (current in types.indices) {
         if (matches(current)) return true

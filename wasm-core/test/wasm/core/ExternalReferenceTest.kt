@@ -69,7 +69,7 @@ class ExternalReferenceTest {
         assertIs<Value.Ref.Host>(instance.globals[0].value)
         val struct = assertIs<Value.Ref.Gc>(instance.globals[1].value)
         val target = assertIs<StructObject>(struct.value)
-        assertSame(instance, target.owner)
+        assertSame(instance.gcOwner, target.owner)
         assertEquals(Value.Ref.I31(-7), instance.globals[2].value)
     }
 }

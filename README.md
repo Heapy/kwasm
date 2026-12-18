@@ -290,8 +290,10 @@ slots with the supplied reference.
 
 ### Suspendable host imports
 
-Imports are supplied in WebAssembly function-index order. Each import carries
-its exact Wasm function type:
+Imports are supplied in WebAssembly function-index order. For an import
+whose signature names a guest struct or array by index, use the exact
+`module.functionType(index)` declaration to preserve its type context.
+Scalar signatures can be declared directly.
 
 ```kotlin
 import io.heapy.kwasm.HostFunction

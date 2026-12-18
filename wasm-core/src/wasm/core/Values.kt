@@ -1,5 +1,7 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.TypeSpace
+
 /**
  * Runtime value. WebAssembly is a stack machine of these typed values.
  *
@@ -93,19 +95,16 @@ internal fun Value.canonicalizeNaN(enabled: Boolean): Value {
     }
 }
 
-/** Host-heap representation of guest GC objects; identity is reference identity. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public sealed class GcObject(
-    owner: Instance?,
-    public val typeIndex: Int,
-) {
-    /**
-     * Defining instance. Snapshot decoding creates detached objects and the
-     * store binds them to the target instance before validating or installing
-     * any restored state.
-     */
-    public var owner: Instance? = owner
-        internal set
+/** Unique per instance. Escaped data retains just the type graph needed for indexed type checks. */
+internal class GcOwner(val typeSpace: TypeSpace)
+
+/** Host-heap representation of guest GC objects. Equality is reference identity. */
+@ExperimentalKwasmApi
+public sealed class GcObject(owner: Instance?, public val typeIndex: Int) {
+    internal var owner: GcOwner? = owner?.gcOwner
+
+    @InternalKwasmApi
+    public fun belongsTo(instance: Instance): Boolean = owner === instance.gcOwner
 }
 
 @io.heapy.kwasm.ExperimentalKwasmApi

@@ -1871,7 +1871,7 @@ private class SnapshotGraphEncoder(
     private fun addGc(objectValue: GcObject, path: String) {
         if (objectValue in gcIds) return
         ensureNodeCapacity(path)
-        if (objectValue.owner !== instance) {
+        if (!objectValue.belongsTo(instance)) {
             throw SnapshotStateException(
                 "$path contains a GC object owned by another or detached instance",
             )

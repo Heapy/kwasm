@@ -49,7 +49,7 @@ class SnapshotGraphValidationTest {
         tailFields[0] = root
         val boxed = root.externalizeAny()
         instance.rebindAndValidateSnapshotGraph(snapshot(boxed, boxed, boxed))
-        nodes.forEach { assertSame(instance, it.value?.owner) }
+        nodes.forEach { assertTrue(it.value!!.belongsTo(instance)) }
         assertSame(root, tailFields[0])
     }
 
@@ -64,7 +64,7 @@ class SnapshotGraphValidationTest {
         }
         assertContains(invalid.message.orEmpty(), "value stack slot 0 refers to function 5")
         val foreign = link(Value.NULL_GC)
-        foreign.value!!.owner = Instance(module)
+        foreign.value!!.owner = Instance(module).gcOwner
         val wrongOwner = assertFailsWith<SnapshotStateException> {
             instance.rebindAndValidateSnapshotGraph(snapshot(foreign.externalizeAny()))
         }

@@ -1182,8 +1182,8 @@ class SnapshotTest {
         val convertedHost =
             ((target.globals[4].value as Value.Ref.AnyExtern).external as Value.Ref.Host).value
 
-        assertSame(target, restoredStruct.owner)
-        assertSame(target, restoredArray.owner)
+        assertTrue(restoredStruct.belongsTo(target))
+        assertTrue(restoredArray.belongsTo(target))
         assertSame(restoredArray, (restoredStruct.fields.single() as Value.Ref.Gc).value)
         assertSame(restoredStruct, (restoredArray.elements.single() as Value.Ref.Gc).value)
         assertSame(target.tags.single(), restoredException.tag)
@@ -1242,7 +1242,7 @@ class SnapshotTest {
             val encoded = encode(reference.externalizeAny(), alias)
             val restored = KwasmSnapshot.restore(encoded, module, snapshotStore())
             val guest = (restored.globals[3].value as Value.Ref.Host).externalizedGuestOrNull() as Value.Ref.Gc
-            assertSame(restored, guest.value?.owner)
+            assertTrue(guest.value!!.belongsTo(restored))
             assertFalse(guest.value === reference.value)
             if (alias == reference) assertSame(guest.value, (restored.globals[4].value as Value.Ref.Gc).value)
 

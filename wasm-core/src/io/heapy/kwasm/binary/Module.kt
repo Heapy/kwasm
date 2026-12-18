@@ -1,5 +1,21 @@
 package io.heapy.kwasm.binary
 
+/** Shared index space for escaped references. It has no edge back to code, data or a live instance. */
+internal class TypeSpace(val types: List<DefinedType>, recursionGroups: List<RecursionGroup>) {
+    // A plain type declaration is a singleton recursion group. Only modules
+    // with multi-member groups need an index to recover their boundaries.
+    private val groupByType: Array<RecursionGroup?>? =
+        if (recursionGroups.none { it.size > 1 }) null else {
+            arrayOfNulls<RecursionGroup>(types.size).also { groups ->
+                for (group in recursionGroups) {
+                    if (group.size > 1) groups.fill(group, group.startTypeIndex, group.startTypeIndex + group.size)
+                }
+            }
+        }
+
+    internal fun groupAt(index: Int): RecursionGroup? = groupByType?.get(index)
+}
+
 /**
  * In-memory representation of a decoded WebAssembly module.
  *
@@ -37,18 +53,7 @@ public class Module internal constructor(
     public val types: List<DefinedType> = types.mapIndexed(::freezeDefinedType).frozen()
     public val recursionGroups: List<RecursionGroup> = recursionGroups.frozen()
 
-    // A plain type declaration is a singleton recursion group. Only modules
-    // with multi-member groups need an index to recover their boundaries.
-    private val groupByType: Array<RecursionGroup?>? =
-        if (recursionGroups.none { it.size > 1 }) null else {
-            arrayOfNulls<RecursionGroup>(types.size).also { groups ->
-                for (group in recursionGroups) {
-                    if (group.size > 1) groups.fill(group, group.startTypeIndex, group.startTypeIndex + group.size)
-                }
-            }
-        }
-
-    internal fun groupAt(index: Int): RecursionGroup? = groupByType?.get(index)
+    internal val typeSpace = TypeSpace(this.types, this.recursionGroups)
 
     public val imports: List<Import> = imports.frozen()
     public val functions: List<Function> = functions.map {

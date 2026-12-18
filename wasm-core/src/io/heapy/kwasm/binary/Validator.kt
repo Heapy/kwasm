@@ -255,7 +255,7 @@ private class Validator(
         module.types.forEachIndexed { index, type ->
             // The entire current recursion group is in scope, together with
             // all earlier groups. Later groups are never visible here.
-            val group = module.groupAt(index)
+            val group = module.typeSpace.groupAt(index)
             val visibleTypes = if (group == null) index + 1 else group.startTypeIndex + group.size
             if (type.supertypes.size > 1) invalid("type $index declares more than one supertype")
             type.supertypes.forEach { supertypeIndex ->

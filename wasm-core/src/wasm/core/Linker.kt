@@ -127,7 +127,7 @@ public class Linker {
                     val function = (value as? ExternalValue.Function)?.import
                         ?: wrongKind(import, "function")
                     val expected = module.functionTypeByTypeIndex(desc.typeIndex)
-                    val actualModule = function.resolvedTypeContext()
+                    val actualModule = function.resolvedTypeContext(module)
                     if (!functionTypeMatches(actualModule, function.type, module, expected)) {
                         incompatible(import, "function type $expected", function.type.toString())
                     }
