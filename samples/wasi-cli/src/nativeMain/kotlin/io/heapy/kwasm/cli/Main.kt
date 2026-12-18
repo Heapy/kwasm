@@ -26,10 +26,10 @@ import platform.posix.errno
 import platform.posix.write
 import kotlin.system.exitProcess
 
-private const val USAGE = "usage: kwasm [--heap-stats] command.wasm [arguments...]"
+private const val USAGE = "usage: kwasm [--stats] command.wasm [arguments...]"
 
 fun main(args: Array<String>) {
-    val stats = args.firstOrNull() == "--heap-stats"
+    val stats = args.firstOrNull() == "--stats"
     val command = if (stats) args.drop(1) else args.toList()
     if (command.firstOrNull() == "--help") {
         println(USAGE)
@@ -64,7 +64,12 @@ private suspend fun runCommand(command: List<String>, stats: Boolean, errors: Wa
         standardOutput = output(STDOUT_FILENO),
         standardError = errors,
     ))
-    val store = Store(StoreConfig(limits = ExecutionLimits(maxGcHeapBytes = 64L * 1024 * 1024)))
+    val executionLimits = ExecutionLimits(
+        maxGcHeapBytes = 64L * 1024 * 1024,
+        maxMemoryPages = 1024,
+        maxTableElements = 1_000_000,
+    )
+    val store = Store(StoreConfig(limits = executionLimits))
     return try {
         val instance = wasi.instantiate(store, module)
         instance.runStart()
@@ -74,7 +79,10 @@ private suspend fun runCommand(command: List<String>, stats: Boolean, errors: Wa
         exit.exitCode.toInt()
     } finally {
         try {
-            if (stats) errors.write("${store.gcHeapStats()}\n".encodeToByteArray())
+            if (stats) {
+                val report = "${store.gcHeapStats()}\n${store.storageStats()}\n${store.codeCacheStats()}\n"
+                errors.write(report.encodeToByteArray())
+            }
         } finally {
             store.cancel()
         }

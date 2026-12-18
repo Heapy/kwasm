@@ -172,7 +172,7 @@ and passes the remaining arguments through WASI Preview 1.
 build=samples/wasi-cli/build
 cli="$build/bin/macosArm64/debugExecutable/kwasm.kexe"
 guest="$build/compileSync/wasmWasi/main/developmentExecutable/kotlin/kwasm-samples-wasi-cli.wasm"
-"$cli" --heap-stats "$guest" 10 -3 35
+"$cli" --stats "$guest" 10 -3 35
 # sum = 42
 ```
 
@@ -186,9 +186,10 @@ Pass another Preview 1 command with memory zero and an exported `_start`
 to run a different guest. Recompile only the Wasm guest when editing the script.
 
 The [host](samples/wasi-cli/src/nativeMain/kotlin/io/heapy/kwasm/cli/Main.kt)
-uses a 64 MiB logical guest heap limit. It forwards standard output, standard
-error and the process exit code. The optional heap report goes to standard
-error. Standard input is empty, with no inherited environment or preopened
+limits the logical GC heap and linear memory to 64 MiB each and tables to
+one million live slots in total. It forwards standard output, standard
+error and the process exit code. `--stats` reports heap, storage and code cache
+counters on standard error. Standard input is empty, with no inherited environment or preopened
 directories. Use this example with trusted commands. It sets no fuel or
 wall-clock limit.
 
