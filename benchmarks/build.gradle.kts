@@ -4,6 +4,7 @@ import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
 import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.testing.AbstractTestTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -11,11 +12,18 @@ plugins {
     alias(libs.plugins.kotlinx.benchmark)
 }
 
-val hasCoreMarkAsset =
-    providers.environmentVariable("KWASM_COREMARK_WASM")
-        .map { it.isNotBlank() }
-        .orElse(false)
+val coreMarkPath = providers.environmentVariable("KWASM_COREMARK_WASM")
+val hasCoreMarkAsset = coreMarkPath.map { it.isNotBlank() }.orElse(false)
 val coreMarkFixedIterations = 100
+
+tasks.withType<AbstractTestTask>().configureEach {
+    val fixture = coreMarkPath.orNull
+    inputs.property("coreMarkConfigured", hasCoreMarkAsset)
+    if (!fixture.isNullOrBlank()) {
+        inputs.file(fixture).withPropertyName("coreMarkFixture").withPathSensitivity(PathSensitivity.NONE)
+        inputs.property("coreMarkExport", providers.environmentVariable("KWASM_COREMARK_EXPORT").orElse("run"))
+    }
+}
 
 /**
  * Forks per measured benchmark.
@@ -416,7 +424,6 @@ benchmarkTargets.forEach { target ->
     val runWasmtimeReference =
         tasks.register<Exec>("run${capitalized}WasmtimeReference") {
             val runnerPath = providers.environmentVariable("KWASM_WASMTIME_REFERENCE_RUNNER")
-            val coreMarkPath = providers.environmentVariable("KWASM_COREMARK_WASM")
             val runnerPathValue = runnerPath.orNull.orEmpty()
             val coreMarkPathValue = coreMarkPath.orNull.orEmpty()
             val fibFixtureFile = fibFixture
@@ -459,7 +466,6 @@ benchmarkTargets.forEach { target ->
         }
 
     tasks.register<Exec>("${target}CompiledReferenceReport") {
-        val coreMarkPath = providers.environmentVariable("KWASM_COREMARK_WASM")
         val machineDescription =
             providers.environmentVariable("KWASM_BENCHMARK_MACHINE")
                 .orElse(
@@ -522,7 +528,6 @@ benchmarkTargets.forEach { target ->
     }
 
     tasks.register<Exec>("${target}ExternalComparisonReport") {
-        val coreMarkPath = providers.environmentVariable("KWASM_COREMARK_WASM")
         val machineDescription =
             providers.environmentVariable("KWASM_BENCHMARK_MACHINE")
                 .orElse(

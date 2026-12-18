@@ -398,7 +398,16 @@ the cached bytes on each invocation and leaves local Chasm checkouts alone.
 export KWASM_COREMARK_WASM="$(scripts/prepare-benchmark-upstreams.sh)"
 ```
 
-Run CoreMark alone:
+With that variable set, the benchmark tests compare single stepping, metered
+IR dispatch and unmetered slot execution. They verify the guest score, all
+linear memory bytes and the fuel charged by both metered modes. Run this
+check before interpreting changes in wall time.
+
+```shell
+./gradlew :benchmarks:jvmTest :benchmarks:macosArm64Test
+```
+
+To time CoreMark alone, run the external profile.
 
 ```shell
 KWASM_COREMARK_WASM=/absolute/path/coremark.wasm \

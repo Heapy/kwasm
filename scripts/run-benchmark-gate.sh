@@ -24,6 +24,7 @@ case "${COMPARE_WITH_MAIN:?}" in
   *) echo "COMPARE_WITH_MAIN must be true or false" >&2; exit 2 ;;
 esac
 
+./gradlew "${flags[@]}" ":benchmarks:${target}Test"
 ./gradlew "${flags[@]}" "${external[@]}"
 if [[ "$COMPARE_WITH_MAIN" == true ]]; then
   bash "$measure" "$target" "$BASELINE_REVISION" --paired

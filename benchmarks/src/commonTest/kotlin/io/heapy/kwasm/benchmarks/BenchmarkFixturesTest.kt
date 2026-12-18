@@ -126,10 +126,13 @@ class BenchmarkFixturesTest {
         if (PlatformBinary.environment("KWASM_COREMARK_WASM").isNullOrBlank()) return
 
         val kwasm = ExternalCoreMarkBenchmark().apply { prepare() }
-        val chasm = PinnedChasmBenchmark().apply { prepare() }
-
-        assertEquals(10f, kwasm.coreMarkWasm())
-        assertEquals(10f, chasm.coreMark())
+        try {
+            val chasm = PinnedChasmBenchmark().apply { prepare() }
+            assertEquals(10f, kwasm.coreMarkWasm())
+            assertEquals(10f, chasm.coreMark())
+        } finally {
+            kwasm.cleanup()
+        }
     }
 
     @Test

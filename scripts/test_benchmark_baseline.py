@@ -93,6 +93,7 @@ esac
                 timing = "--stacktrace --no-build-cache --daemon --init-script "
                 timing += str(MEASURE.with_name("benchmark-history.init.gradle"))
                 self.assertEqual([
+                    f"candidate {flags} :benchmarks:{target}Test",
                     external,
                     f"candidate {flags} :benchmarks:{task}",
                     f"base {flags} :benchmarks:{task}",
@@ -104,13 +105,24 @@ esac
     def test_without_history_keeps_the_external_comparison_and_uses_no_baseline(self):
         result, calls = self.run_gate("jvm", paired="false")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(2, len(calls))
-        self.assertIn(":benchmarks:jvmExternalComparisonReport", calls[0])
-        self.assertIn(":benchmarks:performanceGateToolTest", calls[0])
-        self.assertIn(":benchmarks:jvmPerformanceGate", calls[1])
+        self.assertEqual(3, len(calls))
+        checks, external, gate = calls
+        self.assertEqual("candidate --stacktrace :benchmarks:jvmTest", checks)
+        self.assertIn(":benchmarks:jvmExternalComparisonReport", external)
+        self.assertIn(":benchmarks:performanceGateToolTest", external)
+        self.assertIn(":benchmarks:jvmPerformanceGate", gate)
         self.assertNotIn("--init-script", " ".join(calls))
-        self.assertIn("-Pkwasm.benchmark.baseline=", calls[1].split())
+        self.assertIn("-Pkwasm.benchmark.baseline=", gate.split())
         self.assertFalse((self.root / "benchmarks/build/performance/history").exists())
+
+    def test_failed_differential_checks_prevent_any_timing(self):
+        for target in ("jvm", "linuxX64", "macosArm64"):
+            with self.subTest(target=target):
+                result, calls = self.run_gate(target, fail_at=f":benchmarks:{target}Test")
+                self.assertEqual(7, result.returncode, result.stderr)
+                self.assertEqual(1, len(calls))
+                self.assertTrue(calls[0].endswith(f" :benchmarks:{target}Test"))
+                (self.root / "invocations").unlink()
 
     def test_failed_preparation_does_not_run_the_candidate_gate(self):
         for step in ("ExternalComparisonReport", "linkLinuxX64BenchmarkReleaseExecutableLinuxX64"):
