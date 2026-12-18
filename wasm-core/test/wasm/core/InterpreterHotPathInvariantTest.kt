@@ -23,6 +23,7 @@ import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.freezeInstructions
+import io.heapy.kwasm.ir.Fusion
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -287,15 +288,15 @@ class InterpreterHotPathInvariantTest {
         )
 
         assertEquals(
-            LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
+            Fusion.encode(Fusion.COMPARE_BRANCH, 4),
             Store().code.planFor(freezeInstructions(fibShape)).fusions!!.first(),
         )
         assertEquals(
-            LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
+            Fusion.encode(Fusion.COMPARE_BRANCH, 4),
             Store().code.planFor(freezeInstructions(loopLimitShape)).fusions!!.first(),
         )
         assertEquals(
-            LINEAR_PLAN_PRODUCERS_BINARY,
+            Fusion.encode(Fusion.PAIR, 3),
             Store().code.planFor(freezeInstructions(arithmeticShape)).fusions!!.first(),
         )
     }
@@ -312,11 +313,11 @@ class InterpreterHotPathInvariantTest {
         val updateWithoutBackedge = updateAndBackedge.dropLast(1)
 
         assertEquals(
-            LINEAR_PLAN_PRODUCERS_BINARY_SET_BR,
+            Fusion.encode(Fusion.UPDATE_BRANCH, 5),
             Store().code.planFor(freezeInstructions(updateAndBackedge)).fusions!!.first(),
         )
         assertEquals(
-            LINEAR_PLAN_PRODUCERS_BINARY_SET,
+            Fusion.encode(Fusion.PAIR_SET, 4),
             Store().code.planFor(freezeInstructions(updateWithoutBackedge)).fusions!!.first(),
         )
     }
@@ -432,7 +433,7 @@ class InterpreterHotPathInvariantTest {
                 val module = unvalidatedFusedFunctionBranchModule(depth)
                 val store = Store(StoreConfig(checkpointMode = mode))
                 assertEquals(
-                    LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
+                    Fusion.encode(Fusion.COMPARE_BRANCH, 4),
                     store.code.planFor(module.functions.single().body).fusions!!.first(),
                 )
 
@@ -721,8 +722,8 @@ class InterpreterHotPathInvariantTest {
             assertEquals(body[index].opcode, ir[index].opcode)
         }
         assertEquals(
-            LINEAR_PLAN_I32_EXPRESSION_OFFSET + body.size,
-            fusions.first().toInt(),
+            Fusion.encode(Fusion.EXPRESSION, body.size),
+            fusions.first(),
         )
     }
 
@@ -845,8 +846,8 @@ class InterpreterHotPathInvariantTest {
         val blockBody = (functionBody[2] as Block).body
         val loopBody = (blockBody.single() as Loop).body
         val plan = checkNotNull(store.code.planFor(loopBody).fusions)
-        assertEquals(LINEAR_PLAN_PRODUCERS_BINARY_SET_BR, plan[4])
-        if (!fused) plan[4] = LINEAR_PLAN_PRODUCERS_BINARY_SET
+        assertEquals(Fusion.encode(Fusion.UPDATE_BRANCH, 5), plan[4])
+        if (!fused) plan[4] = Fusion.encode(Fusion.PAIR_SET, 4)
     }
 
     private suspend fun compareBranchTrap(
@@ -888,7 +889,7 @@ class InterpreterHotPathInvariantTest {
         )
         val plan = checkNotNull(store.code.planFor(module.functions.single().body).fusions)
         for (pc in listOf(0, 4, 8)) {
-            assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[pc])
+            assertEquals(Fusion.encode(Fusion.COMPARE_BRANCH, 4), plan[pc])
         }
         val instance = Instance(store, module, ResolvedImports())
 
@@ -933,8 +934,8 @@ class InterpreterHotPathInvariantTest {
         val functionBody = module.functions.single().body
         val loopBody = (functionBody[2] as Loop).body
         val plan = checkNotNull(store.code.planFor(loopBody).fusions)
-        assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[4])
-        if (!fused) plan[4] = LINEAR_PLAN_PRODUCERS_BINARY
+        assertEquals(Fusion.encode(Fusion.COMPARE_BRANCH, 4), plan[4])
+        if (!fused) plan[4] = Fusion.encode(Fusion.PAIR, 3)
 
         val invocation = async {
             Instance(store, module, ResolvedImports()).invoke("count").single()
@@ -969,8 +970,8 @@ class InterpreterHotPathInvariantTest {
         )
         val compareBranchBody = (module.functions.single().body[1] as Block).body
         val plan = checkNotNull(store.code.planFor(compareBranchBody).fusions)
-        assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[1])
-        if (!fused) plan[1] = LINEAR_PLAN_PRODUCERS_BINARY
+        assertEquals(Fusion.encode(Fusion.COMPARE_BRANCH, 4), plan[1])
+        if (!fused) plan[1] = Fusion.encode(Fusion.PAIR, 3)
         val instance = Instance(
             store,
             module,
@@ -1010,8 +1011,8 @@ class InterpreterHotPathInvariantTest {
         val functionBody = module.functions.single().body
         val compareBranchBody = (functionBody.first() as Block).body
         val plan = checkNotNull(store.code.planFor(compareBranchBody).fusions)
-        assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[1])
-        if (!fused) plan[1] = LINEAR_PLAN_PRODUCERS_BINARY
+        assertEquals(Fusion.encode(Fusion.COMPARE_BRANCH, 4), plan[1])
+        if (!fused) plan[1] = Fusion.encode(Fusion.PAIR, 3)
     }
 
     private fun compareBranchModule(localLimit: Boolean = false): Module = validatedModule {

@@ -5,23 +5,19 @@ import io.heapy.kwasm.binary.CatchClause
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.HeapType
-import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.functionTypeMatches
+import io.heapy.kwasm.ir.ExecutableBody
+import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.IrInstruction
 import io.heapy.kwasm.ir.operation
 import io.heapy.kwasm.ir.requiresCallCheckpoint
 import kotlin.math.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
-
-private const val HOISTED_COMPARE_BRANCH_OUTCOME_NOT_FUSED: Long = -2L
-private const val HOISTED_COMPARE_BRANCH_OUTCOME_FALLTHROUGH: Long = -1L
-private const val HOISTED_COMPARE_BRANCH_TAKEN_DEPTH_MASK: Long = 0xFFFF_FFFFL
-private const val PLANNED_COMPARE_BRANCH_INSTRUCTION_COUNT: Int = 4
 
 /**
  * Suspendable interpreter whose value stack, call frames, and control frames
@@ -246,29 +242,29 @@ internal object Interpreter {
                 control.pc = pc
                 return
             }
-            val superInstruction = fusions?.get(pc)?.toInt() ?: 0
-            val plannedInstructionCount = plannedInstructionCount(superInstruction)
+            val fusion = fusions?.get(pc)?.toInt() ?: 0
+            val sourceCount = Fusion.length(fusion)
             if (
-                superInstruction != 0 &&
-                stack.size + plannedValueStackDepth(superInstruction) <= maxValueStackSlots
+                fusion != 0 &&
+                stack.size + Fusion.stackGrowth(fusion) <= maxValueStackSlots
             ) {
-                if (superInstruction == LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF.toInt()) {
+                if (Fusion.kind(fusion) == Fusion.COMPARE_BRANCH) {
                     when (
-                        val outcome = evaluatePlannedProducersCompareBrIfHoisted(
+                        val outcome = compareBranch(
                             frame,
                             locals,
                             localsBase,
-                            body,
+                            ir!!,
                             pc,
                         )
                     ) {
-                        HOISTED_COMPARE_BRANCH_OUTCOME_NOT_FUSED -> Unit
-                        HOISTED_COMPARE_BRANCH_OUTCOME_FALLTHROUGH -> {
-                            pc += plannedInstructionCount
+                        DEFER_BRANCH -> Unit
+                        FALL_THROUGH -> {
+                            pc += sourceCount
                             continue
                         }
                         else -> {
-                            control.pc = pc + plannedInstructionCount
+                            control.pc = pc + sourceCount
                             check(!branch(store, frame, outcome.toInt())) {
                                 "non-loop planned branch unexpectedly requested a checkpoint"
                             }
@@ -280,29 +276,26 @@ internal object Interpreter {
                     // group containing division or memory operations.
                     control.pc = pc
                     if (
-                        executePlannedSuperInstruction(
+                        executeFusion(
                             instance,
                             control,
                             stack,
                             locals,
                             localsBase,
                             i32ExpressionScratch,
-                            body,
+                            ir!!,
                             pc,
-                            superInstruction,
+                            fusion,
                         )
                     ) {
-                        pc += plannedInstructionCount
+                        pc += sourceCount
                         if (stack.size > maxValueStackSlots) {
                             control.pc = pc
                             store.stack.ensureValueLimit()
                         }
-                        if (
-                            superInstruction ==
-                            LINEAR_PLAN_PRODUCERS_BINARY_SET_BR.toInt()
-                        ) {
+                        if (Fusion.kind(fusion) == Fusion.UPDATE_BRANCH) {
                             control.pc = pc
-                            check(!branch(store, frame, (body[pc - 1] as Br).depth)) {
+                            check(!branch(store, frame, ir[pc - 1].immediate)) {
                                 "checkpoint-free planned branch requested a checkpoint"
                             }
                             if (
@@ -387,33 +380,33 @@ internal object Interpreter {
                 store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
                 return LinearHotLoopResult.Complete
             }
-            val superInstruction = fusions?.get(pc)?.toInt() ?: 0
-            val plannedInstructionCount = plannedInstructionCount(superInstruction)
-            val canExecutePlannedInstruction =
+            val fusion = fusions?.get(pc)?.toInt() ?: 0
+            val sourceCount = Fusion.length(fusion)
+            val canFuse =
                 !checkpointCompleted &&
-                superInstruction != 0 &&
-                instructionsUntilCheckpoint > plannedInstructionCount &&
-                stack.size + plannedValueStackDepth(superInstruction) <= maxValueStackSlots
-            if (canExecutePlannedInstruction) {
-                if (superInstruction == LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF.toInt()) {
+                fusion != 0 &&
+                instructionsUntilCheckpoint > sourceCount &&
+                stack.size + Fusion.stackGrowth(fusion) <= maxValueStackSlots
+            if (canFuse) {
+                if (Fusion.kind(fusion) == Fusion.COMPARE_BRANCH) {
                     when (
-                        val outcome = evaluatePlannedProducersCompareBrIfHoisted(
+                        val outcome = compareBranch(
                             frame,
                             locals,
                             localsBase,
-                            body,
+                            ir!!,
                             pc,
                         )
                     ) {
-                        HOISTED_COMPARE_BRANCH_OUTCOME_NOT_FUSED -> Unit
-                        HOISTED_COMPARE_BRANCH_OUTCOME_FALLTHROUGH -> {
-                            instructionsUntilCheckpoint -= plannedInstructionCount
-                            pc += plannedInstructionCount
+                        DEFER_BRANCH -> Unit
+                        FALL_THROUGH -> {
+                            instructionsUntilCheckpoint -= sourceCount
+                            pc += sourceCount
                             continue
                         }
                         else -> {
-                            instructionsUntilCheckpoint -= plannedInstructionCount
-                            control.pc = pc + plannedInstructionCount
+                            instructionsUntilCheckpoint -= sourceCount
+                            control.pc = pc + sourceCount
                             store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
                             check(!branch(store, frame, outcome.toInt())) {
                                 "non-loop planned branch unexpectedly requested a checkpoint"
@@ -427,32 +420,29 @@ internal object Interpreter {
                     control.pc = pc
                     store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
                     if (
-                        executePlannedSuperInstruction(
+                        executeFusion(
                             instance,
                             control,
                             stack,
                             locals,
                             localsBase,
                             i32ExpressionScratch,
-                            body,
+                            ir!!,
                             pc,
-                            superInstruction,
+                            fusion,
                         )
                     ) {
-                        instructionsUntilCheckpoint -= plannedInstructionCount
-                        pc += plannedInstructionCount
+                        instructionsUntilCheckpoint -= sourceCount
+                        pc += sourceCount
                         if (stack.size > maxValueStackSlots) {
                             control.pc = pc
                             store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
                             store.stack.ensureValueLimit()
                         }
-                        if (
-                            superInstruction ==
-                            LINEAR_PLAN_PRODUCERS_BINARY_SET_BR.toInt()
-                        ) {
+                        if (Fusion.kind(fusion) == Fusion.UPDATE_BRANCH) {
                             control.pc = pc
                             store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                            if (branch(store, frame, (body[pc - 1] as Br).depth)) {
+                            if (branch(store, frame, ir[pc - 1].immediate)) {
                                 return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
                             }
                             if (
@@ -527,51 +517,6 @@ internal object Interpreter {
     }
 
     /**
-     * Evaluates the comparison/branch shape used by the fib, SHA, and JSON
-     * fixtures without performing its control transfer. Callers can therefore
-     * publish observable PC and checkpoint state before a taken branch invokes
-     * an embedder listener. Loop back-edges alone request a post-branch
-     * checkpoint, so they fall back before advancing the PC; their validated
-     * comparison is side-effect-free and may be evaluated again there. Taken
-     * depths use the non-negative unsigned representation of all 32 Int bits,
-     * leaving the two negative sentinel outcomes distinct even for malformed
-     * negative depths.
-     */
-    private fun evaluatePlannedProducersCompareBrIfHoisted(
-        frame: GuestCallFrame,
-        locals: RuntimeValueStack,
-        localsBase: Int,
-        body: List<Instr>,
-        pc: Int,
-    ): Long {
-        val first = body[pc] as FcIndex
-        val second = body[pc + 1]
-        val operation = body[pc + 2] as Simple
-        val branchInstruction = body[pc + 3] as BrIf
-        val left = locals.getI32(localsBase + first.index)
-        val right = if (second is I32Const) {
-            second.value
-        } else {
-            locals.getI32(localsBase + (second as FcIndex).index)
-        }
-        val shouldBranch = executeI32Binary(operation.opcode, left, right) != 0
-        if (shouldBranch) {
-            val targetIndex = frame.controls.lastIndex - branchInstruction.depth
-            if (
-                targetIndex in 0 until frame.controls.size &&
-                frame.controls[targetIndex].kind == ControlKind.Loop
-            ) {
-                return HOISTED_COMPARE_BRANCH_OUTCOME_NOT_FUSED
-            }
-        }
-        return if (shouldBranch) {
-            branchInstruction.depth.toLong() and HOISTED_COMPARE_BRANCH_TAKEN_DEPTH_MASK
-        } else {
-            HOISTED_COMPARE_BRANCH_OUTCOME_FALLTHROUGH
-        }
-    }
-
-    /**
      * JVM/Android variant retained from the pre-hoist interpreter. Publishing
      * the PC directly on every instruction preserves the managed-runtime code
      * shape; the Native-specific state hoist is selected separately.
@@ -594,19 +539,19 @@ internal object Interpreter {
             ) {
                 return
             }
-            val superInstruction = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
+            val fusion = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
             if (
-                superInstruction != 0 &&
-                store.stack.values.size + plannedValueStackDepth(superInstruction) <=
+                fusion != 0 &&
+                store.stack.values.size + Fusion.stackGrowth(fusion) <=
                     store.config.limits.maxValueStackSlots
             ) {
                 if (
-                    superInstruction == LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF.toInt() &&
-                    executePlannedProducersCompareBrIfOriginal(
+                    Fusion.kind(fusion) == Fusion.COMPARE_BRANCH &&
+                    executeCompareBranch(
                         store,
                         frame,
                         control,
-                        body,
+                        ir!!,
                         pc,
                         meterCheckpoint = false,
                     )
@@ -620,27 +565,24 @@ internal object Interpreter {
                     }
                     continue
                 } else if (
-                    superInstruction != LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF.toInt() &&
-                    executePlannedSuperInstructionOriginal(
+                    Fusion.kind(fusion) != Fusion.COMPARE_BRANCH &&
+                    executeFrameFusion(
                         store,
                         frame,
                         control,
-                        body,
+                        ir!!,
                         pc,
-                        superInstruction,
+                        fusion,
                     )
                 ) {
-                    control.pc += plannedInstructionCount(superInstruction)
+                    control.pc += Fusion.length(fusion)
                     store.stack.ensureValueLimit()
-                    if (
-                        superInstruction ==
-                        LINEAR_PLAN_PRODUCERS_BINARY_SET_BR.toInt()
-                    ) {
+                    if (Fusion.kind(fusion) == Fusion.UPDATE_BRANCH) {
                         check(
                             !branch(
                                 store,
                                 frame,
-                                (body[control.pc - 1] as Br).depth,
+                                ir[control.pc - 1].immediate,
                             ),
                         ) {
                             "checkpoint-free planned branch requested a checkpoint"
@@ -702,22 +644,22 @@ internal object Interpreter {
             ) {
                 return LinearHotLoopResult.Complete
             }
-            val superInstruction = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
-            val plannedInstructionCount = plannedInstructionCount(superInstruction)
-            val canExecutePlannedInstruction =
+            val fusion = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
+            val sourceCount = Fusion.length(fusion)
+            val canFuse =
                 !checkpointCompleted &&
-                superInstruction != 0 &&
-                store.instructionsUntilCheckpoint > plannedInstructionCount &&
-                store.stack.values.size + plannedValueStackDepth(superInstruction) <=
+                fusion != 0 &&
+                store.instructionsUntilCheckpoint > sourceCount &&
+                store.stack.values.size + Fusion.stackGrowth(fusion) <=
                     store.config.limits.maxValueStackSlots
-            if (superInstruction == LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF.toInt()) {
+            if (Fusion.kind(fusion) == Fusion.COMPARE_BRANCH) {
                 if (
-                    canExecutePlannedInstruction &&
-                    executePlannedProducersCompareBrIfOriginal(
+                    canFuse &&
+                    executeCompareBranch(
                         store,
                         frame,
                         control,
-                        body,
+                        ir!!,
                         pc,
                         meterCheckpoint = true,
                     )
@@ -732,28 +674,25 @@ internal object Interpreter {
                     continue
                 }
             } else if (
-                canExecutePlannedInstruction &&
-                executePlannedSuperInstructionOriginal(
+                canFuse &&
+                executeFrameFusion(
                     store,
                     frame,
                     control,
-                    body,
+                    ir!!,
                     pc,
-                    superInstruction,
+                    fusion,
                 )
             ) {
-                store.instructionsUntilCheckpoint -= plannedInstructionCount
-                control.pc += plannedInstructionCount
+                store.instructionsUntilCheckpoint -= sourceCount
+                control.pc += sourceCount
                 store.stack.ensureValueLimit()
-                if (
-                    superInstruction ==
-                    LINEAR_PLAN_PRODUCERS_BINARY_SET_BR.toInt()
-                ) {
+                if (Fusion.kind(fusion) == Fusion.UPDATE_BRANCH) {
                     if (
                         branch(
                             store,
                             frame,
-                            (body[control.pc - 1] as Br).depth,
+                            ir[control.pc - 1].immediate,
                         )
                     ) {
                         return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
@@ -804,425 +743,37 @@ internal object Interpreter {
         return LinearHotLoopResult.Complete
     }
 
-    /**
-     * Managed-runtime variant kept deliberately direct: it performs the
-     * comparison and any non-loop transfer before returning a handled flag.
-     */
-    /**
-     * Executes the most common validated i32 producer/producer/operator
-     * sequence as one dispatch. Callers guarantee that no checkpoint boundary
-     * can fall inside these three logical instructions.
-     *
-     * With [meterCheckpoint] the charged countdown and the next PC are
-     * published before branching, which keeps listener- and trap-visible state
-     * consistent with four scalar instructions. Both call sites pass a
-     * constant, so the branch folds at the inlined call.
-     */
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun executePlannedProducersCompareBrIfOriginal(
+    private fun executeCompareBranch(
         store: Store,
         frame: GuestCallFrame,
         control: GuestControlFrame,
-        body: List<Instr>,
+        body: ExecutableBody,
         pc: Int,
         meterCheckpoint: Boolean,
     ): Boolean {
-        val first = body[pc] as FcIndex
-        val second = body[pc + 1]
-        val operation = body[pc + 2] as Simple
-        val branchInstruction = body[pc + 3] as BrIf
-        val locals = store.stack.locals
-        val left = locals.getI32(frame.localsBase + first.index)
-        val right = if (second is I32Const) {
-            second.value
-        } else {
-            locals.getI32(frame.localsBase + (second as FcIndex).index)
-        }
-        val shouldBranch = executeI32Binary(operation.opcode, left, right) != 0
-        if (shouldBranch) {
-            val targetIndex = frame.controls.lastIndex - branchInstruction.depth
-            if (
-                targetIndex in 0 until frame.controls.size &&
-                frame.controls[targetIndex].kind == ControlKind.Loop
-            ) {
-                return false
-            }
-        }
-
-        if (meterCheckpoint) {
-            store.instructionsUntilCheckpoint -= PLANNED_COMPARE_BRANCH_INSTRUCTION_COUNT
-        }
-        control.pc = pc + PLANNED_COMPARE_BRANCH_INSTRUCTION_COUNT
-        if (shouldBranch) {
-            check(!branch(store, frame, branchInstruction.depth)) {
+        val outcome = compareBranch(frame, store.stack.locals, frame.localsBase, body, pc)
+        if (outcome == DEFER_BRANCH) return false
+        if (meterCheckpoint) store.instructionsUntilCheckpoint -= 4
+        control.pc = pc + 4
+        if (outcome != FALL_THROUGH) {
+            check(!branch(store, frame, outcome.toInt())) {
                 "non-loop planned branch unexpectedly requested a checkpoint"
             }
         }
         return true
     }
 
-    private fun executePlannedSuperInstructionOriginal(
+    private fun executeFrameFusion(
         store: Store,
         frame: GuestCallFrame,
         control: GuestControlFrame,
-        body: List<Instr>,
+        body: ExecutableBody,
         pc: Int,
-        plan: Int,
-    ): Boolean = executePlannedSuperInstruction(
-        frame.instance,
-        control,
-        store.stack.values,
-        store.stack.locals,
-        frame.localsBase,
-        store.code.expressionScratch,
-        body,
-        pc,
-        plan,
+        code: Int,
+    ): Boolean = executeFusion(
+        frame.instance, control, store.stack.values, store.stack.locals, frame.localsBase,
+        store.code.expressionScratch, body, pc, code,
     )
-
-    private fun executePlannedSuperInstruction(
-        instance: Instance,
-        control: GuestControlFrame,
-        stack: RuntimeValueStack,
-        locals: RuntimeValueStack,
-        localsBase: Int,
-        scratch: IntArray,
-        body: List<Instr>,
-        pc: Int,
-        plan: Int,
-    ): Boolean {
-        if (plan > LINEAR_PLAN_I32_EXPRESSION_OFFSET) {
-            val count = plan - LINEAR_PLAN_I32_EXPRESSION_OFFSET
-            var depth = 0
-            for (index in pc until pc + count) {
-                when (val instruction = body[index]) {
-                    is I32Const -> scratch[depth++] = instruction.value
-                    is FcIndex -> when (instruction.opcode) {
-                        0x20 -> {
-                            scratch[depth++] =
-                                locals.getI32(localsBase + instruction.index)
-                        }
-                        0x21 -> {
-                            locals.setI32(
-                                localsBase + instruction.index,
-                                scratch[--depth],
-                            )
-                        }
-                        else -> error(
-                            "opcode 0x${instruction.opcode.toString(16)} " +
-                                "is not valid in a planned i32 expression",
-                        )
-                    }
-                    is Simple -> {
-                        val right = scratch[--depth]
-                        val leftIndex = depth - 1
-                        scratch[leftIndex] =
-                            instance.executePlannedI32Binary(
-                                control = control,
-                                instructionIndex = index,
-                                opcode = instruction.opcode,
-                                left = scratch[leftIndex],
-                                right = right,
-                            )
-                    }
-                    else -> error(
-                        "opcode 0x${instruction.opcode.toString(16)} " +
-                            "is not valid in a planned i32 expression",
-                    )
-                }
-            }
-            check(depth == 0) { "planned i32 expression left $depth temporary values" }
-            return true
-        }
-        if (plan == LINEAR_PLAN_STACK_BINARY_SET.toInt()) {
-            val operation = body[pc] as Simple
-            val right = stack.removeLastI32()
-            val left = stack.removeLastI32()
-            val target = body[pc + 1] as FcIndex
-            locals.setI32(
-                localsBase + target.index,
-                instance.executePlannedI32Binary(
-                    control = control,
-                    instructionIndex = pc,
-                    opcode = operation.opcode,
-                    left = left,
-                    right = right,
-                ),
-            )
-            return true
-        }
-        if (
-            plan == LINEAR_PLAN_CONST_BINARY.toInt() ||
-            plan == LINEAR_PLAN_CONST_BINARY_SET.toInt()
-        ) {
-            val right = (body[pc] as I32Const).value
-            val operation = body[pc + 1] as Simple
-            val result =
-                instance.executePlannedI32Binary(
-                    control = control,
-                    instructionIndex = pc + 1,
-                    opcode = operation.opcode,
-                    left = stack.removeLastI32(),
-                    right = right,
-                )
-            if (plan == LINEAR_PLAN_CONST_BINARY_SET.toInt()) {
-                val target = body[pc + 2] as FcIndex
-                locals.setI32(localsBase + target.index, result)
-            } else {
-                stack.addLastI32(result)
-            }
-            return true
-        }
-        val first = body[pc] as FcIndex
-        val second = body[pc + 1]
-        if (
-            USE_TWO_SLOT_I32_EXPRESSION_PLAN &&
-            plan == LINEAR_PLAN_TWO_SLOT_I32_EXPRESSION_SET.toInt() &&
-            executeTwoSlotI32ExpressionPlan(
-                control,
-                locals,
-                localsBase,
-                body,
-                pc,
-            ) { instructionIndex, opcode, left, right ->
-                instance.executePlannedI32Binary(
-                    control,
-                    instructionIndex,
-                    opcode,
-                    left,
-                    right,
-                )
-            }
-        ) {
-            return true
-        }
-        if (
-            plan == LINEAR_PLAN_LOCAL_BINARY.toInt() ||
-            plan == LINEAR_PLAN_LOCAL_BINARY_SET.toInt()
-        ) {
-            val operation = second as Simple
-            val result = instance.executePlannedI32Binary(
-                control = control,
-                instructionIndex = pc + 1,
-                opcode = operation.opcode,
-                left = stack.removeLastI32(),
-                right = locals.getI32(localsBase + first.index),
-            )
-            if (plan == LINEAR_PLAN_LOCAL_BINARY_SET.toInt()) {
-                val target = body[pc + 2] as FcIndex
-                locals.setI32(localsBase + target.index, result)
-            } else {
-                stack.addLastI32(result)
-            }
-            return true
-        }
-        if (
-            plan == LINEAR_PLAN_LOCAL_I32_LOAD.toInt() ||
-            plan == LINEAR_PLAN_LOCAL_I32_LOAD_SET.toInt() ||
-            plan == LINEAR_PLAN_LOCAL_I32_LOAD_TEE.toInt() ||
-            plan == LINEAR_PLAN_LOCAL_I32_LOAD_LOAD.toInt() ||
-            plan == LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_SET.toInt() ||
-            plan == LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_TEE.toInt()
-        ) {
-            val firstLoad = second as Load
-            val firstMemory = instance.memories[firstLoad.memoryIndex]
-            if (firstMemory.indexType != IndexType.I32) return false
-            val nested =
-                plan == LINEAR_PLAN_LOCAL_I32_LOAD_LOAD.toInt() ||
-                    plan == LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_SET.toInt() ||
-                    plan == LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_TEE.toInt()
-            val secondLoad = if (nested) body[pc + 2] as Load else null
-            val secondMemory = secondLoad?.let {
-                instance.memories[it.memoryIndex]
-            }
-            if (secondMemory != null && secondMemory.indexType != IndexType.I32) {
-                return false
-            }
-            var result = instance.executeWithPlannedTrapAttribution(control, pc + 1) {
-                executePlannedI32Load(
-                    firstMemory,
-                    firstLoad,
-                    locals.getI32(localsBase + first.index),
-                )
-            }
-            if (secondLoad != null) {
-                result = instance.executeWithPlannedTrapAttribution(control, pc + 2) {
-                    executePlannedI32Load(secondMemory!!, secondLoad, result)
-                }
-            }
-            when (plan) {
-                LINEAR_PLAN_LOCAL_I32_LOAD_SET.toInt() -> {
-                    val target = body[pc + 2] as FcIndex
-                    locals.setI32(localsBase + target.index, result)
-                }
-                LINEAR_PLAN_LOCAL_I32_LOAD_TEE.toInt() -> {
-                    val target = body[pc + 2] as FcIndex
-                    locals.setI32(localsBase + target.index, result)
-                    stack.addLastI32(result)
-                }
-                LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_SET.toInt() -> {
-                    val target = body[pc + 3] as FcIndex
-                    locals.setI32(localsBase + target.index, result)
-                }
-                LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_TEE.toInt() -> {
-                    val target = body[pc + 3] as FcIndex
-                    locals.setI32(localsBase + target.index, result)
-                    stack.addLastI32(result)
-                }
-                else -> stack.addLastI32(result)
-            }
-            return true
-        }
-        val operation = body[pc + 2] as Simple
-        val left = locals.getI32(localsBase + first.index)
-        val right = if (second is I32Const) {
-            second.value
-        } else {
-            locals.getI32(localsBase + (second as FcIndex).index)
-        }
-        val innerResult = instance.executePlannedI32Binary(
-            control = control,
-            instructionIndex = pc + 2,
-            opcode = operation.opcode,
-            left = left,
-            right = right,
-        )
-        var result = innerResult
-        if (
-            plan == LINEAR_PLAN_PRODUCERS_BINARY_BINARY.toInt() ||
-            plan == LINEAR_PLAN_PRODUCERS_BINARY_BINARY_SET.toInt() ||
-            plan == LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY.toInt() ||
-            plan == LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY_SET.toInt()
-        ) {
-            val outerLeft = stack.removeLastI32()
-            val outerOperation = body[pc + 3] as Simple
-            result = instance.executePlannedI32Binary(
-                control = control,
-                instructionIndex = pc + 3,
-                opcode = outerOperation.opcode,
-                left = outerLeft,
-                right = result,
-            )
-        }
-        if (
-            plan == LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY.toInt() ||
-            plan == LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY_SET.toInt()
-        ) {
-            val outerLeft = stack.removeLastI32()
-            val outerOperation = body[pc + 4] as Simple
-            result = instance.executePlannedI32Binary(
-                control = control,
-                instructionIndex = pc + 4,
-                opcode = outerOperation.opcode,
-                left = outerLeft,
-                right = result,
-            )
-        }
-        when (plan) {
-            LINEAR_PLAN_PRODUCERS_BINARY_SET.toInt(),
-            LINEAR_PLAN_PRODUCERS_BINARY_SET_BR.toInt(),
-            -> {
-                val target = body[pc + 3] as FcIndex
-                locals.setI32(localsBase + target.index, result)
-            }
-            LINEAR_PLAN_PRODUCERS_BINARY_BINARY_SET.toInt() -> {
-                val target = body[pc + 4] as FcIndex
-                locals.setI32(localsBase + target.index, result)
-            }
-            LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY_SET.toInt() -> {
-                val target = body[pc + 5] as FcIndex
-                locals.setI32(localsBase + target.index, result)
-            }
-            else -> stack.addLastI32(result)
-        }
-        return true
-    }
-
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun Instance.executePlannedI32Binary(
-        control: GuestControlFrame,
-        instructionIndex: Int,
-        opcode: Int,
-        left: Int,
-        right: Int,
-    ): Int =
-        if (opcode in 0x6D..0x70) {
-            executeWithPlannedTrapAttribution(control, instructionIndex) {
-                executeI32Binary(opcode, left, right)
-            }
-        } else {
-            executeI32Binary(opcode, left, right)
-        }
-
-    /**
-     * A fused operation normally publishes its PCs in one update after the
-     * group completes. A potentially trapping member must instead remain
-     * visible at its exact logical instruction if evaluation throws.
-     */
-    private inline fun <T> Instance.executeWithPlannedTrapAttribution(
-        control: GuestControlFrame,
-        instructionIndex: Int,
-        operation: () -> T,
-    ): T {
-        val groupStart = control.pc
-        control.pc = instructionIndex + 1
-        val result = try {
-            operation()
-        } catch (trap: WasmTrap) {
-            // Success charges the whole group in the dispatcher. On a trap only the
-            // prefix through this member ran, and it fits in the current slice.
-            if (store.config.checkpointMode == CheckpointMode.Enabled) {
-                store.instructionsUntilCheckpoint -= control.pc - groupStart
-            }
-            throw trap
-        }
-        control.pc = groupStart
-        return result
-    }
-
-    private fun plannedInstructionCount(plan: Int): Int = when (plan) {
-        LINEAR_PLAN_STACK_BINARY_SET.toInt(),
-        LINEAR_PLAN_CONST_BINARY.toInt(),
-        LINEAR_PLAN_LOCAL_BINARY.toInt(),
-        LINEAR_PLAN_LOCAL_I32_LOAD.toInt(),
-        -> 2
-        LINEAR_PLAN_LOCAL_BINARY_SET.toInt(),
-        LINEAR_PLAN_CONST_BINARY_SET.toInt(),
-        LINEAR_PLAN_LOCAL_I32_LOAD_SET.toInt(),
-        LINEAR_PLAN_LOCAL_I32_LOAD_TEE.toInt(),
-        LINEAR_PLAN_LOCAL_I32_LOAD_LOAD.toInt(),
-        -> 3
-        LINEAR_PLAN_PRODUCERS_BINARY_SET.toInt(),
-        LINEAR_PLAN_PRODUCERS_BINARY_BINARY.toInt(),
-        LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF.toInt(),
-        LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_SET.toInt(),
-        LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_TEE.toInt(),
-        -> 4
-        LINEAR_PLAN_PRODUCERS_BINARY_BINARY_SET.toInt(),
-        LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY.toInt(),
-        LINEAR_PLAN_PRODUCERS_BINARY_SET_BR.toInt(),
-        -> 5
-        LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY_SET.toInt() -> 6
-        LINEAR_PLAN_PRODUCERS_BINARY.toInt() -> 3
-        else ->
-            if (
-                USE_TWO_SLOT_I32_EXPRESSION_PLAN &&
-                plan == LINEAR_PLAN_TWO_SLOT_I32_EXPRESSION_SET.toInt()
-            ) {
-                6
-            } else if (plan > LINEAR_PLAN_I32_EXPRESSION_OFFSET) {
-                plan - LINEAR_PLAN_I32_EXPRESSION_OFFSET
-            } else {
-                0
-            }
-    }
-
-    private fun plannedValueStackDepth(plan: Int): Int =
-        if (plan > LINEAR_PLAN_I32_EXPRESSION_OFFSET) {
-            MAX_LINEAR_I32_EXPRESSION_DEPTH
-        } else {
-            2
-        }
 
     @Suppress("NOTHING_TO_INLINE")
     private inline fun checkpointRequiresSlowCheckpoint(

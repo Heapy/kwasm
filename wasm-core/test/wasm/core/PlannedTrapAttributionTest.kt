@@ -18,6 +18,7 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.ir.Fusion
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -76,7 +77,7 @@ class PlannedTrapAttributionTest {
             expectedKind = TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS,
             expectedPc = 1,
             arguments = listOf(Value.I32(65_536)),
-            expectedPlan = LINEAR_PLAN_LOCAL_I32_LOAD_LOAD,
+            expectedPlan = Fusion.encode(Fusion.LOAD, 3),
         )
         assertExactTrapPcAcrossModes(
             module = memoryModule,
@@ -84,7 +85,7 @@ class PlannedTrapAttributionTest {
             expectedPc = 2,
             arguments = listOf(Value.I32(0)),
             initialMemoryWord = 65_536,
-            expectedPlan = LINEAR_PLAN_LOCAL_I32_LOAD_LOAD,
+            expectedPlan = Fusion.encode(Fusion.LOAD, 3),
         )
         assertExactTrapPcAcrossModes(
             module = trappingConversionModule(),
@@ -100,7 +101,7 @@ class PlannedTrapAttributionTest {
             for (mode in CheckpointMode.entries) {
                 val store = Store(StoreConfig(checkpointMode = mode))
                 val body = module.functions.single().body
-                val plan = store.code.planFor(body).fusionTable(body.size)
+                val plan = checkNotNull(store.code.planFor(body).fusions)
                 plan.fill(0)
                 plan[case.planPc] = case.plan
 
@@ -177,7 +178,7 @@ class PlannedTrapAttributionTest {
         add(
             ForcedPlannedDivision(
                 name = "STACK_BINARY_SET",
-                plan = LINEAR_PLAN_STACK_BINARY_SET,
+                plan = Fusion.encode(Fusion.STACK_SET, 2),
                 planPc = 2,
                 trapPc = 2,
                 results = emptyList(),
@@ -192,8 +193,8 @@ class PlannedTrapAttributionTest {
         addAll(
             pairedForcedPlans(
                 name = "CONST_BINARY",
-                plan = LINEAR_PLAN_CONST_BINARY,
-                setPlan = LINEAR_PLAN_CONST_BINARY_SET,
+                plan = Fusion.encode(Fusion.OPERAND, 2),
+                setPlan = Fusion.encode(Fusion.OPERAND, 3),
                 planPc = 1,
                 trapPc = 2,
                 body = listOf(I32Const(1), I32Const(0), Simple(0x6D)),
@@ -202,7 +203,7 @@ class PlannedTrapAttributionTest {
         add(
             ForcedPlannedDivision(
                 name = "PRODUCERS_BINARY_SET_BR",
-                plan = LINEAR_PLAN_PRODUCERS_BINARY_SET_BR,
+                plan = Fusion.encode(Fusion.UPDATE_BRANCH, 5),
                 planPc = 0,
                 trapPc = 2,
                 results = emptyList(),
@@ -218,8 +219,8 @@ class PlannedTrapAttributionTest {
         addAll(
             pairedForcedPlans(
                 name = "LOCAL_BINARY",
-                plan = LINEAR_PLAN_LOCAL_BINARY,
-                setPlan = LINEAR_PLAN_LOCAL_BINARY_SET,
+                plan = Fusion.encode(Fusion.OPERAND, 2),
+                setPlan = Fusion.encode(Fusion.OPERAND, 3),
                 planPc = 1,
                 trapPc = 2,
                 body = listOf(I32Const(1), FcIndex(0x20, 0), Simple(0x6D)),
@@ -228,8 +229,8 @@ class PlannedTrapAttributionTest {
         addAll(
             pairedForcedPlans(
                 name = "PRODUCERS_BINARY",
-                plan = LINEAR_PLAN_PRODUCERS_BINARY,
-                setPlan = LINEAR_PLAN_PRODUCERS_BINARY_SET,
+                plan = Fusion.encode(Fusion.PAIR, 3),
+                setPlan = Fusion.encode(Fusion.PAIR_SET, 4),
                 planPc = 0,
                 trapPc = 2,
                 body = listOf(FcIndex(0x20, 0), I32Const(0), Simple(0x6D)),
@@ -238,8 +239,8 @@ class PlannedTrapAttributionTest {
         addAll(
             pairedForcedPlans(
                 name = "PRODUCERS_BINARY_BINARY",
-                plan = LINEAR_PLAN_PRODUCERS_BINARY_BINARY,
-                setPlan = LINEAR_PLAN_PRODUCERS_BINARY_BINARY_SET,
+                plan = Fusion.encode(Fusion.PAIR, 4),
+                setPlan = Fusion.encode(Fusion.PAIR_SET, 5),
                 planPc = 1,
                 trapPc = 4,
                 body = listOf(
@@ -254,8 +255,8 @@ class PlannedTrapAttributionTest {
         addAll(
             pairedForcedPlans(
                 name = "PRODUCERS_BINARY_BINARY_BINARY",
-                plan = LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY,
-                setPlan = LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY_SET,
+                plan = Fusion.encode(Fusion.PAIR, 5),
+                setPlan = Fusion.encode(Fusion.PAIR_SET, 6),
                 planPc = 2,
                 trapPc = 6,
                 body = listOf(
@@ -362,9 +363,9 @@ class PlannedTrapAttributionTest {
     private companion object {
         val expectedTwoSlotPlan: Byte =
             if (USE_TWO_SLOT_I32_EXPRESSION_PLAN) {
-                LINEAR_PLAN_TWO_SLOT_I32_EXPRESSION_SET
+                Fusion.encode(Fusion.TWO_SLOT, 6)
             } else {
-                (LINEAR_PLAN_I32_EXPRESSION_OFFSET + 6).toByte()
+                Fusion.encode(Fusion.EXPRESSION, 6)
             }
 
         val WASM_HEADER: ByteArray =

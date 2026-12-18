@@ -1,10 +1,10 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.IndexType
-import io.heapy.kwasm.binary.Instr.Load
 import io.heapy.kwasm.binary.Instr.MemoryCopy
 import io.heapy.kwasm.binary.Instr.MemoryFill
 import io.heapy.kwasm.binary.Instr.MemoryInit
+import io.heapy.kwasm.ir.IrInstruction
 
 private fun effectiveAddress(address: ULong, offset: ULong): Long {
     val effective = address + offset
@@ -14,7 +14,7 @@ private fun effectiveAddress(address: ULong, offset: ULong): Long {
     return effective.toLong()
 }
 
-internal fun executePlannedI32Load(memory: MemoryInstance, instruction: Load, rawAddress: Int): Int {
+internal fun executePlannedI32Load(memory: MemoryInstance, instruction: IrInstruction, rawAddress: Int): Int {
     val address = effectiveAddress(rawAddress.toUInt().toULong(), instruction.offset)
     return when (instruction.opcode) {
         0x28 -> memory.loadI32(address)

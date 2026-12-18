@@ -11,6 +11,7 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.ir.Fusion
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.runBlocking
@@ -47,7 +48,7 @@ class I32ExpressionPlanTest {
         val body = module.functions[1].body
 
         assertEquals(
-            (LINEAR_PLAN_I32_EXPRESSION_OFFSET + 6).toByte(),
+            Fusion.encode(Fusion.EXPRESSION, 6),
             Store().code.planFor(body).fusions!![2],
         )
         for (mode in CheckpointMode.entries) {
@@ -140,9 +141,9 @@ class I32ExpressionPlanTest {
     private companion object {
         val expectedTwoSlotPlan: Byte =
             if (USE_TWO_SLOT_I32_EXPRESSION_PLAN) {
-                LINEAR_PLAN_TWO_SLOT_I32_EXPRESSION_SET
+                Fusion.encode(Fusion.TWO_SLOT, 6)
             } else {
-                (LINEAR_PLAN_I32_EXPRESSION_OFFSET + 6).toByte()
+                Fusion.encode(Fusion.EXPRESSION, 6)
             }
 
         val WASM_HEADER: ByteArray =
