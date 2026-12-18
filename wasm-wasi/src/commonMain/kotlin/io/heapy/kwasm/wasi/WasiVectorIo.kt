@@ -5,7 +5,18 @@ import io.heapy.kwasm.HostRestoreTarget
 import io.heapy.kwasm.SnapshotFormatException
 import io.heapy.kwasm.SnapshotStateException
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.binary.ValType.I32
+import io.heapy.kwasm.binary.ValType.I64
 import kotlin.jvm.JvmInline
+
+internal fun WasiOperations.registerVectorIo() {
+    for (operation in VectorOperation.entries) {
+        val parameters = if (operation.positioned) arrayOf(I32, I32, I32, I64, I32) else arrayOf(I32, I32, I32, I32)
+        errno(operation.nameInWasi, *parameters) { memory, args ->
+            vectorIo.transfer(operation, memory, args)
+        }
+    }
+}
 
 /** The little-endian preview1 iovec is already a packed address and length. */
 @JvmInline
