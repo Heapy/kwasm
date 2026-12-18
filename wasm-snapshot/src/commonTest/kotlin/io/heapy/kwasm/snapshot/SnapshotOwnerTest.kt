@@ -1,6 +1,5 @@
 package io.heapy.kwasm.snapshot
 
-import io.heapy.kwasm.GuestFunctionAddress
 import io.heapy.kwasm.HostImport
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.ResolvedImports
@@ -84,9 +83,7 @@ class SnapshotOwnerTest {
     fun aForeignHostImportCannotBeCapturedWithLocalFrames(): Unit = runBlocking {
         val store = store()
         val hostOwner = guest(store)
-        val alias = HostImport(module.functionType(0), GuestFunctionAddress(hostOwner, 0)) {
-            error("alias invoked as a host function")
-        }
+        val alias = hostOwner.functionAddress(0)
         val caller = Instance(store, module, ResolvedImports(functions = listOf(alias)))
         parked<Unit>(caller, "nested") {
             assertFailsWith<SnapshotStateException> { KwasmSnapshot.capture(caller) }
@@ -98,9 +95,7 @@ class SnapshotOwnerTest {
     fun aLocalHostCallCannotBeRestoredAsAGuestAlias(): Unit = runBlocking {
         val store = store()
         val provider = guest(store) { 17 }
-        val alias = HostImport(module.functionType(0), GuestFunctionAddress(provider, 3)) {
-            error("guest function has no local host adapter")
-        }
+        val alias = provider.functionAddress(3)
         val target = Instance(store, module, ResolvedImports(functions = listOf(alias)))
         val bytes = snapshot("nested")
         assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, target) }

@@ -80,11 +80,34 @@ class FunctionAliasTest {
     }
 
     @Test
+    fun callerAwareReexportsUseTheOriginalImportOwnerOnBothLinkPaths(): Unit = runBlocking {
+        val owners = mutableListOf<Instance>()
+        val host = HostImport(signature, CallerAwareHostFunction { context, _ ->
+            owners += context.caller
+            assertEquals(0, context.functionIndex)
+            listOf(Value.I32(7))
+        })
+        val provider = Instance(caller(), ResolvedImports(functions = listOf(host)))
+        val alias = Linker().defineInstance("m", provider).instantiate(caller(), provider.store)
+        val remote = Linker().defineInstance("m", alias).instantiate(caller())
+        try {
+            assertTrue(alias.imports.functions.single() is GuestFunctionAddress)
+            assertTrue(remote.imports.functions.single() is HostImport)
+            assertEquals(listOf(Value.I32(7)), alias.invoke("run"))
+            assertEquals(listOf(Value.I32(7)), remote.invoke("run"))
+            assertEquals(listOf(provider, provider), owners)
+        } finally {
+            remote.store.cancel()
+            provider.store.cancel()
+        }
+    }
+
+    @Test
     fun eachAliasMustNameACompatibleFunctionInTheSameStore() {
         val base = Instance(target())
         val consumer = caller()
         fun alias(index: Int, store: Store = base.store): Instance {
-            val imported = HostImport(signature, GuestFunctionAddress(base, index)) { error("unexpected fallback") }
+            val imported = base.functionAddress(index)
             return Instance(store, consumer, ResolvedImports(functions = listOf(imported)))
         }
         alias(0)

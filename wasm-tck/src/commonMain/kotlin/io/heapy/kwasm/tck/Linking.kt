@@ -1,6 +1,7 @@
 package io.heapy.kwasm.tck
 
 import io.heapy.kwasm.GlobalInstance
+import io.heapy.kwasm.FunctionBinding
 import io.heapy.kwasm.GuestFunctionAddress
 import io.heapy.kwasm.HostFunction
 import io.heapy.kwasm.HostImport
@@ -94,7 +95,7 @@ public class TckLinker {
         registry: TckModuleRegistry,
         store: Store = Store(),
     ): Instance {
-        val functions = mutableListOf<HostImport>()
+        val functions = mutableListOf<FunctionBinding>()
         val memories = mutableListOf<MemoryInstance>()
         val tables = mutableListOf<TableInstance>()
         val globals = mutableListOf<GlobalInstance>()
@@ -117,11 +118,7 @@ public class TckLinker {
                 is ImportDesc.Function -> {
                     val function = external as? TckExtern.Function
                         ?: wrongKind(import.module, import.field, "function")
-                    functions += HostImport(
-                        function.type,
-                        function.guestAddress,
-                        HostFunction(function.function::invoke),
-                    )
+                    functions += function.guestAddress ?: HostImport(function.type, HostFunction(function.function::invoke))
                 }
                 is ImportDesc.Memory -> {
                     val memory = (external as? TckExtern.Memory)?.memory
@@ -162,7 +159,7 @@ private fun Instance.asRegisteredModule(): TckRegisteredModule {
         export.name to when (val description = export.desc) {
             is ExportDesc.Function -> TckExtern.Function(
                 type = functionType(description.index),
-                guestAddress = GuestFunctionAddress(this, description.index),
+                guestAddress = functionAddress(description.index),
             ) { arguments ->
                 invoke(export.name, arguments)
             }

@@ -43,13 +43,6 @@ public class Instance private constructor(
     public constructor(module: Module, imports: ResolvedImports = ResolvedImports()) :
         this(Store(), module, imports)
 
-    // An instance can only point to already constructed instances. Freeze the
-    // bindings and remember the terminal address of each alias once, at link
-    // time. Plain host imports need no address table.
-    private val targets = if (imports.functions.any { it.guestAddress != null }) {
-        arrayOfNulls<GuestFunctionAddress>(imports.functions.size)
-    } else null
-
     init {
         validateResolvedImports()
         store.preflight(module, imports)
@@ -78,7 +71,14 @@ public class Instance private constructor(
 
     public fun isImportedFunction(absIndex: Int): Boolean = absIndex < imports.functions.size
 
-    internal fun guestTarget(importIndex: Int): GuestFunctionAddress? = targets?.get(importIndex)
+    /** Reuse the terminal address across arbitrarily deep chains of guest re-exports. */
+    public fun functionAddress(absIndex: Int): GuestFunctionAddress {
+        if (absIndex !in 0 until functionCount) throw LinkException("unknown guest function $absIndex")
+        return guestTarget(absIndex) ?: GuestFunctionAddress(this, absIndex)
+    }
+
+    internal fun guestTarget(importIndex: Int): GuestFunctionAddress? =
+        imports.functions.getOrNull(importIndex) as? GuestFunctionAddress
 
     private fun buildFlatDirectCallTable(): FlatDirectCallTable {
         val importedFunctionCount = imports.functions.size
@@ -143,10 +143,10 @@ public class Instance private constructor(
                     val expected = module.functionTypeByTypeIndex(desc.typeIndex)
                     val index = functionIndex++
                     val resolved = imports.functions[index]
-                    resolved.guestAddress?.let { address ->
-                        checkNotNull(targets)[index] = resolveAlias(import, address, resolved.type)
+                    if (resolved is GuestFunctionAddress && resolved.instance.store !== store) {
+                        throw LinkException("guest function belongs to another store", import.module, import.field)
                     }
-                    val actual = functionType(index)
+                    val actual = resolved.type
                     if (!functionTypeMatches(functionTypeContext(index), actual, module, expected)) {
                         incompatibleImport(import, expected, actual)
                     }
@@ -179,28 +179,6 @@ public class Instance private constructor(
                 }
             }
         }
-    }
-
-    private fun resolveAlias(
-        import: Import,
-        address: GuestFunctionAddress,
-        signature: FuncType,
-    ): GuestFunctionAddress {
-        if (address.instance.store !== store) {
-            throw LinkException("guest function belongs to another store", import.module, import.field)
-        }
-        val target = address.instance
-        val index = address.functionIndex
-        if (index !in 0 until target.functionCount) {
-            throw LinkException("unknown guest function $index", import.module, import.field)
-        }
-        val terminal = if (target.isImportedFunction(index)) target.guestTarget(index) ?: address else address
-        val context = terminal.instance.functionTypeContext(terminal.functionIndex)
-        val type = terminal.instance.functionType(terminal.functionIndex)
-        if (signature !== type && !functionTypesEquivalent(context, signature, context, type)) {
-            incompatibleImport(import, type, signature)
-        }
-        return terminal
     }
 
     private fun validateImportCount(kind: String, expected: Int, actual: Int) {
@@ -325,8 +303,7 @@ public class Instance private constructor(
     public fun functionType(absIndex: Int): FuncType {
         val imported = imports.functions
         return if (absIndex < imported.size) {
-            val target = guestTarget(absIndex)
-            if (target == null) imported[absIndex].type else target.instance.functionType(target.functionIndex)
+            imported[absIndex].type
         } else {
             val local = module.functions[absIndex - imported.size]
             module.functionTypeByTypeIndex(local.typeIndex)
@@ -337,8 +314,10 @@ public class Instance private constructor(
     internal fun functionTypeContext(absIndex: Int): Module? {
         if (absIndex !in 0 until functionCount) throw LinkException("unknown guest function $absIndex")
         if (!isImportedFunction(absIndex)) return module
-        val target = guestTarget(absIndex) ?: return imports.functions[absIndex].resolvedTypeContext(module)
-        return target.instance.functionTypeContext(target.functionIndex)
+        return when (val target = imports.functions[absIndex]) {
+            is GuestFunctionAddress -> target.typeContext
+            is HostImport -> target.resolvedTypeContext(module)
+        }
     }
 
     /** Resolve an export by name, or null if absent. */

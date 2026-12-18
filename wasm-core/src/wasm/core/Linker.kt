@@ -4,10 +4,7 @@ import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
-import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.functionTypeMatches
-import io.heapy.kwasm.binary.functionTypesEquivalent
 
 /**
  * A runtime external value that can satisfy an import or be registered from an
@@ -15,7 +12,7 @@ import io.heapy.kwasm.binary.functionTypesEquivalent
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public sealed class ExternalValue {
-    public data class Function(public val import: HostImport) : ExternalValue()
+    public data class Function(public val binding: FunctionBinding) : ExternalValue()
     public data class Memory(public val memory: MemoryInstance) : ExternalValue()
     public data class Table(public val table: TableInstance) : ExternalValue()
     public data class Global(public val global: GlobalInstance) : ExternalValue()
@@ -90,16 +87,7 @@ public class Linker {
         }
         instance.module.exports.forEach { export ->
             val value = when (val desc = export.desc) {
-                is ExportDesc.Function -> ExternalValue.Function(
-                    HostImport(
-                        type = instance.functionType(desc.index),
-                        guestAddress = GuestFunctionAddress(instance, desc.index),
-                        typeContext = instance.functionTypeContext(desc.index),
-                        fn = HostFunction { arguments ->
-                            instance.invokeFunction(desc.index, arguments)
-                        },
-                    ),
-                )
+                is ExportDesc.Function -> ExternalValue.Function(instance.functionAddress(desc.index))
                 is ExportDesc.Memory -> ExternalValue.Memory(instance.memories[desc.index])
                 is ExportDesc.Table -> ExternalValue.Table(instance.tables[desc.index])
                 is ExportDesc.Global -> ExternalValue.Global(instance.globals[desc.index])
@@ -113,7 +101,7 @@ public class Linker {
         module: Module,
         store: Store = Store(),
     ): Instance {
-        val functions = mutableListOf<HostImport>()
+        val functions = mutableListOf<FunctionBinding>()
         val memories = mutableListOf<MemoryInstance>()
         val tables = mutableListOf<TableInstance>()
         val globals = mutableListOf<GlobalInstance>()
@@ -122,60 +110,27 @@ public class Linker {
         module.imports.forEach { import ->
             val value = definitions[import.module]?.get(import.field)
                 ?: throw LinkException("unknown import", import.module, import.field)
-            when (val desc = import.desc) {
+            when (import.desc) {
                 is ImportDesc.Function -> {
-                    val function = (value as? ExternalValue.Function)?.import
-                        ?: wrongKind(import, "function")
-                    val expected = module.functionTypeByTypeIndex(desc.typeIndex)
-                    val actualModule = function.resolvedTypeContext(module)
-                    if (!functionTypeMatches(actualModule, function.type, module, expected)) {
-                        incompatible(import, "function type $expected", function.type.toString())
+                    val binding = (value as? ExternalValue.Function)?.binding ?: wrongKind(import, "function")
+                    functions += if (binding is GuestFunctionAddress && binding.instance.store !== store) {
+                        HostImport(binding)
+                    } else {
+                        binding
                     }
-                    functions +=
-                        if (
-                            function.guestAddress != null &&
-                            function.guestAddress.instance.store !== store
-                        ) {
-                            HostImport(
-                                type = function.type,
-                                guestAddress = null,
-                                typeContext = actualModule,
-                                fn = function.fn,
-                            )
-                        } else {
-                            function
-                        }
                 }
-                is ImportDesc.Memory -> {
-                    val memory = (value as? ExternalValue.Memory)?.memory
-                        ?: wrongKind(import, "memory")
-                    checkMemoryImport(import, desc.type, memory)
-                    memories += memory
-                }
-                is ImportDesc.Table -> {
-                    val table = (value as? ExternalValue.Table)?.table
-                        ?: wrongKind(import, "table")
-                    table.checkImport(import, desc.type, module)
-                    tables += table
-                }
-                is ImportDesc.Global -> {
-                    val global = (value as? ExternalValue.Global)?.global
-                        ?: wrongKind(import, "global")
-                    global.checkImport(import, desc.type, module)
-                    globals += global
-                }
-                is ImportDesc.Tag -> {
-                    val tag = (value as? ExternalValue.Tag)?.tag
-                        ?: wrongKind(import, "tag")
-                    val expected = module.functionTypeByTypeIndex(desc.typeIndex)
-                    if (!functionTypesEquivalent(module, expected, tag.typeContext, tag.type)) {
-                        incompatible(import, "tag type $expected", tag.type.toString())
-                    }
-                    tags += tag
-                }
+                is ImportDesc.Memory -> memories += (value as? ExternalValue.Memory)?.memory
+                    ?: wrongKind(import, "memory")
+                is ImportDesc.Table -> tables += (value as? ExternalValue.Table)?.table
+                    ?: wrongKind(import, "table")
+                is ImportDesc.Global -> globals += (value as? ExternalValue.Global)?.global
+                    ?: wrongKind(import, "global")
+                is ImportDesc.Tag -> tags += (value as? ExternalValue.Tag)?.tag
+                    ?: wrongKind(import, "tag")
             }
         }
 
+        // All binding paths share Instance's validation before allocation or initialization.
         return Instance.instantiate(
             store,
             module,
@@ -183,28 +138,8 @@ public class Linker {
         )
     }
 
-    private fun checkMemoryImport(import: Import, expected: MemoryType, actual: MemoryInstance) {
-        val limits = expected.limits
-        val maximumMatches =
-            limits.max == null || actual.maxPages?.let { it <= limits.max } == true
-        if (
-            actual.indexType != limits.indexType ||
-            actual.sizeInPages < limits.min ||
-            !maximumMatches
-        ) {
-            incompatible(import, "memory type $expected", "runtime memory")
-        }
-    }
-
     private fun wrongKind(import: Import, expected: String): Nothing =
         throw LinkException("import is not a $expected", import.module, import.field)
-
-    private fun incompatible(import: Import, expected: String, actual: String): Nothing =
-        throw LinkException(
-            "incompatible import: expected $expected, found $actual",
-            import.module,
-            import.field,
-        )
 }
 
 /** A typed callable function export. */

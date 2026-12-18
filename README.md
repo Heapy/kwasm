@@ -431,6 +431,11 @@ whose signature names a guest struct or array by index, use the exact
 `module.functionType(index)` declaration to preserve its type context.
 Scalar signatures can be declared directly.
 
+Supply a `HostImport` for a host callback or `provider.functionAddress(index)`
+for direct guest calls inside one `Store`. Re-exports preserve the defining
+instance and its type context. `Linker.defineInstance` also supports functions
+from another store by entering that store through a suspendable host call.
+
 ```kotlin
 import io.heapy.kwasm.HostFunction
 import io.heapy.kwasm.HostImport

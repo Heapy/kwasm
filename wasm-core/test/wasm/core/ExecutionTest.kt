@@ -126,20 +126,9 @@ class ExecutionTest {
         val store = Store()
         var target = Instance(store, baseModule, ResolvedImports())
         repeat(5_000) {
-            val address = GuestFunctionAddress(target, 0)
-            target = Instance(
-                store,
-                aliasModule,
-                ResolvedImports(
-                    functions = listOf(
-                        HostImport(
-                            type = type,
-                            guestAddress = address,
-                            fn = HostFunction { error("guest alias fallback must not run") },
-                        ),
-                    ),
-                ),
-            )
+            val address = target.functionAddress(0)
+            target = Instance(store, aliasModule, ResolvedImports(functions = listOf(address)))
+            assertTrue(address === target.functionAddress(0))
         }
 
         assertEquals(listOf(Value.I32(42)), target.invoke("value"))
