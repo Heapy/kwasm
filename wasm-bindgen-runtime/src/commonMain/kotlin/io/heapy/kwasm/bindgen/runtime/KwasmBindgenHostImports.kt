@@ -3,6 +3,7 @@ package io.heapy.kwasm.bindgen.runtime
 import io.heapy.kwasm.CallerAwareHostFunction
 import io.heapy.kwasm.HostCallContext
 import io.heapy.kwasm.HostImport
+import io.heapy.kwasm.HostRestoreTarget
 import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.Instance
@@ -398,10 +399,10 @@ public class KwasmBindgenHostImportRegistry(
 
         override fun prepareRestore(
             payload: ByteArray,
-            instance: Instance,
+            target: HostRestoreTarget,
             hooks: HostSnapshotHooks?,
         ): HostSnapshotRestore {
-            requireCaller(instance)
+            requireCaller(target.instance)
             val current = state.value
             if (current.entries.isNotEmpty()) {
                 throw SnapshotStateException(

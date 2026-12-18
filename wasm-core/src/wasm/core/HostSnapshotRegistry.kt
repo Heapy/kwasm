@@ -51,7 +51,7 @@ internal class HostSnapshotRegistry {
     }
 
     fun prepare(
-        instance: Instance?,
+        execution: PreparedExecution?,
         snapshots: List<RuntimeHostSnapshot>,
         hooks: HostSnapshotHooks?,
         checkReady: () -> Unit,
@@ -60,7 +60,7 @@ internal class HostSnapshotRegistry {
         if (snapshots.size != ids.size) {
             throw SnapshotStateException("snapshot contains duplicate host participant identifiers")
         }
-        val applicable = applicable(instance)
+        val applicable = applicable(execution?.instance)
         val registered = applicable.keys
         if (ids != registered) {
             val missing = ids - registered
@@ -71,11 +71,13 @@ internal class HostSnapshotRegistry {
                 if (absent.isNotEmpty()) append("; absent from snapshot: ${absent.sorted().joinToString()}")
             })
         }
+        var target: HostRestoreTarget? = null
         return snapshots.sortedBy(RuntimeHostSnapshot::participantId).map { snapshot ->
             checkReady()
             val participant = applicable.getValue(snapshot.participantId)
-            if (participant is InstanceScopedHostSnapshotParticipant && instance != null) {
-                participant.prepareRestore(snapshot.payload(), instance, hooks)
+            if (participant is InstanceScopedHostSnapshotParticipant && execution != null) {
+                val view = target ?: HostRestoreTarget(execution).also { target = it }
+                participant.prepareRestore(snapshot.payload(), view, hooks)
             } else {
                 participant.prepareRestore(snapshot.payload(), hooks)
             }

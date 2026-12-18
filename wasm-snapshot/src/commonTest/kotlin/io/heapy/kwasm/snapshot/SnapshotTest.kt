@@ -6,6 +6,7 @@ import io.heapy.kwasm.ExecutionListener
 import io.heapy.kwasm.FuelExhaustionPolicy
 import io.heapy.kwasm.GuestException
 import io.heapy.kwasm.HostImport
+import io.heapy.kwasm.HostRestoreTarget
 import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.Instance
@@ -972,7 +973,7 @@ class SnapshotTest {
 
             override fun prepareRestore(
                 payload: ByteArray,
-                instance: Instance,
+                target: HostRestoreTarget,
                 hooks: HostSnapshotHooks?,
             ) = HostSnapshotRestore {}
         }
@@ -1706,7 +1707,7 @@ class SnapshotTest {
 
             override fun prepareRestore(
                 payload: ByteArray,
-                instance: Instance,
+                target: HostRestoreTarget,
                 hooks: HostSnapshotHooks?,
             ): HostSnapshotRestore = prepare(payload)
         }

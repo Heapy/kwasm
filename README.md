@@ -574,6 +574,10 @@ Register host participants before capture or restore. Instance-local ids may
 repeat across instances. A store-wide id applies to every instance and cannot
 also be registered locally. Restore checks the complete set of ids and prepares
 all participants before the first commit. A throwing commit poisons the store.
+An instance-scoped participant receives a `HostRestoreTarget` with the pending
+call and projected memory sizes. Use those sizes for address checks during
+preparation. The live instance still has its original memory. Bind replay
+state to the specific call with `isImportPending`.
 
 Format 5 stores numeric WasmGC arrays as contiguous little-endian bytes at
 their declared width. Restore reads directly into primitive storage. The

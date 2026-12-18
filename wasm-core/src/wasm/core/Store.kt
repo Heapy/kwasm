@@ -261,14 +261,14 @@ public class Store(
     internal fun prepareHostSnapshotRestore(
         snapshots: List<RuntimeHostSnapshot>,
         hooks: HostSnapshotHooks?,
-        instance: Instance? = null,
+        execution: PreparedExecution? = null,
     ): HostSnapshotRestore {
-        if (instance != null) requireOwned(instance)
+        if (execution != null) requireOwned(execution.instance)
         requireRestoreTarget()
         val preparedRevision = stateRevision
         val storageRevision = storage.revision
         val controlsUnchanged = controller.prepareRestoreGuard()
-        val prepared = participants.prepare(instance, snapshots, hooks, ::requireRestoreTarget)
+        val prepared = participants.prepare(execution, snapshots, hooks, ::requireRestoreTarget)
         var committed = false
         return HostSnapshotRestore {
             if (committed) {
@@ -350,6 +350,8 @@ public class Store(
         statusState.value = status
         stateRevision++
     }
+
+    internal fun isPendingImport(call: RuntimePendingImportSnapshot): Boolean = currentPendingImport === call
 
     private fun takePendingImport(): RuntimePendingImportSnapshot? {
         val pending = currentPendingImport
@@ -717,7 +719,7 @@ public class Store(
         val prepared = prepareExecution(instance, snapshot, freshInstance)
         val hostRestore = prepareHostSnapshotRestore(
             snapshots = hostSnapshots,
-            instance = instance,
+            execution = prepared,
             hooks = hooks,
         )
         val expectedFuel = controller.fuelValue()

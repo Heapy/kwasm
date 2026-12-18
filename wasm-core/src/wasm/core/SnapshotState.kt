@@ -45,6 +45,37 @@ public interface HostSnapshotParticipant {
 }
 
 /**
+ * The execution a host participant is preparing to restore. The live [instance]
+ * still has its original memory and registers until all participants have accepted.
+ */
+@ExperimentalKwasmApi
+public class HostRestoreTarget internal constructor(execution: PreparedExecution) {
+    public val instance: Instance = execution.instance
+    private val pending = execution.pendingImport
+    private val sizes = IntArray(instance.memories.size)
+
+    init {
+        val aliases = instance.imports.aliases.memories
+        val memories = execution.snapshot.instance.memories
+        var next = 0
+        for (index in sizes.indices) {
+            val first = aliases[index]
+            sizes[index] = if (first == null) memories[next++].size else sizes[first]
+        }
+    }
+
+    /** The host call to replay, with a detached argument list, or null at a guest checkpoint. */
+    public val pendingImport: PendingImport?
+        get() = pending?.let { PendingImport(it.functionIndex, it.arguments()) }
+
+    /** True when capturing or entering this exact restored call, even if a later call has the same arguments. */
+    public val isImportPending: Boolean get() = pending != null && instance.store.isPendingImport(pending)
+
+    /** Guest-visible size after commit, addressed by the module's memory index. */
+    public fun memoryByteSize(index: Int): Int = sizes[index]
+}
+
+/**
  * Host-owned state whose portable representation is bound to one [Instance].
  *
  * A store can own multiple instances. Implement this interface when a
@@ -62,10 +93,10 @@ public interface InstanceScopedHostSnapshotParticipant : HostSnapshotParticipant
         hooks: HostSnapshotHooks?,
     ): ByteArray
 
-    /** Prepare state that will be owned by [instance] after restoration. */
+    /** Validate host state against [target] before committing any changes. */
     public fun prepareRestore(
         payload: ByteArray,
-        instance: Instance,
+        target: HostRestoreTarget,
         hooks: HostSnapshotHooks?,
     ): HostSnapshotRestore
 

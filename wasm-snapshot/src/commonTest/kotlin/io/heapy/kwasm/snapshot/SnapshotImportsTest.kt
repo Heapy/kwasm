@@ -2,7 +2,11 @@ package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.GlobalInstance
 import io.heapy.kwasm.HostImport
+import io.heapy.kwasm.HostRestoreTarget
+import io.heapy.kwasm.HostSnapshotHooks
+import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.Instance
+import io.heapy.kwasm.InstanceScopedHostSnapshotParticipant
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.ResolvedImports
 import io.heapy.kwasm.SnapshotStateException
@@ -193,6 +197,68 @@ class SnapshotImportsTest {
             assertEquals(Value.I32(5), b.value)
         } finally {
             target.cancel()
+        }
+    }
+
+    @Test
+    fun participantsValidatePendingCallsAndProjectedMemorySizesBeforeCommit(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose("""
+            (module
+              (import "host" "pause" (func (param i32)))
+              (import "host" "a" (memory 1 4))
+              (import "host" "b" (memory 1 4))
+              (memory 1 4)
+              (func (export "run") i32.const 77 call 0))
+        """.trimIndent()))
+        var committed = false
+        lateinit var installed: HostRestoreTarget
+        var reject = true
+        fun instance(park: Boolean): Instance {
+            val memory = MemoryInstance(MemoryType(Limits(1u, 4u)))
+            val guest = Instance(store(), module, ResolvedImports(
+                functions = listOf(pause(module, park)),
+                memories = listOf(memory, memory),
+            ))
+            guest.store.registerHostSnapshotParticipant(guest, object : InstanceScopedHostSnapshotParticipant {
+                override val id = "test.projected-memory"
+                override fun capture(instance: Instance, hooks: HostSnapshotHooks?) = byteArrayOf()
+                override fun prepareRestore(
+                    payload: ByteArray,
+                    target: HostRestoreTarget,
+                    hooks: HostSnapshotHooks?,
+                ): HostSnapshotRestore {
+                    assertSame(guest, target.instance)
+                    assertEquals(0, target.pendingImport?.functionIndex)
+                    assertEquals(listOf(Value.I32(77)), target.pendingImport?.arguments)
+                    assertEquals(listOf(2, 2, 3), (0..2).map { target.memoryByteSize(it) / 65_536 })
+                    assertEquals(listOf(1uL, 1uL, 1uL), guest.memories.map { it.sizeInPages })
+                    if (reject) throw SnapshotStateException("host validation rejected the call")
+                    assertEquals(false, target.isImportPending)
+                    return HostSnapshotRestore {
+                        installed = target
+                        committed = true
+                    }
+                }
+            })
+            return guest
+        }
+        val source = instance(park = true)
+        source.memories[0].grow(1)
+        source.memories[2].grow(2)
+        val bytes = capture(source)
+        val target = instance(park = false)
+        try {
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, target) }
+            assertEquals(false, committed)
+            reject = false
+            KwasmSnapshot.restore(bytes, target)
+            assertEquals(true, committed)
+            assertEquals(true, installed.isImportPending)
+            assertEquals(listOf(2uL, 2uL, 3uL), target.memories.map { it.sizeInPages })
+            assertEquals(emptyList(), target.resume())
+            assertEquals(false, installed.isImportPending)
+        } finally {
+            target.store.cancel()
         }
     }
 

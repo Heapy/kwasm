@@ -241,7 +241,7 @@ class StoreSnapshotParticipantTest {
 
             override fun prepareRestore(
                 payload: ByteArray,
-                instance: Instance,
+                target: HostRestoreTarget,
                 hooks: HostSnapshotHooks?,
             ): HostSnapshotRestore = HostSnapshotRestore {}
         }

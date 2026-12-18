@@ -2,6 +2,7 @@ package io.heapy.kwasm.wasi
 
 import io.heapy.kwasm.CallerAwareHostFunction
 import io.heapy.kwasm.HostImport
+import io.heapy.kwasm.HostRestoreTarget
 import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.Instance
@@ -42,10 +43,10 @@ public class WasiPreview1(
 
             override fun prepareRestore(
                 payload: ByteArray,
-                instance: Instance,
+                target: HostRestoreTarget,
                 hooks: HostSnapshotHooks?,
             ): HostSnapshotRestore {
-                requireAttachedInstance(instance)
+                requireAttachedInstance(target.instance)
                 return process.descriptors.prepareRestore(payload, hooks)
             }
         }
