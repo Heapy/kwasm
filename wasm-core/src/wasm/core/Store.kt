@@ -174,13 +174,19 @@ public class Store(
         }
     }
 
-    internal fun visitHeapRoots(trace: HeapTrace, replacing: Instance? = null) {
-        if (replacing != null && ownedInstances.size == 1) return
+    internal fun visitHeapRoots(trace: HeapTrace, replacing: Instance?, initializer: ConstExprEvaluator?) {
+        if (replacing != null && ownedInstances.size == 1 && initializer == null) return
         // Every sibling sees the new contents of any storage it shares with the target.
         val replacedTables = replacing?.tables?.toSet()
         val replacedGlobals = replacing?.globals?.toSet()
         for (instance in ownedInstances) {
             if (instance !== replacing) trace.instance(instance, replacedTables, replacedGlobals)
+        }
+        var current = initializer
+        while (current != null) {
+            trace.instance(current.instance, replacedTables, replacedGlobals)
+            current.visitReferences(trace)
+            current = current.parent
         }
         if (replacing != null) return
         stack.visitReferences(trace)
@@ -808,7 +814,7 @@ public class Store(
         val snapshot = prepared.snapshot
         controller.restoreFuel(expectedFuel, snapshot.fuel)
         stack = prepared.install()
-        gcHeap.guard?.valid = false
+        gcHeap.restored()
         currentPendingImport = prepared.pendingImport
         pendingImportOwner = if (currentPendingImport != null) instance else null
         meter.restore(snapshot.instructionsUntilCheckpoint, snapshot.fuel)

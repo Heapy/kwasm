@@ -116,10 +116,12 @@ public data class StoreConfig(
     }
 }
 
-/** Optional low-overhead execution observer. */
+/**
+ * Allocation callbacks run after the new value reaches its operand stack, including in
+ * constant expressions. Snapshot restoration and incoming host values are excluded.
+ */
 @ExperimentalKwasmApi
 public interface ExecutionListener {
-    /** Includes constant initializers. Restores and references received from the host are excluded. */
     public fun onArrayAllocated(type: ArrayType, length: Int) {}
     public fun onStructAllocated(type: StructType) {}
     public fun onCallStarted(instance: Instance, functionIndex: Int, arguments: List<Value>) {}

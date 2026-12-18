@@ -3,8 +3,20 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.SlotKind
+import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.slotKind
 import io.heapy.kwasm.ir.IrInstruction
+
+/** Publish a fully initialized object before an observer can trigger a nested heap trace. */
+private fun RuntimeValueStack.pushAllocation(instance: Instance, value: GcObject) {
+    addLast(Value.Ref.Gc(value))
+    val listener = instance.store.config.listener ?: return
+    val type = instance.module.types[value.typeIndex]
+    when (value) {
+        is ArrayObject -> listener.onArrayAllocated(type as ArrayType, value.size)
+        is StructObject -> listener.onStructAllocated(type as StructType)
+    }
+}
 
 internal fun execGc(
     instance: Instance,
@@ -12,7 +24,6 @@ internal fun execGc(
     op: IrInstruction,
     body: List<Instr>,
     pc: Int,
-    initializing: Boolean = false,
 ) {
     val sub = op.subOpcode
     val immediate = op.immediate
@@ -21,11 +32,11 @@ internal fun execGc(
     when (sub) {
         0, 1 -> {
             val defaults = sub == 1
-            val struct = instance.newStruct(immediate, defaults, if (initializing) stack else null)
+            val struct = instance.newStruct(immediate, defaults)
             if (!defaults) {
                 for (i in struct.indices.reversed()) struct.popFrom(i, stack, origin)
             }
-            stack.addLast(Value.Ref.Gc(struct))
+            stack.pushAllocation(instance, struct)
         }
         in 2..4 -> {
             val struct = requireStruct(stack.removeLast())
@@ -38,17 +49,12 @@ internal fun execGc(
         }
         6, 7, 8 -> {
             val length = if (sub == 8) (body[pc] as Instr.ArrayNewFixed).count else stack.removeLastI32()
-            val array = instance.newArray(
-                immediate,
-                length,
-                defaults = sub == 7,
-                constants = if (initializing) stack else null,
-            )
+            val array = instance.newArray(immediate, length, defaults = sub == 7)
             when (sub) {
                 6 -> array.fill(stack.removeLast(), origin = origin)
                 8 -> for (i in array.indices.reversed()) array.popFrom(i, stack, origin)
             }
-            stack.addLast(Value.Ref.Gc(array))
+            stack.pushAllocation(instance, array)
         }
         9, 10 -> {
             val count = stack.removeLastI32()
@@ -67,7 +73,7 @@ internal fun execGc(
                     repeat(count) { target.putReference(it, segment[offset + it], origin) }
                 }
             }
-            stack.addLast(Value.Ref.Gc(array))
+            stack.pushAllocation(instance, array)
         }
         in 11..13 -> {
             val index = stack.removeLastI32()

@@ -431,7 +431,10 @@ reuse while reachable. Serialize access to shared guest data across stores.
 Allocation pressure and explicit inspection always trace current roots.
 The walk follows guest references from
 tables, globals, element segments, stacks, caught exceptions and pending
-imports. It counts aliases and cycles once and skips numeric array payloads.
+imports. Allocation listeners run after the new value reaches the operand
+stack. A nested launch or restore also counts the globals and temporary
+operands of each active initializer. The walk counts aliases and cycles
+once and skips numeric array payloads.
 
 The store keeps its instances alive. A plain exported array or struct keeps
 its data and type information, with no back-reference to the whole instance.

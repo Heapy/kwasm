@@ -57,6 +57,7 @@ internal class HeapGuard {
 internal class GcHeap(private val store: Store) {
     private val limit = store.config.limits.maxGcHeapBytes
     val guard = if (limit == Long.MAX_VALUE) null else HeapGuard()
+    private var initializer: ConstExprEvaluator? = null
     private var upperBound = 0L
     private var allocatedObjects = 0L
     private var allocatedBytes = 0L
@@ -67,18 +68,24 @@ internal class GcHeap(private val store: Store) {
 
     fun traceStats(): GcTraceStats = GcTraceStats(boundaryChecks, boundaryTraces, pressureTraces, visitedNodes)
 
-    fun reserve(bytes: Long, instance: Instance, constants: RuntimeValueStack? = null) {
+    /** Allocation listeners may instantiate another guest before the outer one is registered. */
+    inline fun initialize(instance: Instance, evaluate: (ConstExprEvaluator) -> Unit) {
+        val current = ConstExprEvaluator(instance, initializer)
+        initializer = current
+        try {
+            checkBoundary()
+            evaluate(current)
+        } finally {
+            initializer = current.parent
+        }
+    }
+
+    fun reserve(bytes: Long) {
         if (guard != null) {
             if (bytes > limit - upperBound) {
                 guard.valid = false
-                val trace = liveGraph()
-                if (constants != null) {
-                    // The instance is registered only after its initializers all succeed.
-                    trace.instance(instance)
-                    constants.visitReferences(trace)
-                }
                 pressureTraces++
-                checkLimit(trace, bytes)
+                checkLimit(liveGraph(), bytes)
             }
             upperBound += bytes
         }
@@ -87,19 +94,18 @@ internal class GcHeap(private val store: Store) {
     }
 
     /** Hosts can return a previously exported graph or replace imported table/global contents. */
-    fun checkBoundary(values: List<Value> = emptyList(), initializing: Instance? = null) {
+    fun checkBoundary(values: List<Value> = emptyList()) {
         val guard = guard ?: return
         boundaryChecks++
         // Dropped edges can only decrease reachability. New guest allocations are already
         // charged by reserve. Any untracked graph or incoming heap reference needs a walk.
-        if (initializing == null && guard.valid && values.none { it.heapNode() != null }) return
+        if (initializer == null && guard.valid && values.none { it.heapNode() != null }) return
         guard.valid = false
         boundaryTraces++
         val trace = liveGraph(guard)
-        if (initializing != null) trace.instance(initializing)
         trace.values(values)
         checkLimit(trace, 0)
-        guard.valid = initializing == null && trace.tracked
+        guard.valid = initializer == null && trace.tracked
     }
 
     private fun checkLimit(trace: HeapTrace, requested: Long) {
@@ -114,11 +120,16 @@ internal class GcHeap(private val store: Store) {
     /** Check the post-commit graph, excluding the state being replaced. Do not mutate the target. */
     fun validateRestore(target: Instance, snapshot: RuntimeStoreSnapshot) {
         if (limit == Long.MAX_VALUE) return
-        val trace = HeapTrace()
-        store.visitHeapRoots(trace, replacing = target)
+        val trace = liveGraph(replacing = target)
         trace.snapshot(snapshot)
         val live = trace.finish()
         if (live > limit) throw SnapshotStateException("restored guest heap $live exceeds $limit bytes")
+    }
+
+    /** A nested restore can return to an initializer before the next invocation checks its roots. */
+    fun restored() {
+        guard?.valid = false
+        upperBound = limit
     }
 
     fun stats(): GcHeapStats {
@@ -126,7 +137,8 @@ internal class GcHeap(private val store: Store) {
         return GcHeapStats(trace.finish(), trace.arrays, trace.structs, trace.exceptions, allocatedObjects, allocatedBytes)
     }
 
-    private fun liveGraph(guard: HeapGuard? = null): HeapTrace = HeapTrace(guard).also { store.visitHeapRoots(it) }
+    private fun liveGraph(guard: HeapGuard? = null, replacing: Instance? = null): HeapTrace =
+        HeapTrace(guard).also { store.visitHeapRoots(it, replacing, initializer) }
 }
 
 /** Iterative identity traversal. Never inspect an opaque host payload or follow a function owner. */

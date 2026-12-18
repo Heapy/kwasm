@@ -79,11 +79,11 @@ public class Instance private constructor(
 
     private fun initializeState() {
         try {
-            store.gcHeap.checkBoundary(initializing = this)
-            val evaluator = ConstExprEvaluator(this)
-            initializeGlobals(evaluator)
-            initializeTables(evaluator)
-            initializeDataSegments(evaluator)
+            store.gcHeap.initialize(this) { evaluator ->
+                initializeGlobals(evaluator)
+                initializeTables(evaluator)
+                initializeDataSegments(evaluator)
+            }
         } catch (failure: WasmInstantiationException) {
             throw failure
         } catch (trap: WasmTrap) {

@@ -6,10 +6,17 @@ import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.ir.lower
 
 /** One scratch stack per initialization, kept separate from any parked invocation. */
-internal class ConstExprEvaluator(private val instance: Instance) {
+internal class ConstExprEvaluator(
+    val instance: Instance,
+    val parent: ConstExprEvaluator? = null,
+) {
     private val canonicalize = instance.store.config.canonicalizeNaNs
     private val limits = instance.store.config.limits
     private var scratch: RuntimeValueStack? = null
+
+    fun visitReferences(trace: HeapTrace) {
+        scratch?.visitReferences(trace)
+    }
 
     fun evalRef(expr: List<Instr>): Value.Ref = eval(expr) as Value.Ref
 
@@ -36,7 +43,7 @@ internal class ConstExprEvaluator(private val instance: Instance) {
                 is F32Const -> stack.addLastF32(ins.value)
                 is F64Const -> stack.addLastF64(ins.value)
                 is Numeric -> execNumeric(ins.opcode, stack)
-                is Gc -> execGc(instance, stack, lower(ins), expr, pc, initializing = true)
+                is Gc -> execGc(instance, stack, lower(ins), expr, pc)
                 else -> stack.addLast(binding(ins))
             }
             if (canonicalize) stack.canonicalizeTopNaN()

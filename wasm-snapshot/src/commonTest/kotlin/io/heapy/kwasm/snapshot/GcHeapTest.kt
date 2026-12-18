@@ -1,6 +1,7 @@
 package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ExecutionLimits
+import io.heapy.kwasm.ExecutionListener
 import io.heapy.kwasm.GcHeapStats
 import io.heapy.kwasm.GcTraceStats
 import io.heapy.kwasm.HostImport
@@ -16,7 +17,9 @@ import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.TrapKind
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.WasmTrap
+import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -249,6 +252,123 @@ class GcHeapTest {
         assertEquals(0, store.gcHeapStats().liveBytes)
         instance.invoke("cycle")
         assertEquals(48, store.gcHeapStats().allocatedBytes)
+    }
+
+    @Test
+    fun nestedInstantiationCountsEarlierGlobalsAndTheCompleteConstantOperand() {
+        val outer = module("""
+            (type (array i32))
+            (type (struct (field anyref)))
+            (global (ref 0) (array.new_default 0 (i32.const 1)))
+            (global (ref 1) (struct.new 1 (array.new_default 0 (i32.const 1))))
+        """)
+        val sibling = module("""
+            (type (array i32))
+            (global (ref 0) (array.new_default 0 (i32.const 1)))
+        """)
+        // Two arrays at 20 bytes and their 24-byte parent. The sibling needs 20 more.
+        for (limit in listOf(83L, 84L)) {
+            lateinit var store: Store
+            var visits = 0
+            val listener = object : ExecutionListener {
+                override fun onStructAllocated(type: StructType) {
+                    visits++
+                    if (limit == 84L) {
+                        Instance.instantiate(store, sibling)
+                    } else {
+                        val failure = assertFailsWith<InstantiationFailure> { Instance.instantiate(store, sibling) }
+                        assertEquals(TrapKind.GC_HEAP_EXHAUSTED, (failure.cause as WasmTrap).kind)
+                    }
+                }
+            }
+            store = Store(StoreConfig(limits = ExecutionLimits(maxGcHeapBytes = limit), listener = listener))
+            try {
+                Instance.instantiate(store, outer)
+                assertEquals(1, visits)
+                assertEquals(if (limit == 84L) 84L else 64L, store.gcHeapStats().liveBytes)
+            } finally {
+                store.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun allocationListenersSeeTheCompletedGuestResultBeforeItEntersAGlobal(): Unit = runBlocking {
+        val guest = module("""
+            (type (array anyref))
+            (global (mut anyref) (ref.null any))
+            (func (export "keep") (global.set 0 (array.new_fixed 0 1 (ref.null any))))
+            (func (export "drop") (global.set 0 (ref.null any)))
+        """)
+        val sibling = module("""
+            (type (struct (field anyref)))
+            (global (ref 0) (struct.new_default 0))
+        """)
+        lateinit var store: Store
+        var visits = 0
+        val listener = object : ExecutionListener {
+            override fun onArrayAllocated(type: ArrayType, length: Int) {
+                visits++
+                val failure = assertFailsWith<InstantiationFailure> { Instance.instantiate(store, sibling) }
+                assertEquals(TrapKind.GC_HEAP_EXHAUSTED, (failure.cause as WasmTrap).kind)
+            }
+        }
+        store = Store(StoreConfig(limits = ExecutionLimits(maxGcHeapBytes = 24), listener = listener))
+        try {
+            val instance = Instance.instantiate(store, guest)
+            instance.invoke("keep")
+            assertEquals(1, visits)
+            assertEquals(24L, store.gcHeapStats().liveBytes)
+            instance.invoke("drop")
+            Instance.instantiate(store, sibling)
+            assertEquals(24L, store.gcHeapStats().liveBytes)
+        } finally {
+            store.cancel()
+        }
+    }
+
+    @Test
+    fun restorationAndInterruptedInitializationShareOneLiveBudget(): Unit = runBlocking {
+        val parked = module("""
+            (type (array i32))
+            (import "host" "park" (func))
+            (global (ref 0) (array.new_default 0 (i32.const 2)))
+            (func (export "run") (call 0))
+        """)
+        val starting = module("""
+            (type (struct (field anyref)))
+            (global (ref 0) (struct.new_default 0))
+            (global (ref 0) (struct.new_default 0))
+        """)
+        // The restored array and each struct cost 24 bytes. A restore during the first
+        // allocation must count that struct, and the next allocation must count the array.
+        for (limit in listOf(47L, 48L)) {
+            val bytes = capture(parked, limit, GcHeapStats(24, 1, 0, 0, 1, 24))
+            lateinit var target: Store
+            var restored: Instance? = null
+            fun restore() = KwasmSnapshot.restore(bytes, parked, target, imports(parked))
+            val listener = object : ExecutionListener {
+                override fun onStructAllocated(type: StructType) {
+                    if (limit == 47L) assertFailsWith<SnapshotStateException> { restore() }
+                    else if (restored == null) restored = restore()
+                }
+            }
+            target = Store(StoreConfig(
+                canonicalizeNaNs = true,
+                limits = ExecutionLimits(maxGcHeapBytes = limit),
+                listener = listener,
+            ))
+            try {
+                val failure = assertFailsWith<InstantiationFailure> { Instance.instantiate(target, starting) }
+                assertEquals(TrapKind.GC_HEAP_EXHAUSTED, (failure.cause as WasmTrap).kind)
+                assertEquals(limit == 48L, target.hasRestoredExecution)
+                assertEquals(if (limit == 48L) 24L else 0L, target.gcHeapStats().liveBytes)
+                (restored ?: restore()).resume()
+                assertEquals(24L, target.gcHeapStats().liveBytes)
+            } finally {
+                target.cancel()
+            }
+        }
     }
 
     @Test

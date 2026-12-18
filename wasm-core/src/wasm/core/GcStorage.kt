@@ -301,9 +301,9 @@ public class StructObject @InternalKwasmApi constructor(
     }
 }
 
-internal fun Instance.newStruct(typeIndex: Int, defaults: Boolean, constants: RuntimeValueStack? = null): StructObject {
+internal fun Instance.newStruct(typeIndex: Int, defaults: Boolean): StructObject {
     val type = module.types[typeIndex] as StructType
-    store.gcHeap.reserve(GcHeapCost.struct(type), this, constants)
+    store.gcHeap.reserve(GcHeapCost.struct(type))
     val struct = StructObject(this, typeIndex, type)
     if (defaults) {
         for (index in type.layout.referenceIndices) {
@@ -311,7 +311,6 @@ internal fun Instance.newStruct(typeIndex: Int, defaults: Boolean, constants: Ru
             struct.putReference(index, zeroOf(storage.type, module) as Value.Ref, gcOwner)
         }
     }
-    store.config.listener?.onStructAllocated(type)
     return struct
 }
 
@@ -319,7 +318,6 @@ internal fun Instance.newArray(
     typeIndex: Int,
     size: Int,
     defaults: Boolean = false,
-    constants: RuntimeValueStack? = null,
 ): ArrayObject {
     val type = module.types[typeIndex] as ArrayType
     val storage = type.field.storage
@@ -327,11 +325,10 @@ internal fun Instance.newArray(
     if (size > Int.MAX_VALUE / 16 && storage.slotKind() == SlotKind.V128) {
         throw ExecutionTrap(TrapKind.ARRAY_TOO_LARGE)
     }
-    store.gcHeap.reserve(GcHeapCost.array(storage, size), this, constants)
+    store.gcHeap.reserve(GcHeapCost.array(storage, size))
     val array = ArrayObject(this, typeIndex, storage, size)
     if (defaults && !array.isNumeric) {
         array.fill(zeroOf((storage as StorageType.Value).type, module), origin = gcOwner)
     }
-    store.config.listener?.onArrayAllocated(type, size)
     return array
 }

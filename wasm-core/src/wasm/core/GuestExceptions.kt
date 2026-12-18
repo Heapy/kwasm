@@ -11,7 +11,7 @@ internal fun dispatchGuestException(store: Store, origin: GuestCallFrame, op: Ir
         0x08 -> {
             val tag = origin.instance.tags[op.immediate]
             val count = tag.type.params.size
-            store.gcHeap.reserve(GcHeapCost.exception(count), origin.instance)
+            store.gcHeap.reserve(GcHeapCost.exception(count))
             GuestException(tag, stack.values.takeTop(count), op.immediate)
         }
         0x09 -> {
