@@ -35,6 +35,7 @@ internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int) {
  * A nonzero destination on IF_TRUE marks a tee condition in a local slot.
  * On END_LOOP it holds the one-based index of an escaping branch.
  * On RETURN it holds a fused binary opcode, or zero to return a slot.
+ * A conditional RETURN also records the slot read by the taken branch.
  * Loads pack the address slot above their one-byte Wasm opcode. A call may
  * pack a nontrapping argument operation above its left operand slot.
  */
@@ -221,6 +222,21 @@ private class I32Planner(
                 code[exit * I32Op.WIDTH + 1] = i + 1
                 exit
             } else row.target?.address
+            // A taken forward branch can terminate a recursive call with
+            // a single read. Neither the comparison nor the return polls.
+            // Keep the original target for any other incoming edges.
+            if (recursive && branch && target != null && target > i && target < rows.size) {
+                val end = rows[target]
+                if (end.operation and 255 == I32Op.RETURN && end.destination == 0) {
+                    val count = after + (end.operation ushr I32Op.COST_SHIFT)
+                    val flags = row.operation and (I32Op.BRANCH or I32Op.IMMEDIATE)
+                    code[pos] = I32Op.RETURN or flags or (count shl I32Op.COST_SHIFT)
+                    code[pos + 1] = end.left
+                    code[pos + 2] = ((row.operation and 255) shl 8) or row.left
+                    code[pos + 3] = row.right
+                    continue
+                }
+            }
             code[pos + 1] = if (branch) checkNotNull(target) else row.destination
             code[pos + 2] = row.left
             code[pos + 3] = if (branch) row.right else target ?: row.right

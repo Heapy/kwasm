@@ -148,7 +148,14 @@ internal class I32Program(
                     return true
                 }
                 I32Op.RETURN -> {
-                    val result = if (calls && dest != 0) {
+                    val result = if (calls && word and I32Op.BRANCH != 0) {
+                        val right = if (word and I32Op.IMMEDIATE != 0) b else slots[base + b]
+                        if (executeI32Binary(a ushr 8, slots[base + (a and 255)], right) == 0) {
+                            pc++
+                            continue
+                        }
+                        slots[base + dest]
+                    } else if (calls && dest != 0) {
                         val right = if (word and I32Op.IMMEDIATE != 0) b else slots[base + b]
                         executeI32Binary(dest, slots[base + a], right)
                     } else slots[base + a]

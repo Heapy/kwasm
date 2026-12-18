@@ -199,6 +199,46 @@ class I32ProgramTest {
     }
 
     @Test
+    fun aBranchReturningAnotherLocalKeepsTheOriginalCheckpointBudget(): Unit = runBlocking {
+        for (immediate in listOf(false, true)) {
+            val module = module(
+                parameters = 3,
+                body = listOf(
+                    Block(
+                        BlockType.Empty,
+                        listOf(
+                            get(0), if (immediate) I32Const(3) else get(1), Simple(0x48), BrIf(0),
+                            get(0), I32Const(1), Simple(0x6b), get(1),
+                            get(2), I32Const(7), Simple(0x6a), Call(0), Instr.Return,
+                        ),
+                    ),
+                    get(2),
+                ),
+            )
+            for (interval in listOf(1, 13, 17, 47, 127, 16384)) {
+                val reference = instance(module, observed.copy(checkpointInterval = interval))
+                val fast = instance(module, StoreConfig(checkpointInterval = interval))
+                for (n in listOf(-1, 2, 3, 5, 151)) {
+                    val expected = reference.run(n, 4, -7)
+                    assertEquals(expected, fast.run(n, 4, -7))
+                    assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                }
+                if (interval == 16384) assertTrue(fast.store.i32Plans.usedWords > 0)
+            }
+            val limits = ExecutionLimits(maxFrames = 5)
+            val reference = instance(module, observed.copy(limits = limits))
+            val trap = assertFailsWith<ExecutionTrap> { reference.run(15, 4, 9) }
+            for (mode in CheckpointMode.entries) {
+                val fast = instance(module, StoreConfig(limits = limits, checkpointMode = mode))
+                assertEquals(listOf(Value.I32(9)), fast.run(2, 4, 9))
+                val actual = assertFailsWith<ExecutionTrap> { fast.run(15, 4, 9) }
+                assertEquals(trap.kind, actual.kind)
+                assertEquals(trap.guestStack, actual.guestStack)
+            }
+        }
+    }
+
+    @Test
     fun callsPreserveLocalsAndParkedOperandsAtEveryCountdownBoundary(): Unit = runBlocking {
         val module = recursive()
         // Sum 5 .. 12, retaining the left operand in each suspended caller.
