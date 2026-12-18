@@ -28,6 +28,10 @@ snapshotted.
 The implementation contract and requirement IDs live in
 [kwasm-spec.md](kwasm-spec.md).
 
+This project uses the Maven group `io.heapy.kwasm`. The
+[jasonwyatt interpreter](https://github.com/jasonwyatt/KWasm) and
+[KWasm Kubernetes operator](https://kwasm.sh) are separate projects.
+
 ## Why kwasm?
 
 - **Suspension is native.** `Instance.invoke` and every host-import call site
@@ -60,7 +64,7 @@ Kotlin/Native compiler itself and rendering a native UI are still untested.
 | Gradle project | Purpose |
 |---|---|
 | `:annotations` | Shared pre-1.0 and internal API opt-in markers |
-| `:core` | Bounded binary decoder, validator, runtime state, and suspendable interpreter |
+| `:core` | Bounded binary decoder, validator, common IR, runtime state and suspendable interpreter |
 | `:snapshot` | Versioned snapshot encode/inspect/restore and host-state hooks |
 | `:wasi` | Coroutine-friendly WASI Preview 1 host module plus in-memory and confined host filesystems |
 | `:bindgen-api` | Shared boundary annotations and versioned scalar ABI |
@@ -69,7 +73,7 @@ Kotlin/Native compiler itself and rendering a native UI are still untested.
 | `:gradle-plugin` | Guest build discovery, binding preparation, and resource embedding |
 | `:tck` | `wast2json` model/runner, tracked exclusions, and fuzz/differential seams (wasmtime + wasm3 oracles) |
 | `:benchmarks` | JVM/Native performance evidence, normalized history, and regression gates |
-| `:test-support-wat` | Small WAT composer used only by tests and samples |
+| `:test-support-wat` | WAT composer for tests, samples and benchmarks |
 | `:samples-cli` | End-to-end JVM smoke program |
 | `:samples-wasi-cli` | Kotlin/Native host for WASI Preview 1 commands and a small Kotlin/Wasm guest |
 
@@ -102,14 +106,10 @@ suspend fun runGuest(wasmBytes: ByteArray) {
 The marker lives in the lightweight `kwasm-annotations` artifact and is
 exported transitively by the public kwasm modules.
 
-A second marker, `@InternalKwasmApi`, covers declarations that are public only
-because another kwasm module needs them: the binary reader and decoder, the
-constant-expression evaluator, the instruction AST, the interpreter, the
-`Runtime*Snapshot` state view, and `CheckpointMode.CompiledOutEquivalent`.
-These carry no compatibility guarantee
-at all, so the marker is error-level rather than warning-level. Reach for a
-supported entry point instead: `Module.decode`, `Instance.invoke`,
-`Instance.resume`, `Store.fuel`, and the `:snapshot` module's codec.
+The error-level `@InternalKwasmApi` marker covers declarations shared by
+kwasm modules, including the decoder, instruction types, snapshot state
+and benchmark controls. Use `Module.decode`, `Instance.invoke`,
+`Instance.resume`, `Store.fuel` and the `:snapshot` codec in applications.
 
 ## Supported targets
 
@@ -308,7 +308,9 @@ Execution plans belong to the store. Instances of the same decoded module
 in one store reuse plans while reading their own memories and locals.
 `store.codeCacheStats()` reports body counts, specialization decisions and
 primitive payload sizes while idle or parked. Exhausting a cache budget
-falls back to ordinary instruction dispatch. Snapshots omit this cache.
+falls back to on-demand lowering. Snapshots omit this cache.
+See [execution and code generation](wasm-core/EXECUTION.md) for the common
+IR, interpreter tiers, state at exits and the proposed JIT boundary.
 
 Use a separate store for each independent request or plugin lifetime.
 A store is confined to one executing coroutine. Use `addFuel` and
@@ -362,6 +364,12 @@ to `Long.MAX_VALUE` (unlimited). A request that still exceeds the budget
 after tracing live objects traps with `GC_HEAP_EXHAUSTED`. A trap during
 constant evaluation causes instantiation to fail. Restore requires matching
 limits and checks the graph that would remain after replacing the target.
+
+Within an invocation `store.fuel` includes the current instruction slice.
+Across dispatchers, observe `store.controller.fuel`. Its balance is settled
+before host imports, pauses, fuel waits and invocation exit. `onCheckpoint`
+reports the next source PC in the active body. An instruction paused before
+execution remains unpaid until it can run.
 
 If pause requests overlap, the guest stays parked until the newest handle
 resumes. A new handle can observe a guest that is already parked.

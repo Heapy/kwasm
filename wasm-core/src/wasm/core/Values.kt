@@ -5,10 +5,9 @@ import io.heapy.kwasm.binary.TypeSpace
 import io.heapy.kwasm.binary.frozen
 
 /**
- * Runtime value. WebAssembly is a stack machine of these typed values.
- *
- * References carry a host-side handle: a function reference stores the absolute
- * function index, an extern reference stores an opaque token (Int).
+ * A value crossing the embedding API. The interpreter keeps numeric operands in primitive slots.
+ * Function references can retain an instance. An external reference can be a token, a host
+ * object or a guest reference externalized by the guest.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public sealed class Value {

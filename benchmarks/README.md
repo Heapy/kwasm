@@ -93,8 +93,8 @@ Kotlin/Wasm JSON fixture can be added later as a separately labelled workload.
 
 Each compute workload also has a
 `CheckpointMode.CompiledOutEquivalent` row. That explicit benchmark-only
-mode selects a separate interpreter control loop with no per-instruction
-checkpoint decrement and suppresses call-entry/loop-back-edge checkpoints.
+mode inlines the same IR loop with the per-instruction countdown compiled
+out. It also suppresses checkpoints on calls and loop backedges.
 It is unsafe for production because cancellation, pausing, snapshots, and
 fuel depend on checkpoints.
 
@@ -102,7 +102,8 @@ fuel depend on checkpoints.
 
 The [planner](../wasm-core/src/io/heapy/kwasm/ir/I32Planner.kt) can turn a bounded
 `i32` function or loop into a sequence of operations on numbered slots.
-The store caches that plan. A slot is an index in a Kotlin `IntArray`.
+The store caches that plan. A slot indexes a Kotlin `IntArray` reused
+across programs in the same store.
 Cache misses, fuel accounting and execution listeners can keep a guest in
 the ordinary interpreter. Both checkpoint modes can use a plan.
 

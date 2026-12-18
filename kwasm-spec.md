@@ -67,47 +67,40 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 
 ### 3.3 Non-goals (v1)
 
-- JIT/AOT code generation on any target (an interpreter by design; see prior art §11 for why the compiled niche is occupied).
 - Browser-engine delegation on JS targets (MAY come later as an internal backend, but feature parity — snapshots, fuel — requires the pure interpreter anyway).
 - Wasm threads, SIMD execution, sockets-level WASI.
 - Being a general-purpose sandbox for hostile *host* code — the trust model is: host trusted, guest untrusted.
 
 ## 4. Architecture
 
-### 4.1 Module layout (Gradle subprojects)
+### 4.1 Module boundaries
 
-| Module | Contents | Depends on |
-|---|---|---|
-| `:core` | Binary decoder, validator, runtime structures (store, instances, GC heap), **suspendable interpreter**, embedding API | `kotlinx-coroutines-core` only |
-| `:snapshot` | Snapshot encode/decode, module-hash binding, determinism config | `:core`, `kotlinx-io` (or hand-rolled codec) |
-| `:wasi` | WASI Preview 1 host module | `:core` |
-| `:bindgen-api` | Runtime-agnostic annotations, descriptors, and versioned value codec | `kotlinx-serialization` |
-| `:bindgen-ksp` | KSP processor generating host + guest bindings from shared interfaces | KSP API |
-| `:bindgen-runtime` | Concrete kwasm `Instance`/linear-memory adapter for generated host bindings | `:bindgen-api`, `:core` |
-| `:gradle-plugin` | Wiring: guest compilation, binding generation, resource packaging | Gradle API |
-| `:tck` | wast harness, spec-suite runner, exclusion lists, differential fuzz drivers | `:core`, `:wasi` |
-| `:samples-wasi-cli` | Kotlin/Native command host, Kotlin/WASI guest and JVM-to-Native snapshot tests | `:core`, `:wasi`, `:snapshot` for tests |
-
-Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot`, `io.heapy.kwasm:kwasm-wasi`, `io.heapy.kwasm:kwasm-bindgen-api`, `io.heapy.kwasm:kwasm-bindgen-ksp`, `io.heapy.kwasm:kwasm-bindgen-runtime`, plus the Gradle plugin (plugin ID `io.heapy.kwasm`). `:tck` is internal and not published.
+See the [module index](README.md#modules) for artifacts and responsibilities.
+`:core` owns validation, common executable IR, runtime state and transitions.
+It MUST be usable without WASI, snapshots, generated bindings or a compiler
+backend. The snapshot codec controls the wire format. The runtime validates
+the proposed execution and commits it with cooperating host participants.
+Host adapters own external resource lifetimes and replay contracts.
 
 `[ARCH-1]` `:core` MUST have exactly one third-party dependency: `kotlinx-coroutines-core` (<https://github.com/Kotlin/kotlinx.coroutines>). No reflection, no `java.*` beyond what KMP `jvmMain` needs internally.
 
-`[ARCH-2]` All semantics MUST live in `commonMain`. Platform source sets MAY contain only performance intrinsics (e.g., `java.util.Arrays` copies, `memcpy` via Kotlin/Native `platform.posix`) behind `expect/actual` with identical observable behavior.
+`[ARCH-2]` The semantics, IR lowering, stack maps and state publication protocol MUST live in common Kotlin. Platform-specific code MAY implement intrinsics or optional code generation. Each backend MUST preserve the observable behavior of the common interpreter.
 
 ### 4.2 Supported Kotlin/platform targets
 
 `[ARCH-3]` v1 targets: `jvm` (JDK 17+), `androidTarget` (API 26+), `iosArm64`, `iosSimulatorArm64`, `macosArm64`, `linuxX64`, `linuxArm64`. `mingwX64` and `js`/`wasmJs` are SHOULD, post-1.0.
 
-`[ARCH-4]` Toolchain baseline: Kotlin 2.2+, kotlinx-coroutines 1.10+.
+`[ARCH-4]` Use the Kotlin and coroutines versions in the [version catalog](gradle/libs.versions.toml).
 
 ### 4.3 Core object model
 
-- `Module` — immutable, validated, thread-safe, shareable across stores. Produced by `Module.decode(bytes)`. The module indexes export declarations once. Each instance resolves those indices against its own bindings.
-- `Store` — owns all runtime state (memories, tables, globals, GC heap, fuel). **Not** thread-safe; confined to one coroutine at a time.
-- `Instance` — instantiated module inside a store; exposes typed export lookup.
-- Execution — a single entry protocol for start, exports and resume. The store owns confinement, cancellation, roots and cleanup. Engines dispatch instructions inside this protocol.
-- Value representation: `i32→Int`, `i64→Long`, `f32→Float`, `f64→Double`, `funcref`/`externref`/GC refs → sealed `RefValue` hierarchy; `externref` wraps arbitrary host `Any?`. Unsigned semantics implemented on signed carriers per spec.
-- GC objects (v1): runtime-internal Kotlin objects on the host heap (slot arrays + shape descriptors), visible to the host only as opaque handles. Direct structural mapping of guest GC types onto host classes is explicitly a post-1.0 research track.
+- `Module` owns the immutable validated program and its indices. Share it across stores.
+- `Store` owns the execution stack, caches and resource accounting. One coroutine executes at a time. Use `StoreController` for concurrent control.
+- `Instance` binds a module to local and imported state within one store.
+- Start, exports and resume share an entry protocol for confinement, cancellation, roots and cleanup.
+
+- `Value` and `Value.Ref` carry host-visible arguments, results and references. The operand and local stacks keep numeric values and `i31ref` unboxed.
+- WasmGC arrays use typed storage. Structs share a layout per type. The [reference lifetime rules](README.md#wasmgc-memory-and-reference-lifetime) describe which references retain instances.
 
 ## 5. Functional requirements
 
@@ -133,9 +126,9 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 `[EXEC-2]` The top-level entry `suspend fun invoke(...)` and every host-import call site are suspension-capable. Calling a `suspend` host import MUST NOT block a thread while the host function is suspended.
 
-`[EXEC-3]` Guest stack limits are configurable with defaults: max frames = 65,536; max value-stack slots = 1,048,576. Exhaustion produces the spec trap `call stack exhausted`.
+`[EXEC-3]` `ExecutionLimits` bounds guest frames, operand slots and local slots independently. The [stack limits](README.md#store-limits-and-lifecycle) apply during execution and restoration. Constant evaluation MUST respect the operand limit. Exceeding the frame or local limit traps with `CALL_STACK_EXHAUSTED` and exceeding the operand limit traps with `STACK_EXHAUSTED`.
 
-`[EXEC-4]` Traps map to a sealed `WasmTrap : Exception` hierarchy carrying: trap kind (spec message string), function index/name, and (when the `name` section is present) a synthetic guest stack trace.
+`[EXEC-4]` A `WasmTrap` carries a trap kind and synthetic guest frames. The top frame identifies the faulting source PC or the next unpaid PC for `OutOfFuel`. Older frames identify call sites. Module names are optional.
 
 `[EXEC-5]` Exception handling: both legacy and `exnref` instruction sets MUST be executable, including cross-module tag identity. Host-thrown Kotlin exceptions crossing into the guest are NOT catchable by guest `catch_all` — they propagate to the host caller as-is. (Rationale: cancellation and host bugs must not be maskable by the guest; this matches the trap-vs-exception distinction of the EH spec.)
 
@@ -145,11 +138,13 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 `[EXEC-8]` The host GC reclaims guest objects. The runtime MUST store numeric arrays in primitive storage and keep `i31ref` unboxed on the operand stack. Guest weak references and finalization are outside the current scope.
 
-`[EXEC-9]` Determinism switch `canonicalizeNaNs: Boolean` (default `false`; forced `true` when snapshots are enabled) — all f32/f64 results with NaN payloads are canonicalized as in the deterministic profile guidance of the core spec.
+`[EXEC-9]` `StoreConfig.canonicalizeNaNs` enables canonical `f32` and `f64` NaN results. It defaults to `false`. The portable snapshot codec requires `true`.
 
 `[EXEC-10]` A finite `ExecutionLimits.maxGcHeapBytes` MUST bound the reachable guest arrays, structs and exceptions across the store using the [portable charge model](README.md#wasmgc-memory-and-reference-lifetime). Aliases and cycles count once. Allocation beyond this limit traps with `GC_HEAP_EXHAUSTED`. Embedders can inspect live and cumulative allocations while execution is idle or parked.
 
 `[EXEC-11]` [Store storage limits](README.md#store-limits-and-lifecycle) apply to the sum of distinct memory pages and live table elements, including imports. A memory or table belongs to at most one store. Refused growth returns `-1` without modifying storage. Restore MUST validate projected usage before committing host state.
+
+`[EXEC-12]` All execution tiers MUST obey the [common IR and state publication contract](wasm-core/EXECUTION.md). Optimizations MUST preserve source PCs, trap ordering, stack limits, fuel and checkpoint semantics. A future JIT MAY specialize selected regions. Execution and recovery MUST remain available without host code generation.
 
 ### 5.4 Suspension, cancellation, fuel `[SUSP]`
 
@@ -157,7 +152,7 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 `[SUSP-2]` At a checkpoint the Runtime MUST observe, in order: (a) cancellation of the calling coroutine's `Job` → throw `CancellationException` per `[EXEC-6]`; (b) fuel exhaustion → behavior per `[SUSP-3]`; (c) an explicit external pause request → suspend at a snapshot-capable point.
 
-`[SUSP-3]` Fuel: `store.fuel` is a `Long`; default cost 1 per instruction; a cost-table override MAY be provided. On exhaustion, configurable policy: `Trap` (throw `OutOfFuel`) or `Suspend` (park the coroutine until `store.addFuel(n)` — turning fuel into a scheduling primitive).
+`[SUSP-3]` Each source instruction costs one unit of fuel by default. A host MAY supply a cost table. An unpaid instruction MUST have no effects. The store traps with `OutOfFuel` or parks until `addFuel` supplies the required balance. The controller MUST publish settled fuel before a pause, host import, fuel wait or invocation exit.
 
 `[SUSP-4]` Fuel disabled (the default) MUST impose zero per-instruction cost beyond the `[SUSP-1]` checkpoint counter.
 
@@ -284,12 +279,11 @@ Flagship demo (post-M6): a durable Kotlin plugin — starts on a JVM server, is 
 
 ## 10. Open questions
 
-1. Build own `:core` vs. propose a suspendable execution engine upstream in Chasm (their loop would need conversion to a suspend machine — effectively a rewrite; maintainer appetite unknown).
+1. Which measured hot regions warrant a [portable control-flow graph](wasm-core/EXECUTION.md#next-tier-design) and eventual code generation on each host?
 2. Long-term EH story: drop legacy encoding once the Kotlin toolchain defaults to `exnref`?
 3. GC deep-mapping onto host classes (zero-copy strings, direct `externref` field access) — research track, JVM-first?
 4. Threads: wait for shared-everything-threads to settle, or ship bounded "instance-per-coroutine + message passing" guidance instead?
 5. WASI 0.3 async (component model) — natural fit for `suspend`; adopt at bindgen level once stabilized?
-6. ~~Naming and namespace~~ **Resolved:** group `io.heapy.kwasm`, artifacts `kwasm-*`. Two unrelated projects share the name and MUST be disambiguated in the README rather than by renaming: jasonwyatt/KWasm (<https://github.com/jasonwyatt/KWasm>, dormant Kotlin interpreter — same niche, highest confusion risk) and the KWasm Kubernetes operator (<https://kwasm.sh>, different domain entirely). Maven group ownership keeps the coordinates unambiguous.
 
 ## 11. References
 
