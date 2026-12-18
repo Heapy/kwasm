@@ -95,12 +95,18 @@ public fun interface HostSnapshotRestore {
 @io.heapy.kwasm.InternalKwasmApi
 public class RuntimeHostSnapshot(
     public val participantId: String,
-    payload: ByteArray,
+    private val contents: RuntimeMemorySnapshot,
 ) {
-    private val bytes: ByteArray = payload.copyOf()
+    public constructor(participantId: String, payload: ByteArray) :
+        this(participantId, RuntimeMemorySnapshot(payload))
 
-    public val size: Int get() = bytes.size
-    public fun payload(): ByteArray = bytes.copyOf()
+    public val size: Int get() = contents.size
+    public fun payload(): ByteArray = contents.bytes()
+
+    /** Copy directly to an encoded snapshot without exposing the participant's storage. */
+    public fun copyInto(destination: ByteArray, destinationOffset: Int) {
+        contents.copyInto(destination, destinationOffset)
+    }
 }
 
 /**

@@ -97,12 +97,6 @@ internal object SnapshotBinary {
         val graph = SnapshotGraphEncoder(instance, externs, limits)
         graph.scan(state)
         externs.throwIfMissing()
-        val hostStates = when {
-            preCapturedHostStates != null -> preCapturedHostStates
-            directMemories != null -> emptyList()
-            else -> store.captureHostSnapshotState(instance, hooks)
-        }
-        validateHostStates(hostStates, limits)
 
         var flags = FLAG_CANONICAL_NANS
         if (state.pendingImport != null) flags = flags or FLAG_PENDING_IMPORT
@@ -122,20 +116,20 @@ internal object SnapshotBinary {
             frame.controls.any { it.caughtException != null }
         }
         if (hasCaughtExceptions) flags = flags or FLAG_CAUGHT_EXCEPTIONS
-        if (hostStates.isNotEmpty()) flags = flags or FLAG_HOST_STATE
+        val otherSections = REQUIRED_SECTION_COUNT +
+            (if (graph.nodeCount > 0) 1 else 0) +
+            (if (hasCaughtExceptions) 1 else 0)
+        checkSectionCount(otherSections, limits)
 
         val writer = SnapshotWriter(limits.maxSnapshotBytes, limits.maxSectionBytes)
         writer.bytes(magic)
         writer.u16(KwasmSnapshot.FORMAT_VERSION)
+        val flagsOffset = writer.mark()
         writer.u64(flags)
         writer.utf8U16(WASM_RUNTIME_VERSION, limits.maxRuntimeVersionBytes, "runtime version")
         writer.bytes(instance.module.encodedSha256())
-        val sectionCount = REQUIRED_SECTION_COUNT +
-            (if (graph.nodeCount > 0) 1 else 0) +
-            (if (hasCaughtExceptions) 1 else 0) +
-            (if (hostStates.isNotEmpty()) 1 else 0)
-        checkSectionCount(sectionCount, limits)
-        writer.u16(sectionCount)
+        val countOffset = writer.mark()
+        writer.u16(otherSections)
 
         writer.section(SECTION_CONFIGURATION) {
             u32(policy.maxFrames)
@@ -254,7 +248,18 @@ internal object SnapshotBinary {
                 }
             }
         }
+        // Host state is the last section. Account for all other bytes, including
+        // deferred memories, before asking participants for their payloads.
+        val hostStates = if (directMemories != null && preCapturedHostStates == null) {
+            emptyList()
+        } else {
+            captureHostStates(
+                store, instance, hooks, limits, otherSections, writer.remaining, preCapturedHostStates,
+            )
+        }
         if (hostStates.isNotEmpty()) {
+            writer.patchU64(flagsOffset, flags or FLAG_HOST_STATE)
+            writer.patchU16(countOffset, otherSections + 1)
             writer.section(SECTION_HOST_STATE) {
                 u32(hostStates.size)
                 hostStates.forEach { snapshot ->
@@ -263,8 +268,7 @@ internal object SnapshotBinary {
                         limits.maxHostParticipantIdBytes,
                         "host participant id",
                     )
-                    u64(snapshot.size.toULong())
-                    bytes(snapshot.payload())
+                    bytePayload(snapshot.size, snapshot::copyInto)
                 }
             }
         }
@@ -947,7 +951,7 @@ internal object SnapshotBinary {
             )
             snapshots += RuntimeHostSnapshot(
                 id,
-                reader.bytes(size, "host participant '$id' state"),
+                reader.memory(size, "host participant '$id' state"),
             )
         }
         reader.requireEof("host-state section")
@@ -1099,42 +1103,68 @@ internal object SnapshotBinary {
         }
     }
 
-    private fun validateHostStates(
-        snapshots: List<RuntimeHostSnapshot>,
+    /** Enforce host-section limits before retaining the next participant's bytes. */
+    private fun captureHostStates(
+        store: Store,
+        instance: Instance,
+        hooks: SnapshotHooks?,
         limits: SnapshotLimits,
-    ) {
-        if (snapshots.size > limits.maxHostParticipants) {
-            throw SnapshotStateException(
-                "host participant count ${snapshots.size} exceeds limit " +
-                    limits.maxHostParticipants,
-            )
-        }
-        val seen = mutableSetOf<String>()
-        snapshots.forEach { snapshot ->
-            val idBytes = snapshot.participantId.snapshotUtf8("host participant id")
-            if (
-                snapshot.participantId.isBlank() ||
-                '\u0000' in snapshot.participantId ||
-                idBytes.size > limits.maxHostParticipantIdBytes ||
-                idBytes.size > 0xFFFF
-            ) {
+        otherSections: Int,
+        remaining: Int,
+        supplied: List<RuntimeHostSnapshot>?,
+    ): List<RuntimeHostSnapshot> {
+        // The section header is two u16 fields and one u64 payload length.
+        val payloadLimit = minOf(limits.maxSectionBytes, remaining - 12)
+        var sectionBytes = 0L
+        fun reserve(bytes: Long) {
+            sectionBytes += bytes
+            if (sectionBytes > payloadLimit) {
                 throw SnapshotStateException(
-                    "host participant id '${snapshot.participantId}' is invalid or exceeds " +
-                        "${minOf(limits.maxHostParticipantIdBytes, 0xFFFF)} UTF-8 bytes",
-                )
-            }
-            if (!seen.add(snapshot.participantId)) {
-                throw SnapshotStateException(
-                    "duplicate host participant '${snapshot.participantId}'",
-                )
-            }
-            if (snapshot.size > limits.maxHostParticipantStateBytes) {
-                throw SnapshotStateException(
-                    "host participant '${snapshot.participantId}' state has ${snapshot.size} " +
-                        "bytes; limit is ${limits.maxHostParticipantStateBytes}",
+                    "host state needs at least $sectionBytes payload bytes, " +
+                        "section limit is ${limits.maxSectionBytes}, $remaining snapshot bytes remain",
                 )
             }
         }
+
+        fun checkDirectory(ids: List<String>) {
+            if (ids.isEmpty()) return
+            checkSectionCount(otherSections + 1, limits)
+            if (ids.size > limits.maxHostParticipants) {
+                throw SnapshotStateException(
+                    "host participant count ${ids.size} exceeds limit ${limits.maxHostParticipants}",
+                )
+            }
+            // Count, then a u16 name length and u64 payload length per participant.
+            reserve(4L + ids.size * 10L)
+            val seen = mutableSetOf<String>()
+            val maximum = minOf(limits.maxHostParticipantIdBytes, 0xFFFF)
+            ids.forEach { id ->
+                val length = id.snapshotUtf8("host participant id").size
+                if (id.isBlank() || '\u0000' in id || length > maximum) {
+                    throw SnapshotStateException(
+                        "host participant id '$id' is invalid or exceeds $maximum UTF-8 bytes",
+                    )
+                }
+                if (!seen.add(id)) throw SnapshotStateException("duplicate host participant '$id'")
+                reserve(length.toLong())
+            }
+        }
+
+        fun checkPayload(id: String, size: Int) {
+            if (size > limits.maxHostParticipantStateBytes) {
+                throw SnapshotStateException(
+                    "host participant '$id' state has $size bytes; limit is ${limits.maxHostParticipantStateBytes}",
+                )
+            }
+            reserve(size.toLong())
+        }
+
+        if (supplied != null) {
+            checkDirectory(supplied.map { it.participantId })
+            supplied.forEach { checkPayload(it.participantId, it.size) }
+            return supplied
+        }
+        return store.captureCheckedHostSnapshotState(instance, hooks, ::checkDirectory, ::checkPayload)
     }
 
     private data class ParsedHeader(
@@ -1164,6 +1194,10 @@ private class SnapshotWriter(
     private var buffer = ByteArray(minOf(256, maximumSize))
     private var size = 0
     private val encodedSize: Int get() = size + payloadBytes
+    val remaining: Int get() = maximumSize - encodedSize
+
+    // Offsets always refer to the metadata buffer, independent of deferred payload sizes.
+    fun mark(): Int = size
 
     fun u8(value: Int) {
         require(value in 0..0xFF)
@@ -1172,9 +1206,14 @@ private class SnapshotWriter(
     }
 
     fun u16(value: Int) {
-        require(value in 0..0xFFFF)
         ensure(2)
-        repeat(2) { shift -> buffer[size++] = (value ushr (shift * 8)).toByte() }
+        patchU16(size, value)
+        size += 2
+    }
+
+    fun patchU16(position: Int, value: Int) {
+        require(value in 0..0xFFFF)
+        repeat(2) { shift -> buffer[position + shift] = (value ushr (shift * 8)).toByte() }
     }
 
     fun u32(value: Int) {
@@ -1381,7 +1420,7 @@ private class SnapshotWriter(
         return output
     }
 
-    private fun patchU64(position: Int, value: ULong) {
+    fun patchU64(position: Int, value: ULong) {
         repeat(8) { shift ->
             buffer[position + shift] = (value shr (shift * 8)).toByte()
         }

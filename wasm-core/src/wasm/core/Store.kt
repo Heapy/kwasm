@@ -583,9 +583,23 @@ public class Store(
         return captureHostSnapshotStateForInstance(instance = instance, hooks = hooks)
     }
 
+    /** Let the codec check the directory before callbacks and each length before copying. */
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun captureCheckedHostSnapshotState(
+        instance: Instance,
+        hooks: HostSnapshotHooks?,
+        beforeCapture: (List<String>) -> Unit,
+        beforeCopy: (String, Int) -> Unit,
+    ): List<RuntimeHostSnapshot> {
+        requireOwned(instance)
+        return captureHostSnapshotStateForInstance(instance, hooks, beforeCapture, beforeCopy)
+    }
+
     private fun captureHostSnapshotStateForInstance(
         instance: Instance?,
         hooks: HostSnapshotHooks?,
+        beforeCapture: ((List<String>) -> Unit)? = null,
+        beforeCopy: ((String, Int) -> Unit)? = null,
     ): List<RuntimeHostSnapshot> {
         if (!snapshotCaptureActive) {
             throw SnapshotStateException(
@@ -594,24 +608,23 @@ public class Store(
         }
         val applicable = applicableHostSnapshotParticipants(instance)
         requireUniqueHostParticipantIds(applicable)
-        return applicable
-            .sortedBy { it.participant.id }
-            .map { registration ->
-                val participant = registration.participant
-                val id = participant.id
-                val payload =
-                    if (participant is InstanceScopedHostSnapshotParticipant) {
-                        val scopedInstance = instance
-                            ?: throw SnapshotStateException(
-                                "host snapshot participant '$id' requires an " +
-                                    "instance-scoped capture",
-                            )
-                        participant.capture(scopedInstance, hooks)
-                    } else {
-                        participant.capture(hooks)
-                    }
-                RuntimeHostSnapshot(id, payload)
-            }
+        val ordered = applicable.map { it.participant.id to it.participant }.sortedBy { it.first }
+        beforeCapture?.invoke(ordered.map { it.first })
+        return ordered.map { (id, participant) ->
+            val payload =
+                if (participant is InstanceScopedHostSnapshotParticipant) {
+                    val scopedInstance = instance
+                        ?: throw SnapshotStateException(
+                            "host snapshot participant '$id' requires an " +
+                                "instance-scoped capture",
+                        )
+                    participant.capture(scopedInstance, hooks)
+                } else {
+                    participant.capture(hooks)
+                }
+            beforeCopy?.invoke(id, payload.size)
+            RuntimeHostSnapshot(id, payload)
+        }
     }
 
     /**

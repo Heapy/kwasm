@@ -163,6 +163,76 @@ class SnapshotTest {
     }
 
     @Test
+    fun hostCaptureChecksMetadataAndPayloadBudgetsBeforeCollectingMoreState(): Unit = runBlocking {
+        val store = snapshotStore()
+        // The passive segment is deferred until the writer allocates the final output.
+        val module = Module.decode(WatComposer.compose("""(module (data "saved") (func (export "run") nop))"""))
+        val instance = Instance(store, module, ResolvedImports())
+        val calls = mutableListOf<String>()
+        val shared = ByteArray(1024)
+        for (id in listOf("cπ", "b", "a")) {
+            store.registerHostSnapshotParticipant(
+                instance,
+                snapshotParticipant(id, capture = {
+                    calls += id
+                    when (id) {
+                        "a" -> shared.apply { fill(42) }
+                        "b" -> {
+                            // A participant can reuse a previous callback's buffer.
+                            shared.fill(0)
+                            ByteArray(64) { it.toByte() }
+                        }
+                        else -> byteArrayOf()
+                    }
+                }) { HostSnapshotRestore {} },
+            )
+        }
+        val pause = store.requestPause()
+        val invocation = async { instance.invoke("run") }
+        pause.awaitPaused()
+        store.awaitSnapshotCapturable()
+        try {
+            // u32 count, three u16 names and u64 lengths, five UTF-8 bytes and the payloads.
+            val sectionBytes = 4 + 3 * (2 + 8) + 5 + 1024 + 64
+            val exact = SnapshotLimits(
+                maxHostParticipants = 3, maxHostParticipantIdBytes = 3,
+                maxHostParticipantStateBytes = 1024, maxSectionBytes = sectionBytes,
+            )
+            val encoded = KwasmSnapshot.capture(instance, limits = exact)
+            assertEquals(listOf("a", "b", "cπ"), calls)
+            val count = KwasmSnapshot.inspect(encoded).sectionCount
+            val decoded = SnapshotBinary.decode(encoded, null, exact).hostStates
+            assertEquals(calls, decoded.map { it.participantId })
+            assertContentEquals(ByteArray(1024) { 42 }, decoded[0].payload())
+            assertContentEquals(ByteArray(64) { it.toByte() }, decoded[1].payload())
+            assertContentEquals(byteArrayOf(), decoded[2].payload())
+
+            fun reject(limits: SnapshotLimits, vararg expected: String) {
+                calls.clear()
+                assertFailsWith<SnapshotStateException> { KwasmSnapshot.capture(instance, limits = limits) }
+                assertEquals(expected.toList(), calls, "callbacks for $limits")
+            }
+            reject(exact.copy(maxHostParticipants = 2))
+            reject(exact.copy(maxHostParticipantIdBytes = 2))
+            reject(exact.copy(maxSections = count - 1))
+            reject(exact.copy(maxHostParticipantStateBytes = 1023), "a")
+            reject(exact.copy(maxSectionBytes = sectionBytes - 65), "a")
+            reject(exact.copy(maxSectionBytes = sectionBytes - 1), "a", "b")
+            reject(exact.copy(maxSnapshotBytes = encoded.size - 1), "a", "b")
+            reject(exact.copy(maxSnapshotBytes = encoded.size - 65), "a")
+            reject(exact.copy(maxSnapshotBytes = encoded.size - 1024 - 64 - 1))
+            val full = exact.copy(maxSnapshotBytes = encoded.size)
+            assertContentEquals(encoded, KwasmSnapshot.capture(instance, limits = full))
+            assertContentEquals(encoded, KwasmSnapshot.capture(instance, limits = exact))
+            encoded.fill(0)
+            decoded[0].payload().fill(1)
+            assertContentEquals(ByteArray(1024) { 42 }, decoded[0].payload())
+        } finally {
+            invocation.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun throwingHostCommitPoisonsTargetBeforeRuntimeStateIsInstalled(): Unit = runBlocking {
         val module = Module.decode(WatComposer.compose(straightLineModuleWat()))
         val sourceStore = snapshotStore()
@@ -1263,6 +1333,7 @@ class SnapshotTest {
 
     private fun snapshotParticipant(
         id: String,
+        capture: () -> ByteArray = { byteArrayOf(1, 2, 3) },
         prepare: (ByteArray) -> HostSnapshotRestore,
     ): InstanceScopedHostSnapshotParticipant =
         object : InstanceScopedHostSnapshotParticipant {
@@ -1271,7 +1342,7 @@ class SnapshotTest {
             override fun capture(
                 instance: Instance,
                 hooks: HostSnapshotHooks?,
-            ): ByteArray = byteArrayOf(1, 2, 3)
+            ): ByteArray = capture()
 
             override fun prepareRestore(
                 payload: ByteArray,
