@@ -97,8 +97,8 @@ internal fun Value.canonicalizeNaN(enabled: Boolean): Value {
     }
 }
 
-/** Unique per instance. Escaped data retains just the type graph needed for indexed type checks. */
-internal class GcOwner(val typeSpace: TypeSpace)
+/** Unique per instance. Both fields are detached from the instance and its execution state. */
+internal class GcOwner(val typeSpace: TypeSpace, val guard: HeapGuard?)
 
 /** Heap edges have identity semantics, including empty objects and cycles. */
 @ExperimentalKwasmApi

@@ -8,13 +8,14 @@ import io.heapy.kwasm.binary.slotKind
 /** Cast branches run in the control dispatcher. All other WasmGC operations finish synchronously. */
 internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: Gc) {
     val module = instance.module
+    val origin = instance.gcOwner
 
     when (instruction.subOpcode) {
         0, 1 -> {
             val defaults = instruction.subOpcode == 1
             val struct = instance.newStruct(instruction.firstIndex, defaults)
             if (!defaults) {
-                for (i in struct.indices.reversed()) struct.popFrom(i, stack)
+                for (i in struct.indices.reversed()) struct.popFrom(i, stack, origin)
             }
             stack.addLast(Value.Ref.Gc(struct))
         }
@@ -24,15 +25,15 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
         }
         5 -> {
             val struct = requireStruct(stack[stack.lastIndex - 1])
-            struct.popFrom(instruction.secondIndex, stack)
+            struct.popFrom(instruction.secondIndex, stack, origin)
             stack.dropLast(1)
         }
         6, 7, 8 -> {
             val length = if (instruction.subOpcode == 8) instruction.count else stack.removeLastI32()
             val array = instance.newArray(instruction.firstIndex, length, defaults = instruction.subOpcode == 7)
             when (instruction.subOpcode) {
-                6 -> array.fill(stack.removeLast())
-                8 -> for (i in array.indices.reversed()) array.popFrom(i, stack)
+                6 -> array.fill(stack.removeLast(), origin = origin)
+                8 -> for (i in array.indices.reversed()) array.popFrom(i, stack, origin)
             }
             stack.addLast(Value.Ref.Gc(array))
         }
@@ -50,7 +51,7 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
                 val segment = instance.elementSegments[instruction.secondIndex]
                 checkElementRange(segment.size, offset, count)
                 instance.newArray(instruction.firstIndex, count).also { target ->
-                    repeat(count) { target.putReference(it, segment[offset + it]) }
+                    repeat(count) { target.putReference(it, segment[offset + it], origin) }
                 }
             }
             stack.addLast(Value.Ref.Gc(array))
@@ -65,7 +66,7 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
             val index = stack.getI32(stack.lastIndex - 1)
             val array = requireArray(stack[stack.lastIndex - 2])
             checkArrayIndex(array, index)
-            array.popFrom(index, stack)
+            array.popFrom(index, stack, origin)
             stack.dropLast(2)
         }
         15 -> stack.addLastI32(popArray(stack).size)
@@ -75,7 +76,7 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
             val destination = stack.removeLastI32()
             val array = popArray(stack)
             checkArrayRange(array, destination, count)
-            array.fill(value, destination, destination + count)
+            array.fill(value, destination, destination + count, origin)
         }
         17 -> {
             val count = stack.removeLastI32()
@@ -85,7 +86,7 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
             val destination = popArray(stack)
             checkArrayRange(source, sourceOffset, count)
             checkArrayRange(destination, destinationOffset, count)
-            source.copyInto(destination, destinationOffset, sourceOffset, count)
+            source.copyInto(destination, destinationOffset, sourceOffset, count, origin)
         }
         18, 19 -> {
             val count = stack.removeLastI32()
@@ -101,7 +102,7 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
                 val segment = instance.elementSegments[instruction.secondIndex]
                 checkElementRange(segment.size, sourceOffset, count)
                 repeat(count) { index ->
-                    destination.putReference(destinationOffset + index, segment[sourceOffset + index])
+                    destination.putReference(destinationOffset + index, segment[sourceOffset + index], origin)
                 }
             }
         }

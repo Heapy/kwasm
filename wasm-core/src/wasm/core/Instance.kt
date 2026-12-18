@@ -51,14 +51,16 @@ public class Instance private constructor(
     internal val flatDirectCalls: FlatDirectCallTable? =
         if (USE_FLAT_DIRECT_CALL_METADATA) buildFlatDirectCallTable() else null
 
-    internal val gcOwner = GcOwner(module.typeSpace)
+    internal val gcOwner = GcOwner(module.typeSpace, store.gcHeap.guard)
 
     public val memories: List<MemoryInstance> =
         bindings(imports.memories, module.memories) { MemoryInstance(it.type) }
     public val tables: List<TableInstance> =
         bindings(imports.tables, module.tables) { TableInstance(it.type, module) }
     public val globals: List<GlobalInstance> =
-        bindings(imports.globals, module.globals) { GlobalInstance(it.type, module) }
+        bindings(imports.globals, module.globals) { declaration ->
+            GlobalInstance(declaration.type, module).also { it.heapGuard = gcOwner.guard }
+        }
     public val tags: List<TagInstance> =
         bindings(imports.tags, module.tags) { TagInstance(module.functionTypeByTypeIndex(it.typeIndex), module) }
     // Passive element instances retain the references computed at instantiation.

@@ -301,17 +301,20 @@ public class TableInstance(
         requireReferenceType(v)
         if (uninitialized != 0 && entries[i].isNullRef()) uninitialized--
         entries[i] = v
+        budget?.heapGuard?.valid = false
     }
 
     /** table.init has checked both ranges and validated the segment type against this table. */
     internal fun initRange(source: Array<Value.Ref>, offset: Int, destination: Int, count: Int) {
         source.copyInto(entries, destination, offset, offset + count)
+        budget?.heapGuard?.valid = false
     }
 
     /** The validator checked subtyping. Both tables are initialized and both ranges checked. */
     internal fun copyRange(source: TableInstance, offset: Int, destination: Int, count: Int) {
         // copyInto supports overlap even when two imported indices alias the same table.
         source.entries.copyInto(entries, destination, offset, offset + count)
+        budget?.heapGuard?.valid = false
     }
 
     /** Used by table initialization and by table.fill after the range check. */
@@ -324,6 +327,7 @@ public class TableInstance(
             uninitialized = 0
         }
         entries.fill(value, destination, destination + count)
+        budget?.heapGuard?.valid = false
     }
 
     /** Grow by [delta], filling new slots with [value]. Returns old size or -1. */
@@ -353,6 +357,7 @@ public class TableInstance(
             entries.fill(value, oldSize, newSize)
         }
         size = newSize
+        budget?.heapGuard?.valid = false
         budget?.resizeTable(delta, entries.size - oldCapacity)
         return oldSize
     }
@@ -406,6 +411,7 @@ public class GlobalInstance(
     public val type: GlobalType,
     internal val typeContext: Module? = null,
 ) {
+    internal var heapGuard: HeapGuard? = null
     private var stored: Value? =
         if ((type.type as? RefType)?.nullable == false) null else zeroOf(type.type, typeContext)
     private var initialized = false
@@ -422,9 +428,11 @@ public class GlobalInstance(
     public val value: Value
         get() = checkNotNull(stored) { "global ${type.type} has not been initialized" }.copyVector()
 
-    public fun set(v: Value) {
+    public fun set(v: Value): Unit = set(v, null)
+
+    internal fun set(v: Value, origin: GcOwner?) {
         require(type.mutability == Mutability.VAR) { "global is immutable" }
-        assign(v)
+        assign(v, origin)
     }
 
     /** An immutable global can be initialized once, before an instance imports it. */
@@ -433,9 +441,10 @@ public class GlobalInstance(
         assign(v)
     }
 
-    private fun assign(v: Value) {
+    private fun assign(v: Value, origin: GcOwner? = null) {
         require(accepts(v)) { "global expects ${type.type}, received ${v.describeType()}" }
         stored = v.copyVector()
+        if (v is Value.Ref) heapGuard?.writtenBy(origin)
         initialized = true
     }
 
@@ -466,6 +475,7 @@ public class GlobalInstance(
     /** The checked snapshot reader already detached vector bytes before host callbacks. */
     internal fun installSnapshotValue(value: Value) {
         stored = value
+        if (value is Value.Ref) heapGuard?.valid = false
         initialized = true
     }
 }

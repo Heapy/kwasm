@@ -81,7 +81,7 @@ public class Store(
 
     private val statusState = MutableStateFlow(StoreStatus.Idle)
     internal val gcHeap = GcHeap(this)
-    internal val storage = StorageBudget(config.limits)
+    internal val storage = StorageBudget(config.limits, gcHeap.guard)
     private val ownedInstances = mutableListOf<Instance>()
     private val participants = HostSnapshotRegistry()
     private val executionGate = StoreExecutionGate()
@@ -205,6 +205,7 @@ public class Store(
     internal fun register(instance: Instance) {
         storage.attach(instance)
         ownedInstances.add(instance)
+        gcHeap.guard?.valid = false
         stateRevision++
     }
 
@@ -904,6 +905,7 @@ public class Store(
         val snapshot = prepared.snapshot
         controller.restoreFuel(expectedFuel, snapshot.fuel)
         stack = prepared.install()
+        gcHeap.guard?.valid = false
         currentPendingImport = prepared.pendingImport
         pendingImportOwner = if (currentPendingImport != null) instance else null
         unsettledFuelBurn = 0

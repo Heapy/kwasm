@@ -188,6 +188,27 @@ class GcHeapTest {
     }
 
     @Test
+    fun restoringFrameOnlyRootsInvalidatesAnIdleStoresBound(): Unit = runBlocking {
+        val module = module("""
+            (type (array i32))
+            (import "host" "park" (func))
+            (func (export "empty"))
+            (func (export "run") (local (ref null 0))
+              (local.set 0 (array.new_default 0 (i32.const 4)))
+              (call 0)
+              (drop (array.new_default 0 (i32.const 4)))
+              (drop (array.len (local.get 0))))
+        """)
+        val bytes = capture(module, 32, GcHeapStats(32, 1, 0, 0, 1, 32))
+        val target = Instance(store(32), module, imports(module))
+        target.invoke("empty")
+        KwasmSnapshot.restore(bytes, target)
+        val trap = assertFailsWith<WasmTrap> { target.resume() }
+        assertEquals(TrapKind.GC_HEAP_EXHAUSTED, trap.kind)
+        assertEquals(0, target.store.gcHeapStats().allocatedObjects)
+    }
+
+    @Test
     fun pendingArgumentIsARootUntilTheImportReturns(): Unit = runBlocking {
         val module = module("""
             (type (array i32))

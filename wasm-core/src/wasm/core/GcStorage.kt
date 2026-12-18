@@ -28,7 +28,7 @@ public sealed class GcObject(owner: Instance?, public val typeIndex: Int) : Gues
     internal abstract fun vector(index: Int): Value.V128
     internal abstract fun putVector(index: Int, value: Value.V128)
     internal abstract fun reference(index: Int): Value.Ref
-    internal abstract fun putReference(index: Int, value: Value.Ref)
+    internal abstract fun putReference(index: Int, value: Value.Ref, origin: GcOwner? = null)
 
     final override fun get(index: Int): Value = when (kind(index)) {
         SlotKind.I8, SlotKind.I16, SlotKind.I32 -> Value.I32(bits(index).toInt())
@@ -68,9 +68,9 @@ public sealed class GcObject(owner: Instance?, public val typeIndex: Int) : Gues
         this[index] = value
     }
 
-    internal fun popFrom(index: Int, stack: RuntimeValueStack) {
+    internal fun popFrom(index: Int, stack: RuntimeValueStack, origin: GcOwner? = null) {
         when (kind(index)) {
-            SlotKind.REF -> putReference(index, stack.removeLast() as Value.Ref)
+            SlotKind.REF -> putReference(index, stack.removeLast() as Value.Ref, origin)
             SlotKind.V128 -> putVector(index, stack.removeLast() as Value.V128)
             else -> putBits(index, stack.removeLastNumericBits())
         }
@@ -125,7 +125,10 @@ public class ArrayObject @InternalKwasmApi constructor(
 
     internal override fun kind(index: Int): SlotKind = kind
     internal override fun reference(index: Int): Value.Ref = checkNotNull(references[index])
-    internal override fun putReference(index: Int, value: Value.Ref) { references[index] = value }
+    internal override fun putReference(index: Int, value: Value.Ref, origin: GcOwner?) {
+        references[index] = value
+        owner?.guard?.writtenBy(origin)
+    }
     internal override fun vector(index: Int): Value.V128 {
         check(index in indices)
         return Value.V128((data as ByteArray).copyOfRange(index * 16, index * 16 + 16))
@@ -153,7 +156,7 @@ public class ArrayObject @InternalKwasmApi constructor(
         }
     }
 
-    internal fun fill(value: Value, start: Int = 0, end: Int = size) {
+    internal fun fill(value: Value, start: Int = 0, end: Int = size, origin: GcOwner? = null) {
         when (kind) {
             SlotKind.I8 -> (data as ByteArray).fill(value.asI32().toByte(), start, end)
             SlotKind.I16 -> (data as ShortArray).fill(value.asI32().toShort(), start, end)
@@ -162,11 +165,14 @@ public class ArrayObject @InternalKwasmApi constructor(
             SlotKind.F32 -> (data as IntArray).fill(value.asF32().toRawBits(), start, end)
             SlotKind.F64 -> (data as LongArray).fill(value.asF64().toRawBits(), start, end)
             SlotKind.V128 -> for (i in start until end) putVector(i, value as Value.V128)
-            SlotKind.REF -> references.fill(value as Value.Ref, start, end)
+            SlotKind.REF -> {
+                references.fill(value as Value.Ref, start, end)
+                owner?.guard?.writtenBy(origin)
+            }
         }
     }
 
-    internal fun copyInto(target: ArrayObject, offset: Int, start: Int, count: Int) {
+    internal fun copyInto(target: ArrayObject, offset: Int, start: Int, count: Int, origin: GcOwner? = null) {
         check(kind == target.kind)
         val end = start + count
         when (kind) {
@@ -175,7 +181,10 @@ public class ArrayObject @InternalKwasmApi constructor(
             SlotKind.I32, SlotKind.F32 -> (data as IntArray).copyInto(target.data as IntArray, offset, start, end)
             SlotKind.I64, SlotKind.F64 -> (data as LongArray).copyInto(target.data as LongArray, offset, start, end)
             SlotKind.V128 -> (data as ByteArray).copyInto(target.data as ByteArray, offset * 16, start * 16, end * 16)
-            SlotKind.REF -> references.copyInto(target.references, offset, start, end)
+            SlotKind.REF -> {
+                references.copyInto(target.references, offset, start, end)
+                target.owner?.guard?.writtenBy(origin)
+            }
         }
     }
 
@@ -263,7 +272,10 @@ public class StructObject @InternalKwasmApi constructor(
 
     internal override fun kind(index: Int): SlotKind = layout.kinds[index]
     internal override fun reference(index: Int): Value.Ref = checkNotNull(refs!![layout.offsets[index]])
-    internal override fun putReference(index: Int, value: Value.Ref) { refs!![layout.offsets[index]] = value }
+    internal override fun putReference(index: Int, value: Value.Ref, origin: GcOwner?) {
+        refs!![layout.offsets[index]] = value
+        owner?.guard?.writtenBy(origin)
+    }
     internal override fun bits(index: Int): Long = words!![layout.offsets[index]]
     internal override fun putBits(index: Int, bits: Long) {
         words!![layout.offsets[index]] = when (kind(index)) {
@@ -296,7 +308,7 @@ internal fun Instance.newStruct(typeIndex: Int, defaults: Boolean, constants: Li
     if (defaults) {
         for (index in type.layout.referenceIndices) {
             val storage = type.fields[index].storage as StorageType.Value
-            struct.putReference(index, zeroOf(storage.type, module) as Value.Ref)
+            struct.putReference(index, zeroOf(storage.type, module) as Value.Ref, gcOwner)
         }
     }
     store.config.listener?.onStructAllocated(type)
@@ -318,7 +330,7 @@ internal fun Instance.newArray(
     store.gcHeap.reserve(GcHeapCost.array(storage, size), this, constants)
     val array = ArrayObject(this, typeIndex, storage, size)
     if (defaults && !array.isNumeric) {
-        array.fill(zeroOf((storage as StorageType.Value).type, module))
+        array.fill(zeroOf((storage as StorageType.Value).type, module), origin = gcOwner)
     }
     store.config.listener?.onArrayAllocated(type, size)
     return array

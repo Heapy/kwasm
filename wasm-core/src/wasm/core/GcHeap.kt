@@ -43,9 +43,20 @@ public data class GcTraceStats(
     public val visitedNodes: Long,
 )
 
+/** A detached invalidation bit. Neither a shared global nor an escaped node can retain its store. */
+internal class HeapGuard {
+    var valid = false
+
+    /** Same-store guest instructions move only previously charged values. Host writes have no origin. */
+    fun writtenBy(origin: GcOwner?) {
+        if (this !== origin?.guard) valid = false
+    }
+}
+
 /** Count new allocations cheaply. Trace only on pressure, explicit inspection and bounded host ingress. */
 internal class GcHeap(private val store: Store) {
     private val limit = store.config.limits.maxGcHeapBytes
+    val guard = if (limit == Long.MAX_VALUE) null else HeapGuard()
     private var upperBound = 0L
     private var allocatedObjects = 0L
     private var allocatedBytes = 0L
@@ -57,8 +68,9 @@ internal class GcHeap(private val store: Store) {
     fun traceStats(): GcTraceStats = GcTraceStats(boundaryChecks, boundaryTraces, pressureTraces, visitedNodes)
 
     fun reserve(bytes: Long, instance: Instance, constants: List<Value>? = null) {
-        if (limit != Long.MAX_VALUE) {
+        if (guard != null) {
             if (bytes > limit - upperBound) {
+                guard.valid = false
                 val trace = liveGraph()
                 if (constants != null) {
                     // The instance is registered only after its initializers all succeed.
@@ -76,13 +88,18 @@ internal class GcHeap(private val store: Store) {
 
     /** Hosts can return a previously exported graph or replace imported table/global contents. */
     fun checkBoundary(values: List<Value> = emptyList(), initializing: Instance? = null) {
-        if (limit == Long.MAX_VALUE) return
+        val guard = guard ?: return
         boundaryChecks++
+        // Dropped edges can only decrease reachability. New guest allocations are already
+        // charged by reserve. Any untracked graph or incoming heap reference needs a walk.
+        if (initializing == null && guard.valid && values.none { it.heapNode() != null }) return
+        guard.valid = false
         boundaryTraces++
-        val trace = liveGraph()
+        val trace = liveGraph(guard)
         if (initializing != null) trace.instance(initializing)
         trace.values(values)
         checkLimit(trace, 0)
+        guard.valid = initializing == null && trace.tracked
     }
 
     private fun checkLimit(trace: HeapTrace, requested: Long) {
@@ -109,13 +126,15 @@ internal class GcHeap(private val store: Store) {
         return GcHeapStats(trace.finish(), trace.arrays, trace.structs, trace.exceptions, allocatedObjects, allocatedBytes)
     }
 
-    private fun liveGraph(): HeapTrace = HeapTrace().also { store.visitHeapRoots(it) }
+    private fun liveGraph(guard: HeapGuard? = null): HeapTrace = HeapTrace(guard).also { store.visitHeapRoots(it) }
 }
 
 /** Iterative identity traversal. Never inspect an opaque host payload or follow a function owner. */
-internal class HeapTrace {
+internal class HeapTrace(private val guard: HeapGuard? = null) {
     private val seen = mutableSetOf<GuestHeapNode>()
     private val work = ArrayDeque<GuestHeapNode>()
+    var tracked = true
+        private set
     var arrays = 0
         private set
     var structs = 0
@@ -139,7 +158,10 @@ internal class HeapTrace {
             if (replacing == null || table !in replacing.tables) table.visitReferences(this)
         }
         for (global in instance.globals) {
-            if (replacing == null || global !in replacing.globals) value(global.heapReference)
+            if (replacing != null && global in replacing.globals) continue
+            val ref = global.heapReference ?: continue
+            if (guard != null && global.heapGuard !== guard) tracked = false
+            value(ref)
         }
         for (segment in instance.elementSegments) for (ref in segment) value(ref)
     }
@@ -163,11 +185,17 @@ internal class HeapTrace {
                 is ArrayObject -> {
                     arrays++
                     bytes += GcHeapCost.array(node.storage, node.size)
-                    if (!node.isNumeric) for (i in node.indices) value(node.reference(i))
+                    if (!node.isNumeric) {
+                        if (guard != null && node.owner?.guard !== guard) tracked = false
+                        for (i in node.indices) value(node.reference(i))
+                    }
                 }
                 is StructObject -> {
                     structs++
                     bytes += GcHeapCost.struct(node.layout)
+                    if (guard != null && node.layout.referenceIndices.isNotEmpty() && node.owner?.guard !== guard) {
+                        tracked = false
+                    }
                     for (i in node.layout.referenceIndices) value(node.reference(i))
                 }
                 is GuestException -> {

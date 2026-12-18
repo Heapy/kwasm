@@ -26,7 +26,7 @@ public class StorageAllowance internal constructor(
 )
 
 /** Only scalar counters and limits. Retaining a memory must not retain its store or siblings. */
-internal class StorageBudget(limits: ExecutionLimits) {
+internal class StorageBudget(limits: ExecutionLimits, val heapGuard: HeapGuard?) {
     private val pageLimit = limits.maxMemoryPages
     private val elementLimit = limits.maxTableElements
     private var memories = 0

@@ -406,11 +406,15 @@ cumulative bytes and 40,000,016 live bytes while it holds the second array.
 
 These portable charges exclude host object headers, opaque host resources,
 linear memory, tables, stack buffers and the cost of tracing. They cannot
-predict process memory or host GC pauses. A finite budget adds a traversal
-on guest entry, return from host code, resumption and allocation pressure.
-If the host writes a reference directly into a table or global, the runtime
-checks the graph at the next execution boundary. Explicit inspection also
-traces the graph. The walk follows guest references from
+predict process memory or host GC pauses. A finite budget checks guest
+entry, host returns and resumption. Numeric calls can reuse a conservative
+bound while allocations are charged and guest instructions move existing
+references. New incoming heap references, host reference writes and restore
+require a new trace. Foreign reference-bearing objects and globals disable
+reuse while reachable. Serialize access to shared guest data across stores.
+
+Allocation pressure and explicit inspection always trace current roots.
+The walk follows guest references from
 tables, globals, element segments, stacks, caught exceptions and pending
 imports. It counts aliases and cycles once and skips numeric array payloads.
 

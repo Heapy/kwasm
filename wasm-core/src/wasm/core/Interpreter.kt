@@ -2222,7 +2222,7 @@ internal object Interpreter {
     private fun execGlobalOrTable(instance: Instance, opcode: Int, slot: Int, stack: RuntimeValueStack) {
         when (opcode) {
             0x23 -> stack.addLast(instance.globals[slot].value)            // global.get
-            0x24 -> instance.globals[slot].set(stack.removeLast())         // global.set
+            0x24 -> instance.globals[slot].set(stack.removeLast(), instance.gcOwner) // global.set
             0x25 -> {                                                           // table.get
                 val table = instance.tables[slot]
                 val index = popIndex(stack, table.indexType)
