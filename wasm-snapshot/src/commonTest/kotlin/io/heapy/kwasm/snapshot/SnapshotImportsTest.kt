@@ -11,6 +11,7 @@ import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.TableInstance
 import io.heapy.kwasm.TagInstance
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.binary.ExternRefType
 import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.GlobalType
@@ -124,7 +125,7 @@ class SnapshotImportsTest {
     fun constantHostReferencesRequireRehydratedIdentity(): Unit = runBlocking {
         data class Token(val id: Int)
         val module = module("""(import "h" "token" (global externref))""", "call 0")
-        fun token(value: Token) = constant(ValType.Ref.ExternRef, Value.Ref.Host(value))
+        fun token(value: Token) = constant(ExternRefType, Value.Ref.Host(value))
         val target = Token(1)
         val hooks = object : SnapshotHooks {
             override fun externalizeExternRef(handle: Int): ByteArray? = null
@@ -163,7 +164,7 @@ class SnapshotImportsTest {
         }
         fun variable(v: Int) = GlobalInstance(GlobalType(ValType.I32, Mutability.VAR)).apply { set(Value.I32(v)) }
         fun bindings(a: GlobalInstance, b: GlobalInstance, c: GlobalInstance, park: Boolean = false): ResolvedImports {
-            val obj = GlobalInstance(GlobalType(ValType.Ref.ExternRef, Mutability.VAR))
+            val obj = GlobalInstance(GlobalType(ExternRefType, Mutability.VAR))
             obj.set(Value.Ref.Extern(42))
             return globals(module, a, b, c, obj, park = park)
         }

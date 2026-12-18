@@ -1,7 +1,5 @@
 package io.heapy.kwasm
 
-import io.heapy.kwasm.binary.FuncType
-import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.RefType
@@ -27,7 +25,7 @@ public class ConstExprEvaluator(private val instance: Instance) {
                 is I64Const -> stack.addLast(Value.I64(ins.value))
                 is F32Const -> stack.addLast(Value.F32(ins.value).canonicalizeNaN(canonicalize))
                 is F64Const -> stack.addLast(Value.F64(ins.value).canonicalizeNaN(canonicalize))
-                is RefNull -> stack.addLast(nullRefFor(ins.heap))
+                is RefNull -> stack.addLast(nullValue(ins.heap, instance.module))
                 is RefFunc -> stack.addLast(Value.Ref.Func(ins.funcIndex, instance))
                 is FcIndex -> when (ins.opcode) {
                     0x23 -> stack.addLast(instance.globals[ins.index].value.canonicalizeNaN(canonicalize))
@@ -52,19 +50,6 @@ public class ConstExprEvaluator(private val instance: Instance) {
 
     public fun evalRef(expr: List<Instr>, @Suppress("UNUSED_PARAMETER") type: RefType): Value.Ref =
         eval(expr, ValType.I32) as Value.Ref
-
-    private fun nullRefFor(heap: HeapType): Value.Ref = when (heap) {
-        HeapType.Extern, HeapType.NoExtern -> Value.NULL_EXTERN
-        HeapType.Exn, HeapType.NoExn -> Value.NULL_EXN
-        HeapType.Func, HeapType.NoFunc -> Value.NULL_FUNC
-        is HeapType.Index ->
-            if (instance.module.types.getOrNull(heap.value) is FuncType) {
-                Value.NULL_FUNC
-            } else {
-                Value.NULL_GC
-            }
-        else -> Value.NULL_GC
-    }
 
     private fun evalGc(instruction: Gc, stack: ArrayDeque<Value>) {
         when (instruction.subOpcode) {

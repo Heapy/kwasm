@@ -4,10 +4,8 @@ import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.CatchClause
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
-import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
-import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.ir.Fusion
@@ -380,7 +378,7 @@ internal object Interpreter {
                 val left = stack.removeLastI32()
                 stack.addLastI32(rotr(left, right))
             }
-            0xD0 -> stack.addLast(nullRefFor((body[pc] as RefNull).heap, instance.module))
+            0xD0 -> stack.addLast(nullValue((body[pc] as RefNull).heap, instance.module))
             0xD1 -> refIsNull(stack)
             0xD2 -> stack.addLast(Value.Ref.Func(immediate, instance))
             0xD3 -> stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
@@ -559,7 +557,7 @@ internal object Interpreter {
             is I64Const -> stack.addLastI64(instruction.value)
             is F32Const -> stack.addLastF32(instruction.value)
             is F64Const -> stack.addLastF64(instruction.value)
-            is RefNull -> stack.addLast(nullRefFor(instruction.heap, instance.module))
+            is RefNull -> stack.addLast(nullValue(instruction.heap, instance.module))
             RefIsNull -> refIsNull(stack)
             is RefFunc -> stack.addLast(Value.Ref.Func(instruction.funcIndex, instance))
             RefEq -> {
@@ -1157,15 +1155,6 @@ internal object Interpreter {
                 )
             }
         }
-    }
-
-    private fun nullRefFor(heap: HeapType, module: Module): Value.Ref = when (heap) {
-        HeapType.Extern, HeapType.NoExtern -> Value.NULL_EXTERN
-        HeapType.Exn, HeapType.NoExn -> Value.NULL_EXN
-        HeapType.Func, HeapType.NoFunc -> Value.NULL_FUNC
-        is HeapType.Index ->
-            if (module.types.getOrNull(heap.value) is FuncType) Value.NULL_FUNC else Value.NULL_GC
-        else -> Value.NULL_GC
     }
 
     private fun execGlobalOrTable(instance: Instance, opcode: Int, slot: Int, stack: RuntimeValueStack) {

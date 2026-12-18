@@ -474,11 +474,7 @@ private fun nullReferenceForExpectedType(
     type: ValType?,
     module: Module?,
 ): Value.Ref {
-    val heap = when (type) {
-        is RefType -> type.heap
-        is ValType.Ref -> type.heap
-        else -> return Value.NULL_GC
-    }
+    val heap = (type as? RefType)?.heap ?: return Value.NULL_GC
     return when (heap) {
         HeapType.Extern, HeapType.NoExtern -> Value.NULL_EXTERN
         HeapType.Exn, HeapType.NoExn -> Value.NULL_EXN

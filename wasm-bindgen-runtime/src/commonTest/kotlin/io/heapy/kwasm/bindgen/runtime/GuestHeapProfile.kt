@@ -39,7 +39,7 @@ internal class GuestHeapProfile : ExecutionListener {
         StorageType.I8 -> "i8"
         StorageType.I16 -> "i16"
         is StorageType.Value -> when (type) {
-            is RefType, is ValType.Ref -> "ref"
+            is RefType -> "ref"
             else -> type.toString()
         }
     }

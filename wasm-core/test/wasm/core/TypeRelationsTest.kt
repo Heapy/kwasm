@@ -39,7 +39,7 @@ class TypeRelationsTest {
         assertFalse(valueTypeSubtypeAcross(first, ref, other, nullable))
         assertFalse(valueTypeSubtypeAcross(null, ref, null, ref))
         assertFalse(valueTypeSubtypeAcross(first, unknown, first, unknown))
-        assertTrue(valueTypeSubtypeAcross(null, ValType.Ref.FuncRef, null, FuncRefType))
+        assertTrue(valueTypeSubtypeAcross(null, RefType(HeapType.Func, nullable = true), null, FuncRefType))
     }
 
     @Test

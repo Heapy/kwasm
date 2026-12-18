@@ -5,7 +5,6 @@ import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.binary.normalizeRefType
 
 /**
  * Bind detached heap nodes produced by the portable snapshot codec and
@@ -168,7 +167,7 @@ private fun Instance.snapshotValueProblem(value: Value): String? = when {
 }
 
 private fun Instance.snapshotGraphValueMatches(value: Value, expected: ValType): Boolean {
-    val referenceType = normalizeRefType(expected) as? RefType
+    val referenceType = expected as? RefType
     return if (referenceType == null) {
         value.matches(expected, module)
     } else {

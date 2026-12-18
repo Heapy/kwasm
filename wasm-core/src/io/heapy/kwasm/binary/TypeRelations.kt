@@ -109,14 +109,10 @@ internal fun valueTypeSubtypeAcross(
     expectedModule: Module?,
     expected: ValType,
 ): Boolean {
-    // Scalar types and the reference abbreviations are singletons. An indexed
-    // reference, even the very same object, still needs its module context.
-    if (actual === expected && actual !is RefType) return true
-    val actualRef = normalizeRefType(actual) as? RefType ?: return false
-    val expectedRef = normalizeRefType(expected) as? RefType ?: return false
-    if (actualRef.nullable && !expectedRef.nullable) return false
-
-    return heapTypeSubtypeAcross(actualModule?.typeSpace, actualRef.heap, expectedModule?.typeSpace, expectedRef.heap)
+    // Indexed references always need their module contexts, even for the same object.
+    if (actual !is RefType || expected !is RefType) return actual === expected
+    if (actual.nullable && !expected.nullable) return false
+    return heapTypeSubtypeAcross(actualModule?.typeSpace, actual.heap, expectedModule?.typeSpace, expected.heap)
 }
 
 internal fun heapTypeSubtypeAcross(
@@ -242,13 +238,8 @@ private class CrossModuleTypeEquivalence(
         left.size == right.size && left.indices.all { value(left[it], right[it]) }
 
     private fun value(left: ValType, right: ValType): Boolean {
-        val normalizedLeft = normalizeRefType(left)
-        val normalizedRight = normalizeRefType(right)
-        if (normalizedLeft !is RefType || normalizedRight !is RefType) {
-            return normalizedLeft == normalizedRight
-        }
-        if (normalizedLeft.nullable != normalizedRight.nullable) return false
-        return heap(normalizedLeft.heap, normalizedRight.heap)
+        if (left !is RefType || right !is RefType) return left === right
+        return left.nullable == right.nullable && heap(left.heap, right.heap)
     }
 
     private fun heap(left: HeapType, right: HeapType): Boolean =
@@ -281,12 +272,6 @@ private class CrossModuleTypeEquivalence(
         if (state.seen.add(pair)) state.pending.addLast(pair)
         return true
     }
-}
-
-internal fun normalizeRefType(type: ValType): ValType = when (type) {
-    ValType.Ref.FuncRef -> FuncRefType
-    ValType.Ref.ExternRef -> ExternRefType
-    else -> type
 }
 
 internal fun isAbstractHeapSubtype(actual: HeapType, expected: HeapType): Boolean {

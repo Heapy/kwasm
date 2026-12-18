@@ -453,14 +453,14 @@ private class Validator(
                 }
                 is ElementMode.Passive -> {
                     validateReferenceType(mode.type, "$location type")
-                    if (segment.activeType != null && !sameType(segment.activeType, mode.type)) {
+                    if (segment.activeType != null && segment.activeType != mode.type) {
                         invalid("$location has inconsistent element types ${segment.activeType} and ${mode.type}")
                     }
                     mode.type
                 }
                 is ElementMode.Declarative -> {
                     validateReferenceType(mode.type, "$location type")
-                    if (segment.activeType != null && !sameType(segment.activeType, mode.type)) {
+                    if (segment.activeType != null && segment.activeType != mode.type) {
                         invalid("$location has inconsistent element types ${segment.activeType} and ${mode.type}")
                     }
                     mode.type
@@ -548,7 +548,7 @@ private class Validator(
 
         fun requireDefaultable(field: FieldType) {
             val valueType = (field.storage as? StorageType.Value)?.type ?: return
-            if (asReferenceType(valueType)?.nullable == false) {
+            if (valueType is RefType && !valueType.nullable) {
                 invalid("$location non-null field has no default value")
             }
         }
@@ -556,7 +556,7 @@ private class Validator(
         fun popReference(expectedHeap: HeapType): RefType {
             if (stack.isEmpty()) invalid("$location has an operand stack underflow")
             val actual = stack.removeAt(stack.lastIndex)
-            val reference = asReferenceType(actual)
+            val reference = actual as? RefType
                 ?: invalid("$location expected a reference but found $actual")
             if (!heapSubtype(reference.heap, expectedHeap)) {
                 invalid("$location expected a $expectedHeap reference but found $actual")
@@ -693,7 +693,7 @@ private class Validator(
         if (type === ValType.V128 && !limits.allowInertV128Types) {
             throw UnsupportedFeature("simd", location)
         }
-        val heap = asReferenceType(type)?.heap
+        val heap = (type as? RefType)?.heap
         if (heap is HeapType.Index) requireIndex(heap.value, visibleTypes, "$location type")
     }
 
@@ -836,30 +836,12 @@ private class Validator(
         IndexType.I64 -> ValType.I64
     }
 
-    private fun asReferenceType(type: ValType): RefType? = when (type) {
-        is RefType -> type
-        is ValType.Ref -> RefType(type.heap, type.nullable)
-        else -> null
-    }
-
-    private fun sameType(left: ValType, right: ValType): Boolean =
-        normalizeRefType(left) == normalizeRefType(right)
-
     private fun isSubtype(actual: ValType, expected: ValType): Boolean {
         return module.isValueSubtype(actual, expected)
     }
 
     private fun heapSubtype(actual: HeapType, expected: HeapType): Boolean =
         module.isHeapSubtype(actual, expected)
-
-    private fun joinTypes(left: ValType, right: ValType): ValType? {
-        if (isSubtype(left, right)) return right
-        if (isSubtype(right, left)) return left
-        val leftRef = asReferenceType(left) ?: return null
-        val rightRef = asReferenceType(right) ?: return null
-        if (!heapSubtype(leftRef.heap, HeapType.Func) || !heapSubtype(rightRef.heap, HeapType.Func)) return null
-        return RefType(HeapType.Func, leftRef.nullable || rightRef.nullable)
-    }
 
     private inner class FunctionValidator(
         private val owner: Validator,
@@ -960,7 +942,7 @@ private class Validator(
                 }
                 RefIsNull -> {
                     val actual = popAny()
-                    if (actual != null && owner.asReferenceType(actual) == null) {
+                    if (actual != null && actual !is RefType) {
                         invalidInstruction("ref.is_null expected a reference, found $actual", instructionIndex)
                     }
                     push(ValType.I32)
@@ -972,7 +954,7 @@ private class Validator(
                 }
                 RefAsNonNull -> {
                     val actual = popAny()
-                    val ref = actual?.let(owner::asReferenceType)
+                    val ref = actual as? RefType
                     if (actual != null && ref == null) {
                         invalidInstruction("ref.as_non_null expected a reference, found $actual", instructionIndex)
                     }
@@ -1143,7 +1125,7 @@ private class Validator(
             }
             fun popReference(): RefType? {
                 val actual = popAny() ?: return null
-                return owner.asReferenceType(actual)
+                return actual as? RefType
                     ?: invalidInstruction("expected a reference, found $actual", instructionIndex)
             }
 
@@ -1362,7 +1344,7 @@ private class Validator(
             instructionIndex: Int,
         ) {
             val valueType = (storage as? StorageType.Value)?.type
-            val refType = valueType?.let(owner::asReferenceType)
+            val refType = valueType as? RefType
                 ?: invalidInstruction("array element instruction requires reference storage", instructionIndex)
             val segment = module.elementSegments[elementIndex]
             val segmentType = when (val mode = segment.mode) {
@@ -1383,7 +1365,7 @@ private class Validator(
             recordBranchExit(target)
             if (branchOnNull) {
                 val actual = popAny()
-                val ref = actual?.let(owner::asReferenceType)
+                val ref = actual as? RefType
                 if (actual != null && ref == null) {
                     invalidInstruction("br_on_null expected a reference, found $actual", instructionIndex)
                 }
@@ -1391,7 +1373,7 @@ private class Validator(
                 pushAll(target.labelTypes)
                 push(ref?.copy(nullable = false))
             } else {
-                val labelRef = target.labelTypes.lastOrNull()?.let(owner::asReferenceType)
+                val labelRef = target.labelTypes.lastOrNull() as? RefType
                     ?: invalidInstruction(
                         "br_on_non_null label must end in a reference type",
                         instructionIndex,
@@ -1412,7 +1394,7 @@ private class Validator(
                 ?: invalidInstruction("reference cast is missing its target type", instructionIndex)
             owner.validateReferenceType(target, instructionLocation(instructionIndex))
             val actual = popAny()
-            val source = actual?.let(owner::asReferenceType)
+            val source = actual as? RefType
             if (actual != null && source == null) {
                 invalidInstruction("reference cast expected a reference, found $actual", instructionIndex)
             }
@@ -1453,7 +1435,7 @@ private class Validator(
 
             pop(source)
             val target = controlAtDepth(instruction.depth, instructionIndex)
-            val labelRef = target.labelTypes.lastOrNull()?.let(owner::asReferenceType)
+            val labelRef = target.labelTypes.lastOrNull() as? RefType
                 ?: invalidInstruction(
                     "br_on_cast label must end in a reference type",
                     instructionIndex,
@@ -1481,20 +1463,13 @@ private class Validator(
             pop(ValType.I32)
             val right = popAny()
             val left = popAny()
-            if (left == null || right == null) {
-                val known = left ?: right
-                if (known != null && owner.asReferenceType(known) != null) {
-                    invalidInstruction("untyped select does not accept reference operands", instructionIndex)
-                }
-                push(known)
-                return
-            }
-            if (owner.asReferenceType(left) != null || owner.asReferenceType(right) != null) {
+            if (left is RefType || right is RefType) {
                 invalidInstruction("untyped select does not accept reference operands", instructionIndex)
             }
-            val joined = owner.joinTypes(left, right)
-                ?: invalidInstruction("select operands have different types $left and $right", instructionIndex)
-            push(joined)
+            if (left != null && right != null && left !== right) {
+                invalidInstruction("select operands have different types $left and $right", instructionIndex)
+            }
+            push(left ?: right)
         }
 
         private fun validateTypedSelect(types: List<ValType>, instructionIndex: Int) {
@@ -1987,7 +1962,7 @@ private class Validator(
             initializations.addLast(index)
         }
 
-        private fun isDefaultable(type: ValType): Boolean = owner.asReferenceType(type)?.nullable ?: true
+        private fun isDefaultable(type: ValType): Boolean = type !is RefType || type.nullable
 
         private fun memoryIndexType(index: Int, instructionIndex: Int): ValType {
             val memory = owner.memoryType(index, instructionLocation(instructionIndex))
@@ -2000,10 +1975,8 @@ private class Validator(
             }
         }
 
-        private fun isFunctionReference(type: ValType): Boolean {
-            val ref = owner.asReferenceType(type) ?: return false
-            return owner.heapSubtype(ref.heap, HeapType.Func)
-        }
+        private fun isFunctionReference(type: ValType): Boolean =
+            type is RefType && owner.heapSubtype(type.heap, HeapType.Func)
 
         private fun minimumAddressType(left: ValType, right: ValType): ValType =
             if (left === ValType.I32 || right === ValType.I32) ValType.I32 else ValType.I64

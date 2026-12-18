@@ -14,7 +14,7 @@ internal fun StorageType.slotKind(): SlotKind = when (this) {
         ValType.F32 -> SlotKind.F32
         ValType.F64 -> SlotKind.F64
         ValType.V128 -> SlotKind.V128
-        is ValType.Ref, is RefType -> SlotKind.REF
+        is RefType -> SlotKind.REF
     }
 }
 

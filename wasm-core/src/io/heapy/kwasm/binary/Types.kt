@@ -13,28 +13,9 @@ public sealed class ValType {
     public object F32 : ValType() { override fun toString(): String = "f32" }
     public object F64 : ValType() { override fun toString(): String = "f64" }
     public object V128 : ValType() { override fun toString(): String = "v128" }
-
-    /** Abstract reference type shared by the reference-types proposal. */
-    public sealed class Ref : ValType() {
-        public abstract val nullable: Boolean
-        public abstract val heap: HeapType
-        public object FuncRef : Ref() {
-            override val nullable: Boolean get() = true
-            override val heap: HeapType get() = HeapType.Func
-            override fun toString(): String = "funcref"
-        }
-        public object ExternRef : Ref() {
-            override val nullable: Boolean get() = true
-            override val heap: HeapType get() = HeapType.Extern
-            override fun toString(): String = "externref"
-        }
-    }
 }
 
-/**
- * Heap type for the reference-types / function-references / GC proposals.
- * Only the abstract forms (func, extern) and concrete index forms are used here.
- */
+/** Abstract heap kinds and concrete definitions in a module's type space. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public sealed class HeapType {
     /** Top of the internal-GC reference hierarchy. */

@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
+import io.heapy.kwasm.binary.ExternRefType
 import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
@@ -34,7 +35,7 @@ class GlobalInstanceTest {
             ValType.F64 to Value.F64(0.0),
             ValType.V128 to Value.V128(ByteArray(16)),
             FuncRefType to Value.NULL_FUNC,
-            ValType.Ref.ExternRef to Value.NULL_EXTERN,
+            ExternRefType to Value.NULL_EXTERN,
             RefType(HeapType.Exn, true) to Value.NULL_EXN,
             RefType(HeapType.Struct, true) to Value.NULL_GC,
         )) {

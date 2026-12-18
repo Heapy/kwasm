@@ -1,6 +1,5 @@
 package io.heapy.kwasm
 
-import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.GlobalType
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Import
@@ -240,7 +239,7 @@ public class TableInstance(
 
     private var entries: Array<Value.Ref> =
         try {
-            val empty = initialNullReference(elementType, typeContext)
+            val empty = nullValue(elementType.heap, typeContext)
             Array(minimum) { empty }
         } catch (failure: Error) {
             throw InstantiationFailure(
@@ -497,16 +496,4 @@ private fun checkedTableSize(elements: ULong): Int {
         )
     }
     return elements.toInt()
-}
-
-private fun initialNullReference(type: RefType, module: Module?): Value.Ref = when (type.heap) {
-    HeapType.Func, HeapType.NoFunc -> Value.NULL_FUNC
-    HeapType.Extern, HeapType.NoExtern -> Value.NULL_EXTERN
-    HeapType.Exn, HeapType.NoExn -> Value.NULL_EXN
-    is HeapType.Index ->
-        when (module?.types?.getOrNull(type.heap.value)) {
-            is FuncType -> Value.NULL_FUNC
-            else -> Value.NULL_GC
-        }
-    else -> Value.NULL_GC
 }
