@@ -50,6 +50,10 @@ invocation through direct, indirect and reference calls and their tail variants.
 The loop, forwarding function signature and leaf computation are identical.
 Run `./gradlew :benchmarks:jvmGuestCallsBenchmark :benchmarks:macosArm64GuestCallsBenchmark --no-parallel`.
 
+The `guestExceptions` profile sums 1,024 values through `try_table` using
+ordinary returns, a throw in the handler's frame or a throw in its callee.
+Run `./gradlew :benchmarks:jvmGuestExceptionsBenchmark :benchmarks:macosArm64GuestExceptionsBenchmark --no-parallel`.
+
 Run `./gradlew :benchmarks:jvmResourcesBenchmark :benchmarks:macosArm64ResourcesBenchmark --no-parallel`
 for storage and host boundaries. Each growth case allocates a fresh memory and
 reaches 32 pages in one step or 32 single-page steps. The copy case moves one

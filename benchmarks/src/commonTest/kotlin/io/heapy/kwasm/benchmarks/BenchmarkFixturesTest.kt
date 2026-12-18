@@ -10,6 +10,20 @@ import kotlinx.coroutines.runBlocking
 
 class BenchmarkFixturesTest {
     @Test
+    fun guestExceptionsPreserveTheTaggedValueWhenUnwinding() {
+        val transfers = GuestExceptionBenchmark()
+        transfers.prepare()
+        try {
+            val expected = (1..1024).sum()
+            assertEquals(expected, transfers.normalReturn())
+            assertEquals(expected, transfers.localThrow())
+            assertEquals(expected, transfers.calleeThrow())
+        } finally {
+            transfers.cleanup()
+        }
+    }
+
+    @Test
     fun guestCallsPreserveMixedArgumentsAcrossEveryCallForm() {
         val calls = GuestCallBenchmark()
         calls.prepare()

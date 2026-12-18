@@ -135,6 +135,7 @@ benchmark {
             "wasmGc" to listOf("WasmGcBenchmark"),
             "moduleReuse" to listOf("ModuleReuseBenchmark"),
             "guestCalls" to listOf("GuestCallBenchmark"),
+            "guestExceptions" to listOf("GuestExceptionBenchmark"),
             "resources" to listOf("LinearMemoryBenchmark", "HeapBoundaryBenchmark"),
             "dispatch" to listOf(
                 "TypedNumericStackBenchmark",
