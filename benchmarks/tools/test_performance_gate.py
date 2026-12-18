@@ -1,4 +1,5 @@
 import copy
+import math
 import os
 import pathlib
 import tempfile
@@ -119,6 +120,78 @@ class PerformanceGateTest(unittest.TestCase):
         self.assertEqual(2.0, report["measurements"][0]["scoreMsPerOp"])
         self.assertAlmostEqual(0.1, report["measurements"][0]["scoreErrorMsPerOp"])
 
+    def test_checkpoint_error_is_relative_to_each_ratio_and_the_geomean(self):
+        for ratio, error, failed in ((1.03, 0.0394, False), (1.10, 0.096, True)):
+            with self.subTest(ratio=ratio):
+                current = normalized(enabled_ratio=ratio)
+                for row in current["measurements"]:
+                    if row["name"].endswith("CheckpointEnabled"):
+                        row["scoreErrorMsPerOp"] = row["scoreMsPerOp"] * error
+                result, rejected = performance_gate.verify_report(
+                    current, None, None, 10.0, False,
+                )
+                gate = result["gates"][0]
+                self.assertEqual(failed, rejected)
+                # Four independent pairs with equal errors halve the relative error.
+                self.assertAlmostEqual(error * 50.0, gate["geomeanRelativeUncertaintyPercent"])
+                self.assertAlmostEqual(ratio * error * 50.0, gate["geomeanUncertaintyPercentagePoints"])
+                self.assertFalse(gate["resolvable"])
+                self.assertIn("confidence", gate["resolutionNote"])
+
+        current = normalized(enabled_ratio=1.10)
+        for row in current["measurements"]:
+            if row["name"].endswith("CheckpointEnabled"):
+                row["scoreErrorMsPerOp"] = row["scoreMsPerOp"] * 0.048
+        report, failed = performance_gate.verify_report(current, None, None, 10.0, False)
+        self.assertTrue(failed)
+        gate = report["gates"][0]
+        self.assertTrue(gate["resolvable"])
+        for pair in gate["pairs"]:
+            self.assertFalse(pair["resolvable"])
+            self.assertAlmostEqual(5.28, pair["uncertaintyPercentagePoints"])
+
+    def test_history_uncertainty_scales_with_the_measured_time_ratio(self):
+        for ratio, error, resolvable in ((1.2, 0.085, False), (0.8, 0.32, True)):
+            with self.subTest(ratio=ratio):
+                current = normalized()
+                baseline = copy.deepcopy(current)
+                row = current["measurements"][0]
+                row["scoreMsPerOp"] *= ratio
+                row["scoreErrorMsPerOp"] = row["scoreMsPerOp"] * error
+                report, failed = performance_gate.verify_report(current, baseline, None, 10.0, False)
+                history = report["gates"][3]
+                comparison = history["comparisons"][0]
+                self.assertEqual(ratio > 1.1, failed)
+                self.assertEqual(resolvable, comparison["resolvable"])
+                self.assertAlmostEqual(error * 100.0, comparison["uncertaintyPercent"])
+                self.assertAlmostEqual(ratio * error * 100.0, comparison["uncertaintyPercentagePoints"])
+                expected = [row["name"]] if failed and not resolvable else []
+                self.assertEqual(expected, history["unresolvableRegressions"])
+
+    def test_missing_error_does_not_imply_a_precise_measurement(self):
+        for error in (None, "NaN", -1.0, "Infinity"):
+            with self.subTest(error=error):
+                rows = normalized()["measurements"]
+                metric = {"score": 10.0, "scoreUnit": "ms/op", "scoreError": error}
+                raw = [{"benchmark": rows[0]["name"], "primaryMetric": metric}]
+                measurement = performance_gate.normalize_report(raw, "jvm", "test")["measurements"][0]
+                self.assertNotIn("scoreErrorMsPerOp", measurement)
+
+        current = normalized()
+        baseline = copy.deepcopy(current)
+        row = next(item for item in current["measurements"] if item["name"].endswith("CheckpointEnabled"))
+        del row["scoreErrorMsPerOp"]
+        result, failed = performance_gate.verify_report(current, baseline, None, 10.0, False)
+        self.assertFalse(failed)
+        checkpoint = result["gates"][0]
+        self.assertFalse(checkpoint["resolvable"])
+        self.assertIsNone(checkpoint["geomeanRelativeUncertaintyPercent"])
+        self.assertIsNone(checkpoint["geomeanUncertaintyPercentagePoints"])
+        self.assertIn("unavailable", checkpoint["resolutionNote"])
+        self.assertEqual(3, sum(pair["resolvable"] for pair in checkpoint["pairs"]))
+        history = result["gates"][3]["comparisons"]
+        self.assertEqual([row["name"]], [item["benchmark"] for item in history if not item["resolvable"]])
+
     def test_checkpoint_geomean_is_strictly_enforced(self):
         result, failed = performance_gate.verify_report(
             normalized(enabled_ratio=1.051),
@@ -190,6 +263,41 @@ class PerformanceGateTest(unittest.TestCase):
                         max_regression_percent=10.0,
                         enforce_snapshot_target=False,
                     )
+
+    def test_exact_history_limit_survives_time_unit_conversion(self):
+        def sample(score, unit):
+            return performance_gate.normalize_report(
+                [{"benchmark": "test", "primaryMetric": {"score": score, "scoreUnit": unit}}],
+                "jvm", "test",
+            )["measurements"][0]["scoreMsPerOp"]
+
+        for unit, start, end in (("ns/op", 10, 11), ("us/op", 130, 143), ("µs/op", 130, 143)):
+            with self.subTest(unit=unit):
+                baseline = normalized()
+                current = normalized()
+                baseline["measurements"][0]["scoreMsPerOp"] = sample(start, unit)
+                current["measurements"][0]["scoreMsPerOp"] = sample(end, unit)
+                history = performance_gate._history_gate(current, baseline, 10.0)
+                self.assertEqual("pass", history["status"])
+                self.assertEqual(10.0, history["comparisons"][0]["regressionPercent"])
+
+    def test_self_history_accepts_the_exact_limit_but_rejects_the_next_value(self):
+        for start, end in ((100.0, 110.0), (1.0, 1.1), (0.1, 0.11)):
+            for value, expected_failure in ((end, False), (math.nextafter(end, math.inf), True)):
+                with self.subTest(start=start, value=value):
+                    baseline = normalized()
+                    current = normalized()
+                    baseline["measurements"][0]["scoreMsPerOp"] = start
+                    current["measurements"][0]["scoreMsPerOp"] = value
+                    report, failed = performance_gate.verify_report(
+                        current, baseline, None, 10.0, False,
+                    )
+                    comparison = report["gates"][3]["comparisons"][0]
+                    self.assertEqual(expected_failure, failed)
+                    if expected_failure:
+                        self.assertGreater(comparison["regressionPercent"], 10.0)
+                    else:
+                        self.assertEqual(10.0, comparison["regressionPercent"])
 
     def test_self_history_compares_every_row_and_flags_a_removed_workload(self):
         current = normalized()

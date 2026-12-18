@@ -89,17 +89,28 @@ self-history threshold. At one fork neither gate could resolve its own limit.
 JVM smoke profiles use zero forks to check wiring. Measured Native profiles
 use a separate process per benchmark.
 
-The gate therefore records what the measurement can actually support. Each
-`SUSP-5` pair and each self-history comparison carries the half-width of its
-confidence interval, and a `resolvable` flag saying whether the distance to the
-limit exceeds that interval. Thresholds are unchanged — an unresolvable row
-still counts — but a green gate whose rows are all unresolvable now says so in
-`resolutionNote` instead of reading as evidence.
+The `resolvable` flag records whether each interval is entirely on one
+side of the limit. The gate still applies the threshold to the measured
+ratio. For independent measurements, the tool combines relative errors
+in quadrature. It then multiplies the resulting relative half-width by
+the measured ratio to compare it with the distance to the threshold.
+
+For example, a 1.20 time ratio with 8.5% relative uncertainty gives a
+20% regression with a half-width of 10.2 percentage points. The interval
+includes the 10% limit, so this row fails the gate with `resolvable=false`.
+The report keeps the relative fields and also shows the half-width in
+`uncertaintyPercentagePoints` or `geomeanUncertaintyPercentagePoints`.
+If the benchmark supplies no usable error estimate, the normalizer omits
+`scoreErrorMsPerOp` and the affected intervals are null. The flag is then
+false. An explicit error of zero remains a valid measurement.
+
+The self-history gate computes the percentage change from the decimal
+scores in the report. An exact tie with the threshold passes. For example,
+a change from 100 ms to 110 ms is exactly 10% and passes a 10% limit.
 
 When comparing two builds by hand, measure both in one session and alternate
-the order. Cross-session comparisons on a developer machine drift by more than
-the effects worth chasing, and a result that flips sign when the order is
-reversed is noise.
+the order. If a change flips sign when the order is reversed, check for
+changes in machine load before attributing the difference to the code.
 
 ## Running and gating
 
@@ -147,12 +158,21 @@ on shared runners. Locally the same setting is available with
 `-Pkwasm.benchmark.enforceCheckpointOverhead=false`.
 
 For a same-runner comparison on GitHub, dispatch the Performance workflow on
-the candidate branch with `compare_with_main` selected. Every target measures
-the same `main` commit before the candidate. The job checks that the
-benchmark sources, profiles, and upstream lock match and saves both commit
-IDs and the baseline evidence. It takes longer than the ordinary run. The
-10% regression limit applies to every shared row. Inspect the confidence
-intervals when a comparison is close to the limit.
+the candidate branch with `compare_with_main` selected. Each runner builds
+the same `main` commit and the candidate after checking that the benchmark
+sources, profiles, and upstream lock match. The workflow retains both commit
+IDs and the raw reports. On every target, run eight pairs of processes per
+workload in [balanced order](baselines/README.md). Each pair measures the
+same workload on both versions. All sixteen processes finish one workload
+before the next one starts. The paired JMH profiles use foreground JIT
+compilation (`-Xbatch`). The external comparison and the default workflow
+keep their usual settings.
+
+Each workload's uncertainty uses the spread of its eight process means per
+version. Raw reports are saved under
+`benchmarks/build/performance/history/<target>/rounds/`. The 10%
+regression limit applies to every shared workload on all three platforms.
+Inspect the intervals when a comparison is close to the limit.
 
 A supplied baseline must be a normalized kwasm report for the same target
 with every required workload. Removing previously measured rows is an error.

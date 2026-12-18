@@ -10,6 +10,7 @@ import json
 import math
 import pathlib
 import sys
+from decimal import Decimal
 from typing import Any
 
 
@@ -137,6 +138,15 @@ def _finite_positive(value: Any, field: str) -> float:
     return number
 
 
+def _score_error(value: Any) -> float | None:
+    """A missing or non-finite error bar provides no evidence of precision."""
+    try:
+        error = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return error if math.isfinite(error) and error >= 0 else None
+
+
 def normalize_report(raw: Any, target: str, source: str) -> dict[str, Any]:
     if not isinstance(raw, list) or not raw:
         raise GateInputError("kotlinx-benchmark report must be a non-empty JSON array")
@@ -160,19 +170,19 @@ def normalize_report(raw: Any, target: str, source: str) -> dict[str, Any]:
                 f"benchmark {name!r} must report average time; unsupported unit {unit!r}",
             )
         score = _finite_positive(metric.get("score"), f"{name}.primaryMetric.score")
-        raw_error = metric.get("scoreError", 0.0)
-        error = float(raw_error) if raw_error is not None else 0.0
-        if not math.isfinite(error) or error < 0:
-            error = 0.0
-        factor = UNIT_TO_MS[unit]
-        measurements.append(
-            {
-                "name": name,
-                "scoreMsPerOp": score * factor,
-                "scoreErrorMsPerOp": error * factor,
-                "sourceUnit": unit,
-            },
-        )
+        # Convert decimal time units before rounding the result back to a float.
+        factor = Decimal(str(UNIT_TO_MS[unit]))
+        measurement = {
+            "name": name,
+            "scoreMsPerOp": _finite_positive(Decimal(str(score)) * factor, f"{name}.scoreMsPerOp"),
+            "sourceUnit": unit,
+        }
+        error = _score_error(metric.get("scoreError"))
+        if error is not None:
+            scaled_error = float(Decimal(str(error)) * factor)
+            if math.isfinite(scaled_error):
+                measurement["scoreErrorMsPerOp"] = scaled_error
+        measurements.append(measurement)
     measurements.sort(key=lambda measurement: measurement["name"])
     return {
         "schemaVersion": SCHEMA_VERSION,
@@ -228,26 +238,33 @@ def _relative_errors(report: dict[str, Any]) -> dict[str, float]:
     relative = {}
     for measurement in report["measurements"]:
         score = float(measurement["scoreMsPerOp"])
-        error = float(measurement.get("scoreErrorMsPerOp") or 0.0)
-        relative[measurement["name"]] = error / score if score > 0 else 0.0
+        error = _score_error(measurement.get("scoreErrorMsPerOp"))
+        if error is not None:
+            relative[measurement["name"]] = error / score
     return relative
 
 
-def _combined_relative_error(*relative: float) -> float:
+def _combined_relative_error(*relative: float | None) -> float | None:
     """Uncertainty of a ratio of independent measurements."""
-    return math.sqrt(sum(value * value for value in relative))
+    if None in relative:
+        return None
+    return math.hypot(*relative)
 
 
-def _resolvable(margin: float, uncertainty: float) -> bool:
+def _percent(relative_error: float | None, ratio: float = 1.0) -> float | None:
+    return None if relative_error is None else ratio * relative_error * 100.0
+
+
+def _resolvable(margin: float, half_width: float | None) -> bool:
     """
     Whether a verdict is supported by the measurement that produced it.
 
-    A margin smaller than the combined confidence interval means the run cannot
-    tell the two sides apart; the verdict is then an artefact of where the run
-    landed, not evidence. Reported rather than acted upon: the gate keeps its
-    thresholds, but an unresolvable row says so instead of reading as proof.
+    The distance to the limit and the interval half-width must use the same
+    units. This flag is diagnostic. The gate always enforces the point estimate
+    when enabled, even if the measurement cannot resolve the limit.
     """
-    return abs(margin) > uncertainty
+    # A relative error of 8.5% on a ratio of 1.2 spans 10.2 percentage points.
+    return half_width is not None and abs(margin) > half_width
 
 
 def extract_external_comparisons(
@@ -346,10 +363,11 @@ def _checkpoint_gate(
         ratio = enabled / compiled_out
         ratios.append(ratio)
         uncertainty = _combined_relative_error(
-            relative_errors.get(enabled_name, 0.0),
-            relative_errors.get(compiled_name, 0.0),
+            relative_errors.get(enabled_name),
+            relative_errors.get(compiled_name),
         )
         uncertainties.append(uncertainty)
+        half_width = _percent(uncertainty, ratio)
         rows.append(
             {
                 "workload": workload,
@@ -359,15 +377,26 @@ def _checkpoint_gate(
                 "compiledOutEquivalentMsPerOp": compiled_out,
                 "ratio": ratio,
                 "overheadPercent": (ratio - 1.0) * 100.0,
-                "relativeUncertaintyPercent": uncertainty * 100.0,
-                "resolvable": _resolvable(ratio - CHECKPOINT_LIMIT, uncertainty),
+                "relativeUncertaintyPercent": _percent(uncertainty),
+                "uncertaintyPercentagePoints": half_width,
+                "resolvable": _resolvable((ratio - CHECKPOINT_LIMIT) * 100.0, half_width),
             },
         )
     geomean = math.exp(sum(math.log(ratio) for ratio in ratios) / len(ratios))
+    combined_error = _combined_relative_error(*uncertainties)
     geomean_uncertainty = (
-        _combined_relative_error(*uncertainties) / len(uncertainties)
+        combined_error / len(uncertainties) if combined_error is not None else None
     )
-    resolvable = _resolvable(geomean - CHECKPOINT_LIMIT, geomean_uncertainty)
+    geomean_half_width = _percent(geomean_uncertainty, geomean)
+    resolvable = _resolvable((geomean - CHECKPOINT_LIMIT) * 100.0, geomean_half_width)
+    resolution_note = None
+    if geomean_uncertainty is None:
+        resolution_note = "measurement error unavailable for at least one checkpoint benchmark"
+    elif not resolvable:
+        resolution_note = (
+            "the confidence interval overlaps the limit. "
+            "Repeat the measurements with more forks."
+        )
     passed = geomean <= CHECKPOINT_LIMIT
     return {
         "requirement": "SUSP-5",
@@ -383,14 +412,10 @@ def _checkpoint_gate(
         "limitMet": passed,
         "geomeanRatio": geomean,
         "geomeanOverheadPercent": (geomean - 1.0) * 100.0,
-        "geomeanRelativeUncertaintyPercent": geomean_uncertainty * 100.0,
+        "geomeanRelativeUncertaintyPercent": _percent(geomean_uncertainty),
+        "geomeanUncertaintyPercentagePoints": geomean_half_width,
         "resolvable": resolvable,
-        "resolutionNote": (
-            None
-            if resolvable
-            else "the distance to the limit is inside the measurement's "
-            "confidence interval; raise fork count before trusting this verdict"
-        ),
+        "resolutionNote": resolution_note,
         "pairs": rows,
     }
 
@@ -481,12 +506,17 @@ def _history_gate(
     for name in sorted(set(current_scores) & set(baseline_scores)):
         current_score = current_scores[name]
         baseline_score = baseline_scores[name]
-        regression = (current_score / baseline_score - 1.0) * 100.0
+        ratio = current_score / baseline_score
+        # Use the decimal scores in the report. (110 / 100 - 1) * 100 in
+        # binary floating point exceeds 10, incorrectly rejecting an exact tie.
+        previous = Decimal(str(baseline_score))
+        regression = float((Decimal(str(current_score)) - previous) * 100 / previous)
         uncertainty = _combined_relative_error(
-            current_errors.get(name, 0.0),
-            baseline_errors.get(name, 0.0),
-        ) * 100.0
-        resolvable = _resolvable(regression - max_regression_percent, uncertainty)
+            current_errors.get(name),
+            baseline_errors.get(name),
+        )
+        half_width = _percent(uncertainty, ratio)
+        resolvable = _resolvable(regression - max_regression_percent, half_width)
         if regression > max_regression_percent:
             failed = True
             if not resolvable:
@@ -497,7 +527,8 @@ def _history_gate(
                 "baselineMsPerOp": baseline_score,
                 "currentMsPerOp": current_score,
                 "regressionPercent": regression,
-                "uncertaintyPercent": uncertainty,
+                "uncertaintyPercent": _percent(uncertainty),
+                "uncertaintyPercentagePoints": half_width,
                 "resolvable": resolvable,
             },
         )
@@ -511,8 +542,8 @@ def _history_gate(
         "resolutionNote": (
             None
             if not unresolvable
-            else "these regressions are inside the combined confidence "
-            "interval; re-measure with more forks before treating them as real"
+            else "the interval overlaps the limit or a measurement error is unavailable. "
+            "Repeat the measurements with more forks."
         ),
         "comparisons": comparisons,
     }
