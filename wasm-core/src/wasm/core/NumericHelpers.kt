@@ -63,7 +63,7 @@ internal fun ushr(a: Int, b: Int): Int = a ushr (b and 31)
 internal fun rotl(a: Int, b: Int): Int = a.rotateLeft(b)
 internal fun rotr(a: Int, b: Int): Int = a.rotateRight(b)
 
-/** Shared by both dispatchers. Keep the two opcode ranges small enough for JVM inlining. */
+/** Used by scalar instructions, fused groups and specialized slot programs. */
 internal fun executeI32Binary(opcode: Int, left: Int, right: Int): Int = when (opcode) {
     0x6A -> left + right
     0x6B -> left - right
