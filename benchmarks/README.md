@@ -26,6 +26,15 @@ operation. `firstExecution` includes instantiation and store cancellation.
 `repeatedExecution` uses one warm instance. `alternatingStores` switches
 between two warmed stores sharing a single module after every operation.
 
+To check the same pattern on linked Kotlin/WASI code, run
+`./gradlew :bindgen-runtime:jvmTest --tests '*KotlinWasmCompilerCompatibilityTest*' -Pkwasm.guestCodeSamples=5`.
+Replace `jvmTest` with `macosArm64Test` on Apple Silicon. Compare only matching
+`KWASM_GUEST_PROGRAM` hashes and host builds. Each `KWASM_GUEST_EXECUTION` row
+times `startUnitTests` in microseconds on a fresh instance, after running a
+second instance, and on an immediate repeat. Decoding, linking, starting and
+checking the guest's output are outside the timer. These diagnostic test
+binaries use the normal test build settings, including Native debug mode.
+
 The `i32ExpressionPlan` profile also measures extraction of three byte
 fields from each of 250,000 changing words. Setup checks the sum against
 95,641,848. Run `./gradlew :benchmarks:jvmI32ExpressionPlanBenchmark`

@@ -26,10 +26,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.measureTime
 
 /** Both host runtimes execute the same linked Kotlin/WASI program and check its ABI. */
 internal object CompilerGuest {
-    suspend fun execute(version: String, name: String, bytes: ByteArray, profileHeap: Boolean) {
+    suspend fun execute(
+        version: String,
+        name: String,
+        bytes: ByteArray,
+        profileHeap: Boolean,
+        codeSamples: Int,
+    ) {
         // Module.decode performs both binary decoding and the pure validation
         // phase, so no unvalidated compiler output reaches instantiation.
         val module = Module.decode(
@@ -54,6 +61,39 @@ internal object CompilerGuest {
                     "standardized=$standardizedExceptionInstructions)",
             )
         }
+        var bindgenCalls = 0
+        val profile = if (profileHeap) GuestHeapProfile() else null
+        val guest = link(module, version, name, profile) { bindgenCalls++ }
+        val instance = guest.instance
+        try {
+            guest.runSuite()
+            assertEquals(
+                listOf(Value.I32(42)),
+                instance.invoke(HOST_ROUND_TRIP_EXPORT),
+                "Kotlin $version guest begin/finish transport did not return the host result",
+            )
+            assertEquals(
+                1,
+                bindgenCalls,
+                "Kotlin $version compatibility probe must cross the host boundary once",
+            )
+
+            checkGuestExports(instance, version)
+            assertEquals(2, bindgenCalls)
+            profile?.report(version, instance.store.gcHeapStats())
+        } finally {
+            instance.store.cancel()
+        }
+        if (codeSamples > 0) profileCode(module, version, name, codeSamples)
+    }
+
+    private suspend fun link(
+        module: Module,
+        version: String,
+        name: String,
+        profile: GuestHeapProfile? = null,
+        onBindgen: () -> Unit = {},
+    ): LinkedGuest {
         val standardOutput = BufferWasiOutput()
         val standardError = BufferWasiOutput()
         val wasi = WasiPreview1(
@@ -63,7 +103,6 @@ internal object CompilerGuest {
                 standardError = standardError,
             ),
         )
-        var bindgenCalls = 0
         val bindgen = KwasmBindgenHostImportRegistry(
             listOf(
                 WasmImportBinding(
@@ -73,7 +112,7 @@ internal object CompilerGuest {
                 ) { payload ->
                     val arguments = WasmAbiArguments(WasmAbiCodec.decode(payload))
                     arguments.requireSize(2)
-                    bindgenCalls += 1
+                    onBindgen()
                     WasmAbiCodec.encode(
                         WasmAbiValue.Int32(
                             arguments.int32(0) + arguments.int32(1),
@@ -108,48 +147,73 @@ internal object CompilerGuest {
             "Kotlin $version output introduced an unsupported import module",
         )
 
-        val profile = if (profileHeap) GuestHeapProfile() else null
         val instance = linker.instantiate(module, Store(StoreConfig(listener = profile)))
         wasi.attach(instance)
         instance.runStart()
-        assertEquals(emptyList(), instance.invoke("startUnitTests"))
+        return LinkedGuest(instance, version, standardOutput, standardError)
+    }
 
-        val testOutput = standardOutput.text() + standardError.text()
-        assertTrue(
-            testOutput.contains("WasmAbiCodecTest"),
-            "Kotlin $version test runner did not report the known ABI suite:\n$testOutput",
-        )
-        assertTrue(
-            testOutput.contains(COMPATIBILITY_CORPUS_SUITE),
-            "Kotlin $version test runner did not execute the TCK-5 corpus:\n$testOutput",
-        )
-        assertTrue(
-            testOutput.contains(HELLO_MARKER),
-            "Kotlin $version did not execute the wasmWasi hello-world probe:\n$testOutput",
-        )
-        assertTrue(
-            testOutput.contains("testFinished"),
-            "Kotlin $version test runner produced no completed test event:\n$testOutput",
-        )
-        assertFalse(
-            testOutput.contains("testFailed"),
-            "Kotlin $version Wasm test suite reported a failure:\n$testOutput",
-        )
+    private class LinkedGuest(
+        val instance: Instance,
+        val version: String,
+        val standardOutput: BufferWasiOutput,
+        val standardError: BufferWasiOutput,
+    ) {
+        suspend fun runSuite(): Long {
+            standardOutput.clear()
+            standardError.clear()
+            val elapsed = measureTime { assertEquals(emptyList(), instance.invoke("startUnitTests")) }
+            val testOutput = standardOutput.text() + standardError.text()
+            assertTrue(
+                testOutput.contains("WasmAbiCodecTest"),
+                "Kotlin $version test runner did not report the known ABI suite:\n$testOutput",
+            )
+            assertTrue(
+                testOutput.contains(COMPATIBILITY_CORPUS_SUITE),
+                "Kotlin $version test runner did not execute the TCK-5 corpus:\n$testOutput",
+            )
+            assertTrue(
+                testOutput.contains(HELLO_MARKER),
+                "Kotlin $version did not execute the wasmWasi hello-world probe:\n$testOutput",
+            )
+            assertTrue(
+                testOutput.contains("testFinished"),
+                "Kotlin $version test runner produced no completed test event:\n$testOutput",
+            )
+            assertFalse(
+                testOutput.contains("testFailed"),
+                "Kotlin $version Wasm test suite reported a failure:\n$testOutput",
+            )
 
-        assertEquals(
-            listOf(Value.I32(42)),
-            instance.invoke(HOST_ROUND_TRIP_EXPORT),
-            "Kotlin $version guest begin/finish transport did not return the host result",
-        )
-        assertEquals(
-            1,
-            bindgenCalls,
-            "Kotlin $version compatibility probe must cross the host boundary once",
-        )
+            return elapsed.inWholeMicroseconds
+        }
+    }
 
-        checkGuestExports(instance, version)
-        assertEquals(2, bindgenCalls)
-        profile?.report(version, instance.store.gcHeapStats())
+    /** Time guest execution only. Check the full test output after each sample. */
+    private suspend fun profileCode(module: Module, version: String, name: String, samples: Int) {
+        val first = link(module, version, name)
+        val second = link(module, version, name)
+        try {
+            first.runSuite()
+            second.runSuite()
+            println("KWASM_GUEST_PROGRAM compiler=$version sha256=${module.encodedSha256().toHexString()} " +
+                "functions=${module.functions.size}")
+            repeat(samples) { sample ->
+                val fresh = link(module, version, name)
+                val cold = try {
+                    fresh.runSuite()
+                } finally {
+                    fresh.instance.store.cancel()
+                }
+                second.runSuite()
+                val alternate = first.runSuite()
+                val warm = first.runSuite()
+                println("KWASM_GUEST_EXECUTION sample=$sample coldUs=$cold alternateUs=$alternate warmUs=$warm")
+            }
+        } finally {
+            first.instance.store.cancel()
+            second.instance.store.cancel()
+        }
     }
 
     private suspend fun checkGuestExports(instance: Instance, version: String) {

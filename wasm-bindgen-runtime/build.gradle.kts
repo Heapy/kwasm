@@ -106,6 +106,8 @@ val requiredKotlinWasmCompatibilityVersions =
         ?.filter(String::isNotBlank)
         ?: listOf(currentKotlinCompilerRow)
 
+val guestCodeSamples = providers.gradleProperty("kwasm.guestCodeSamples").orNull?.toInt() ?: 0
+require(guestCodeSamples >= 0)
 val profileHeap = providers.gradleProperty("kwasm.profileGuestHeap").orNull.toBoolean()
 
 tasks.withType<KotlinNativeTest>().configureEach {
@@ -114,16 +116,20 @@ tasks.withType<KotlinNativeTest>().configureEach {
     inputs.property("kotlinWasmCompatibilityVersions", kotlinWasmCompatibilityVersions)
     inputs.property("requiredKotlinWasmCompatibilityVersions", requiredKotlinWasmCompatibilityVersions)
     inputs.property("profileGuestHeap", profileHeap)
+    inputs.property("guestCodeSamples", guestCodeSamples)
     val prefix = if (this is KotlinNativeSimulatorTest) "SIMCTL_CHILD_" else ""
     environment(prefix + "KWASM_COMPILER_BINARIES", kotlinWasmCompatibilityBinaries.joinToString(":") { it.absolutePath })
     environment(prefix + "KWASM_COMPILER_VERSIONS", kotlinWasmCompatibilityVersions.joinToString(","))
     environment(prefix + "KWASM_COMPILER_REQUIRED", requiredKotlinWasmCompatibilityVersions.joinToString(","))
     environment(prefix + "KWASM_PROFILE_GUEST_HEAP", profileHeap.toString())
+    environment(prefix + "KWASM_GUEST_CODE_SAMPLES", guestCodeSamples.toString())
+    if (guestCodeSamples > 0) testLogging.showStandardStreams = true
 }
 
 tasks.named<Test>("jvmTest") {
     systemProperty("kwasm.profileGuestHeap", profileHeap)
-    if (profileHeap) testLogging.showStandardStreams = true
+    systemProperty("kwasm.guestCodeSamples", guestCodeSamples)
+    if (profileHeap || guestCodeSamples > 0) testLogging.showStandardStreams = true
     dependsOn(":bindgen-api:compileTestDevelopmentExecutableKotlinWasmWasi")
     inputs.files(kotlinWasmCompatibilityBinaries)
         .withPropertyName("kotlinWasmCompatibilityBinaries")

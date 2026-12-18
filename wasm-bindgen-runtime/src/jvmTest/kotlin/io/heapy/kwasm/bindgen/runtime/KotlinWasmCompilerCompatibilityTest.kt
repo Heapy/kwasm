@@ -50,7 +50,11 @@ class KotlinWasmCompilerCompatibilityTest {
         val executedVersions = mutableListOf<String>()
         versions.zip(binaries).forEach { (version, binary) ->
             assertTrue(binary.isFile, "Kotlin/Wasm compatibility binary is missing: $binary")
-            CompilerGuest.execute(version, binary.name, binary.readBytes(), java.lang.Boolean.getBoolean("kwasm.profileGuestHeap"))
+            CompilerGuest.execute(
+                version, binary.name, binary.readBytes(),
+                java.lang.Boolean.getBoolean("kwasm.profileGuestHeap"),
+                requiredProperty("kwasm.guestCodeSamples").toInt(),
+            )
             executedVersions += version
             println("$PASS_MARKER compiler=$version")
         }
