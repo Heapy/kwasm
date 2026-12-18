@@ -10,12 +10,19 @@ import kotlinx.coroutines.runBlocking
 
 class BenchmarkFixturesTest {
     @Test
-    fun repeatedInstantiationResolvesTheLastExportOfBothModules() {
+    fun moduleReuseResolvesTheLastExportAndVisitsEveryBodyAcrossStores() {
         val reuse = ModuleReuseBenchmark()
         reuse.prepare()
-        repeat(2) {
-            assertEquals("method_0", reuse.singleExport())
-            assertEquals("method_1023", reuse.manyExports())
+        try {
+            repeat(2) {
+                assertEquals("method_0", reuse.singleExport())
+                assertEquals("method_1023", reuse.manyExports())
+                assertEquals(8_386_560, reuse.firstExecution())
+                assertEquals(8_386_560, reuse.repeatedExecution())
+                assertEquals(8_386_560, reuse.alternatingStores())
+            }
+        } finally {
+            reuse.cleanup()
         }
     }
 

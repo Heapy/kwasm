@@ -17,12 +17,14 @@ round trips. Run `./gradlew :benchmarks:jvmWasmGcBenchmark` or the matching
 host Native task, such as `:benchmarks:macosArm64WasmGcBenchmark`.
 
 The [module reuse profile](src/commonMain/kotlin/io/heapy/kwasm/benchmarks/ModuleReuseBenchmark.kt)
-measures fresh instantiation from a previously decoded guest. Run
+uses previously decoded guests. Run
 `./gradlew :benchmarks:jvmModuleReuseBenchmark` and
-`./gradlew :benchmarks:macosArm64ModuleReuseBenchmark` separately. Each
-operation creates a store and instance, resolves the last export by name
-and cancels the store. Both modules define one function. One gives it a
-single name and the other exports it under 1,024 distinct names.
+`./gradlew :benchmarks:macosArm64ModuleReuseBenchmark` separately. The
+export cases instantiate one function under one or 1,024 names and resolve
+the last name. The execution cases sum 4,096 distinct guest functions per
+operation. `firstExecution` includes instantiation and store cancellation.
+`repeatedExecution` uses one warm instance. `alternatingStores` switches
+between two warmed stores sharing a single module after every operation.
 
 The `i32ExpressionPlan` profile also measures extraction of three byte
 fields from each of 250,000 changing words. Setup checks the sum against
