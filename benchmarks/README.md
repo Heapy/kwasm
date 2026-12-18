@@ -11,6 +11,19 @@ and preserves the raw and normalized evidence.
 
 ## Workloads
 
+The separate [WasmGC profile](WASM_GC.md) exercises array allocation, reads,
+writes, copying, mixed struct creation, snapshot capture, restore and full
+round trips. Run `./gradlew :benchmarks:jvmWasmGcBenchmark` or the matching
+host Native task, such as `:benchmarks:macosArm64WasmGcBenchmark`.
+
+The [module reuse profile](src/commonMain/kotlin/io/heapy/kwasm/benchmarks/ModuleReuseBenchmark.kt)
+measures fresh instantiation from a previously decoded guest. Run
+`./gradlew :benchmarks:jvmModuleReuseBenchmark` and
+`./gradlew :benchmarks:macosArm64ModuleReuseBenchmark` separately. Each
+operation creates a store and instance, resolves the last export by name
+and cancels the store. Both modules define one function. One gives it a
+single name and the other exports it under 1,024 distinct names.
+
 The `i32ExpressionPlan` profile also measures extraction of three byte
 fields from each of 250,000 changing words. Setup checks the sum against
 95,641,848. Run `./gradlew :benchmarks:jvmI32ExpressionPlanBenchmark`
@@ -99,10 +112,96 @@ then take the geometric mean across workloads. Keep the individual
 ratios visible, especially for recursion. The checkpoint comparison
 measures the cost of supporting pauses within one revision.
 
+### Reusing a decoded module
+
+The module now builds a private name index once. `Module.export` and
+`Instance.export` return immutable declarations. Each instance still owns
+its bindings, so the index can be shared across stores without sharing
+mutable guest state.
+
+These are medians of three paired runs of `moduleReuse` on macOS ARM64,
+in **microseconds per instance**. Both builds contain the WasmGC and
+integer changes. The baseline built the index on every instantiation.
+The measurements use Corretto 17.0.21.1 and Kotlin/Native 2.5.0 release
+builds, with three warmups and five 300 ms measurements. JMH used two
+forks. Run order was baseline–new, new–baseline, baseline–new.
+
+| Export names | JVM baseline | JVM new | Native baseline | Native new |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.741 | 0.728 | 1.382 | 1.317 |
+| 1,024 | 8.971 | 0.736 | 23.678 | 1.288 |
+
+Building the index once matters most when the same module serves many
+requests. The benchmark excludes decoding and guest execution. The
+1,024 names all refer to one function so that extra function definitions
+and code do not affect the comparison.
+
+### Local Native comparison
+
+The following macOS ARM64 release timings compare `10cb860` with the
+updated runtime using the same two benchmark profiles and guest programs.
+Each value is the median of three runs in milliseconds per operation,
+with three warmups and five measured iterations per run. Run order was
+baseline–new, new–baseline, baseline–new. These figures include all
+interpreter changes in the series. Linux compatibility tests ran in
+the background. Use the profiles above to repeat the comparison.
+
+| Guest | Baseline | Updated | Change in time |
+| --- | ---: | ---: | ---: |
+| `depth2` | 0.7913 | 0.6893 | −12.9% |
+| `depth3` | 0.7974 | 0.6621 | −17.0% |
+| `fields` | 7.7095 | 4.7148 | −38.8% |
+| `fib35CheckpointEnabled` | 323.3154 | 286.8975 | −11.3% |
+| `jsonParseCheckpointEnabled` | 0.0134 | 0.0114 | −14.8% |
+| `sha256LoopCheckpointEnabled` | 0.6360 | 0.5399 | −15.1% |
+
+### Local JVM comparison
+
+These paired measurements compare the same `10cb860` revision with the
+updated runtime on macOS ARM64 using Corretto 17.0.21.1. Each pair ran the
+same guest on both builds in separate JVMs with a 256 MiB initial heap
+and a 1 GiB maximum. Each process checked every result, warmed up for
+seven batches and reported the median wall time over eleven more. The
+table shows the median across processes, in milliseconds per operation.
+The last column counts pairs in which the updated build took less time.
+
+| Guest | Baseline | Updated | Change in time | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| `depth2` | 0.39441 | 0.33287 | −15.6% | 16/16 |
+| `depth3` | 0.41289 | 0.32802 | −20.6% | 16/16 |
+| `fields` | 3.92674 | 3.19866 | −18.5% | 16/16 |
+| CoreMark | 211.83221 | 168.24773 | −20.6% | 13/16 |
+| `fib35CheckpointEnabled` | 174.61035 | 168.87831 | −3.3% | 12/16 |
+| `jsonParseCheckpointEnabled` | 0.006648 | 0.006162 | −7.3% | 13/16 |
+| `sha256LoopCheckpointEnabled` | 0.29560 | 0.26597 | −10.0% | 14/16 |
+| `firstInvokeCheckpointEnabled` | 0.003023 | 0.003217 | +6.4% | 1/16 |
+| `localTransferCheckpointEnabled` | 0.41546 | 0.45237 | +8.9% | 1/16 |
+
+Each workload ran in 16 pairs, for a total of 288 JVMs. The first eight
+pairs followed `AB BA BA AB BA AB AB BA` (A is the baseline). The second
+eight reversed the labels. A Linux compatibility test ran in the
+background during part of the first series.
+
+Two workloads regressed in 15 of 16 pairs. A fresh store, instantiation
+and first invocation together took about 0.19 µs longer despite a drop
+in median allocations from 19,392 to 19,248 bytes. The local-transfer
+loop took 8.9% longer even on a prepared instance. It repeatedly copies
+between two locals with little arithmetic for the planner to combine.
+
+The short arithmetic loops are sensitive to JVM compilation. An earlier
+implementation added a distinct opcode for pairs and expanded the arithmetic
+loop twice. Its median time increased by 58.6% on `depth2` and 57.4% on
+`depth3` relative to the original build. With one arithmetic loop and a
+packed operand the updated build was faster in all 16 pairs on both
+workloads. These timings cover all the runtime changes. The
+[WasmGC comparison](WASM_GC.md) uses a separate baseline to isolate
+storage and snapshot costs.
+
 ## Measurement methodology
 
-Measured JVM profiles run five forks. The JIT can settle into either of two
-stable states per JVM, so a single fork samples only one of them.
+JVM performance gates use five forks. The separate `wasmGc` and
+`moduleReuse` profiles use two. The JIT can settle into different
+stable states across processes, so a single fork samples only one of them.
 Measured across byte-identical jars on an
 Apple-silicon laptop, the run-to-run spread was 7.1% on the SHA workload and
 5.7% on JSON — wider than the 5% `SUSP-5` budget and comparable to the 10%

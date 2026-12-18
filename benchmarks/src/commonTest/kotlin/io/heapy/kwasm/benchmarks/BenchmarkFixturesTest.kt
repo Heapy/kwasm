@@ -10,6 +10,16 @@ import kotlinx.coroutines.runBlocking
 
 class BenchmarkFixturesTest {
     @Test
+    fun repeatedInstantiationResolvesTheLastExportOfBothModules() {
+        val reuse = ModuleReuseBenchmark()
+        reuse.prepare()
+        repeat(2) {
+            assertEquals("method_0", reuse.singleExport())
+            assertEquals("method_1023", reuse.manyExports())
+        }
+    }
+
+    @Test
     fun packedFieldsMatchTheHostCalculation() {
         val workloads = I32ExpressionPlanBenchmark()
         workloads.prepare()
@@ -21,6 +31,25 @@ class BenchmarkFixturesTest {
                 expected += (input ushr 24) + ((input ushr 16) and 255) + ((input ushr 8) and 255)
             }
             assertEquals(expected, workloads.fields())
+        } finally {
+            workloads.cleanup()
+        }
+    }
+
+    @Test
+    fun wasmGcWorkloadsExerciseGuestDataAndResumeSnapshots() {
+        val workloads = WasmGcBenchmark()
+        workloads.prepare()
+        try {
+            assertEquals(65_536, workloads.arrayNewI32())
+            assertEquals(65_536, workloads.arrayNewI8())
+            assertEquals(4_096 * 7, workloads.arrayReadI32())
+            assertEquals(4_095, workloads.arrayWriteI32())
+            assertEquals(7, workloads.arrayCopyI32())
+            assertEquals(1_023, workloads.structNewMixed())
+            check(workloads.snapshotCapture() >= 65_536 * 4)
+            assertEquals(65_535, workloads.snapshotRestore())
+            assertEquals(65_535, workloads.snapshotRoundTrip())
         } finally {
             workloads.cleanup()
         }

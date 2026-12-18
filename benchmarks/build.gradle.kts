@@ -74,6 +74,8 @@ benchmark {
             }
             exclude("PinnedChasmBenchmark")
             exclude("I32ExpressionPlanBenchmark")
+            exclude("WasmGcBenchmark")
+            exclude("ModuleReuseBenchmark")
             advanced("jvmForks", measurementForks)
             advanced("nativeFork", "perBenchmark")
             advanced("nativeGCAfterIteration", true)
@@ -93,6 +95,8 @@ benchmark {
             exclude("ExternalCoreMarkBenchmark")
             exclude("PinnedChasmBenchmark")
             exclude("I32ExpressionPlanBenchmark")
+            exclude("WasmGcBenchmark")
+            exclude("ModuleReuseBenchmark")
             advanced("jvmForks", 0)
         }
         register("hotSmoke") {
@@ -122,6 +126,21 @@ benchmark {
             advanced("jvmForks", measurementForks)
             advanced("nativeFork", "perBenchmark")
             advanced("nativeGCAfterIteration", true)
+        }
+        for ((profile, workload) in listOf("wasmGc" to "WasmGcBenchmark", "moduleReuse" to "ModuleReuseBenchmark")) {
+            register(profile) {
+                warmups = 3
+                iterations = 5
+                iterationTime = 300
+                iterationTimeUnit = "ms"
+                outputTimeUnit = "ms"
+                mode = "avgt"
+                reportFormat = "json"
+                include(workload)
+                advanced("jvmForks", 2)
+                advanced("nativeFork", "perBenchmark")
+                advanced("nativeGCAfterIteration", true)
+            }
         }
         register("i32ExpressionPlan") {
             warmups = 3
@@ -253,6 +272,14 @@ val fibFixture = canonicalFixtureDirectory.map { it.file("fib.wasm") }
 val shaFixture = canonicalFixtureDirectory.map { it.file("sha256.wasm") }
 val jsonFixture = canonicalFixtureDirectory.map { it.file("json.wasm") }
 val jvmMainCompilation = kotlin.targets.getByName("jvm").compilations.getByName("main")
+
+tasks.register<JavaExec>("jvmWasmGcProbe") {
+    group = "benchmark"
+    description = "Measure WasmGC caller-thread allocations and observe exported reference lifetimes."
+    dependsOn(jvmMainCompilation.compileTaskProvider)
+    classpath(jvmMainCompilation.output.allOutputs, jvmMainCompilation.runtimeDependencyFiles)
+    mainClass.set("io.heapy.kwasm.benchmarks.WasmGcProbeKt")
+}
 
 val verifyBenchmarkPins = tasks.register("verifyBenchmarkPins") {
     group = "verification"

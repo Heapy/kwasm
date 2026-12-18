@@ -381,7 +381,7 @@ A function reference or a host payload inside that graph can still retain
 the instance. A value held only by the host stops counting against the
 store until it comes back into the guest. Release host handles when their
 owning request, UI or plugin ends. Use a fresh store for an independent
-lifetime.
+lifetime. See [WasmGC measurements](benchmarks/WASM_GC.md).
 
 ### Host globals and tables
 
