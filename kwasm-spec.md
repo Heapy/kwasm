@@ -167,7 +167,7 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 `[SNAP-2]` Captured state: all memories, tables, globals, the GC heap reachable from roots, the frame stack + value stack + per-frame pc/locals, pending-import descriptor. NOT captured: host objects behind `externref` (replaced by host-supplied rehydration keys via a `SnapshotHooks` callback; absent hooks → snapshot fails with a diagnostic listing offending refs), open WASI resources (same mechanism, provided by `:wasi`).
 
-`[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 3 uses little-endian sections and stores numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
+`[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 4 requires identical alias groups for imported memories, tables, globals and tags. It uses little-endian sections and stores numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
 
 `[SNAP-4]` Portability: a snapshot taken on any supported target MUST restore on any other supported target with observably identical continued execution, given: `canonicalizeNaNs=true`, identical limits configuration, and deterministic host imports. This is enforced by cross-platform round-trip tests in CI (§8.5).
 

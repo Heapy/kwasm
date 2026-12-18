@@ -9,6 +9,7 @@ import io.heapy.kwasm.GcObject
 import io.heapy.kwasm.GcSlots
 import io.heapy.kwasm.GcStructFields
 import io.heapy.kwasm.GuestException
+import io.heapy.kwasm.ImportAliases
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.RuntimeBodyBranch
@@ -154,6 +155,12 @@ internal object SnapshotBinary {
             u16(0)
             i64(state.fuel)
             u32(state.instructionsUntilCheckpoint)
+            with(state.instance.aliases) {
+                writeAliases(memories)
+                writeAliases(tables)
+                writeAliases(globals)
+                writeAliases(tags)
+            }
         }
         writer.section(SECTION_MEMORIES) {
             if (directMemories == null) {
@@ -300,6 +307,7 @@ internal object SnapshotBinary {
         limits: SnapshotLimits,
         readMemory: ((Int, Int) -> RuntimeMemorySnapshot)? = null,
         module: Module? = null,
+        aliases: ImportAliases = ImportAliases.NONE,
         checkTarget: ((SnapshotHeader, SnapshotConfiguration, Int) -> Unit)? = null,
     ): DecodedSnapshot {
         val parsed = parseHeader(bytes, limits)
@@ -422,12 +430,15 @@ internal object SnapshotBinary {
         val fuel = configReader.i64("fuel")
         if (fuel < 0) throw SnapshotFormatException("fuel is negative")
         val checkpointCountdown = configReader.int("checkpoint countdown")
-        configReader.requireEof("configuration section")
 
-        // The directory, configuration and host count are sufficient to reject
-        // an incompatible target before copying memory or invoking host hooks.
+        // Reject incompatible bindings before copying memory or calling host hooks.
         val hostCount = hostStatePayload?.count("host participant", limits.maxHostParticipants, 10) ?: 0
         checkTarget?.invoke(header, configuration, hostCount)
+        configReader.requireAliases("memory", aliases.memories)
+        configReader.requireAliases("table", aliases.tables)
+        configReader.requireAliases("global", aliases.globals)
+        configReader.requireAliases("tag", aliases.tags)
+        configReader.requireEof("configuration section")
 
         val externs = ExternDecoder(hooks)
         val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy, module) }
@@ -476,6 +487,7 @@ internal object SnapshotBinary {
         externs.throwIfMissing()
 
         val instance = RuntimeInstanceSnapshot(
+            aliases = aliases,
             memories = memories,
             tables = tables,
             globals = globals,
@@ -994,9 +1006,11 @@ internal object SnapshotBinary {
         ) {
             throw SnapshotStateException("segment count exceeds limit ${limits.maxSegments}")
         }
+        val memories = instance.snapshotMemories
+        val tables = instance.snapshotTables
         checkStorageLimits(
-            instance.memories.size, instance.memories.sumOf { it.byteSize.toLong() },
-            instance.tables.size, instance.tables.sumOf { it.size.toLong() },
+            memories.size, memories.sumOf { it.byteSize.toLong() },
+            tables.size, tables.sumOf { it.size.toLong() },
             limits,
         )
     }
@@ -1236,6 +1250,14 @@ private class SnapshotWriter(
     fun patchU16(position: Int, value: Int) {
         require(value in 0..0xFFFF)
         repeat(2) { shift -> buffer[position + shift] = (value ushr (shift * 8)).toByte() }
+    }
+
+    fun writeAliases(aliases: Map<Int, Int>) {
+        u32(aliases.size)
+        for ((index, first) in aliases) {
+            u32(index)
+            u32(first)
+        }
     }
 
     fun u32(value: Int) {
@@ -1630,6 +1652,19 @@ private class SnapshotReader(
         position += length
     }
 
+    // The target gives a canonical ordering and bounds the scan. Never allocate
+    // a map from a count supplied by a snapshot.
+    fun requireAliases(kind: String, expected: Map<Int, Int>) {
+        if (int("alias count") != expected.size) {
+            throw SnapshotStateException("imported $kind aliases differ from the snapshot")
+        }
+        for ((index, first) in expected) {
+            if (int("alias index") != index || int("alias target") != first) {
+                throw SnapshotStateException("imported $kind alias at $index differs from the snapshot")
+            }
+        }
+    }
+
     fun requireEof(label: String) {
         if (remaining != 0) {
             throw SnapshotFormatException(
@@ -1934,7 +1969,8 @@ private class SnapshotGraphEncoder(
                 "$path contains an exception with a tag outside the snapshotted instance",
             )
         }
-        if (exception.tagIndex != null && exception.tagIndex != identityIndex) {
+        val thrownIndex = exception.tagIndex
+        if (thrownIndex != null && instance.tags.getOrNull(thrownIndex) !== exception.tag) {
             throw SnapshotStateException(
                 "$path exception tag index ${exception.tagIndex} disagrees with nominal tag " +
                     "identity $identityIndex",

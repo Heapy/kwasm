@@ -1579,6 +1579,7 @@ public class Store(
     ): List<RuntimeObjectStack<GuestControlFrame>> {
         requireOwned(instance)
         requireRestoreTarget()
+        instance.imports.aliases.requireMatch(snapshot.instance.aliases)
         instance.rebindAndValidateSnapshotGraph(snapshot)
         gcHeap.validateRestore(instance, snapshot)
         return validateRuntimeSnapshot(instance, snapshot)

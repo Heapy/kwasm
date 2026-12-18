@@ -3,14 +3,22 @@ package io.heapy.kwasm.snapshot
 import io.heapy.kwasm.GlobalInstance
 import io.heapy.kwasm.HostImport
 import io.heapy.kwasm.Instance
+import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.ResolvedImports
 import io.heapy.kwasm.SnapshotStateException
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
+import io.heapy.kwasm.TableInstance
+import io.heapy.kwasm.TagInstance
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.binary.FuncRefType
+import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.GlobalType
+import io.heapy.kwasm.binary.Limits
+import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.Mutability
+import io.heapy.kwasm.binary.TableType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
@@ -45,11 +53,15 @@ class SnapshotImportsTest {
     private fun globals(module: Module, vararg values: GlobalInstance, park: Boolean = false) =
         ResolvedImports(functions = listOf(pause(module, park)), globals = values.toList())
 
-    private suspend fun capture(source: Instance, hooks: SnapshotHooks? = null): ByteArray = withTimeout(15_000L) {
+    private suspend fun capture(
+        source: Instance,
+        hooks: SnapshotHooks? = null,
+        limits: SnapshotLimits = SnapshotLimits(),
+    ): ByteArray = withTimeout(15_000L) {
         val invocation = async { source.invoke("run") }
         try {
             source.store.awaitSnapshotCapturable()
-            KwasmSnapshot.capture(source, hooks)
+            KwasmSnapshot.capture(source, hooks, limits)
         } finally {
             invocation.cancelAndJoin()
             source.store.cancel()
@@ -130,6 +142,129 @@ class SnapshotImportsTest {
             }
             assertSame(equal, (host.value as Value.Ref.Host).value)
             KwasmSnapshot.restore(bytes, module, store, globals(module, token(target)), hooks).resume()
+        } finally {
+            store.cancel()
+        }
+    }
+
+    @Test
+    fun globalAliasesAreCheckedBeforeMutationAndRehydration(): Unit = runBlocking {
+        val module = module("""
+            (import "h" "a" (global (mut i32)))
+            (import "h" "b" (global (mut i32)))
+            (import "h" "c" (global (mut i32)))
+            (import "h" "object" (global (mut externref)))
+            (global i32 (i32.const 77))
+        """, "(result i32) call 0 global.get 4 global.set 0 global.get 1")
+        var rehydrations = 0
+        val hooks = object : SnapshotHooks {
+            override fun externalizeExternRef(handle: Int) = byteArrayOf(42)
+            override fun rehydrateExternRef(key: ByteArray): Int = 42.also { rehydrations++ }
+        }
+        fun variable(v: Int) = GlobalInstance(GlobalType(ValType.I32, Mutability.VAR)).apply { set(Value.I32(v)) }
+        fun bindings(a: GlobalInstance, b: GlobalInstance, c: GlobalInstance, park: Boolean = false): ResolvedImports {
+            val obj = GlobalInstance(GlobalType(ValType.Ref.ExternRef, Mutability.VAR))
+            obj.set(Value.Ref.Extern(42))
+            return globals(module, a, b, c, obj, park = park)
+        }
+        val shared = variable(5)
+        val snapshot = capture(Instance(store(), module, bindings(shared, shared, variable(5), true)), hooks)
+        val separate = capture(Instance(store(), module, bindings(variable(10), variable(3), variable(2), true)), hooks)
+        val target = store()
+        val a = variable(99)
+        val b = variable(23)
+        try {
+            // Different groups with the same number of aliases must also fail.
+            assertFailsWith<SnapshotStateException> {
+                KwasmSnapshot.restore(snapshot, module, target, bindings(a, b, a), hooks)
+            }
+            assertFailsWith<SnapshotStateException> {
+                KwasmSnapshot.restore(snapshot, module, target, bindings(a, b, variable(9)), hooks)
+            }
+            val existing = Instance(target, module, bindings(a, a, b))
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(separate, existing, hooks) }
+            assertEquals(0, rehydrations)
+            assertEquals(Value.I32(99), a.value)
+            assertEquals(Value.I32(23), b.value)
+            assertEquals(listOf(Value.I32(77)), KwasmSnapshot.restore(snapshot, existing, hooks).resume())
+            assertEquals(1, rehydrations)
+            assertEquals(Value.I32(77), a.value)
+            assertEquals(Value.I32(5), b.value)
+        } finally {
+            target.cancel()
+        }
+    }
+
+    @Test
+    fun importedStorageIsChargedAndCopiedOnce(): Unit = runBlocking {
+        val module = module("""
+            (import "h" "a" (memory 1 4))
+            (import "h" "b" (memory 1 4))
+            (import "h" "x" (table 1 4 funcref))
+            (import "h" "y" (table 1 4 funcref))
+        """, """
+            (result i32 i32) call 0
+            i32.const 1 memory.grow 0 drop memory.size 1
+            ref.null func i32.const 1 table.grow 0 drop table.size 1
+        """)
+        fun memory() = MemoryInstance(MemoryType(Limits(1u, 4u)))
+        fun table() = TableInstance(TableType(FuncRefType, Limits(1u, 4u)))
+        fun instance(store: Store, park: Boolean = false, splitMemory: Boolean = false, splitTable: Boolean = false): Instance {
+            val memory = memory()
+            val table = table()
+            return Instance(store, module, ResolvedImports(
+                functions = listOf(pause(module, park)),
+                memories = listOf(memory, if (splitMemory) memory() else memory),
+                tables = listOf(table, if (splitTable) table() else table),
+            ))
+        }
+        val limits = SnapshotLimits(maxTotalMemoryBytes = 65_536, maxTableElements = 1)
+        val source = instance(store(), park = true)
+        source.memories[0].data()[7] = 9
+        val bytes = capture(source, limits = limits)
+        val store = store()
+        try {
+            for (bad in listOf(instance(store, splitMemory = true), instance(store, splitTable = true))) {
+                assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, bad) }
+                assertEquals(0, bad.memories[0].loadByte(7))
+            }
+            val result = KwasmSnapshot.restore(bytes, instance(store), limits = limits)
+            assertEquals(9, result.memories[1].loadByte(7))
+            assertEquals(listOf(Value.I32(2), Value.I32(2)), result.resume())
+        } finally {
+            store.cancel()
+        }
+    }
+
+    @Test
+    fun throwingThroughTheSecondTagAliasSurvivesCaptureAndRethrow(): Unit = runBlocking {
+        val module = module("""
+            (import "h" "a" (tag (param i32)))
+            (import "h" "b" (tag (param i32)))
+            (global (mut exnref) (ref.null exn))
+        """, """
+            (result i32)
+            (global.set 0 (block (result exnref)
+              (try_table (catch_all_ref 0) (throw 1 (i32.const 77)))
+              unreachable))
+            (call 0)
+            (block (result i32)
+              (try_table (catch 0 0) (throw_ref (global.get 0)))
+              unreachable)
+        """)
+        fun tag() = TagInstance(FuncType(listOf(ValType.I32), emptyList()))
+        fun bindings(first: TagInstance, second: TagInstance = first, park: Boolean = false) =
+            ResolvedImports(functions = listOf(pause(module, park)), tags = listOf(first, second))
+        val bytes = capture(Instance(store(), module, bindings(tag(), park = true)))
+        val store = store()
+        try {
+            assertFailsWith<SnapshotStateException> {
+                KwasmSnapshot.restore(bytes, module, store, bindings(tag(), tag()))
+            }
+            val hostTag = tag()
+            val restored = KwasmSnapshot.restore(bytes, module, store, bindings(hostTag))
+            assertSame(hostTag, (restored.globals.single().value as Value.Ref.Exn).value?.tag)
+            assertEquals(listOf(Value.I32(77)), restored.resume())
         } finally {
             store.cancel()
         }

@@ -503,10 +503,13 @@ fuel wait, or a suspended host import. `KwasmSnapshot.capture` refuses
 incompatible configuration and `restore` verifies the exact module hash before
 mutating runtime state.
 
-Format 3 stores numeric WasmGC arrays as contiguous little-endian bytes at
+Format 4 stores numeric WasmGC arrays as contiguous little-endian bytes at
 their declared width. Restore reads directly into primitive storage. The
 module supplies the element types. References still use graph IDs, so
-sharing and cycles survive a round trip. Older formats are rejected.
+sharing and cycles survive a round trip. Imported memories, tables and
+globals are stored once per distinct binding. Bind the same indices to a
+common object on restore, including imported exception tags. The codec
+rejects different alias groups before calling host hooks. Older formats are rejected.
 Restoring into a fresh store links the module and installs the saved state
 without running its global initializers or applying active segments again.
 Imported constants belong to the host. Restore checks numeric bits (canonical NaNs,

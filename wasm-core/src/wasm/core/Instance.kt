@@ -404,13 +404,20 @@ public class Instance private constructor(
     /** Continue the heap frames installed by snapshot restoration. */
     public suspend fun resume(): List<Value> = store.machine.resume(this)
 
+    @InternalKwasmApi
+    public val snapshotMemories: List<MemoryInstance> get() = memories.distinctBindings(imports.aliases.memories)
+    @InternalKwasmApi
+    public val snapshotTables: List<TableInstance> get() = tables.distinctBindings(imports.aliases.tables)
+    private val snapshotGlobals: List<GlobalInstance> get() = globals.distinctBindings(imports.aliases.globals)
+
     internal fun captureRuntimeSnapshot(copyMemories: Boolean): RuntimeInstanceSnapshot =
         RuntimeInstanceSnapshot(
-            memories = if (copyMemories) memories.map { RuntimeMemorySnapshot(it.data()) } else emptyList(),
-            tables = tables.map { table ->
+            aliases = imports.aliases,
+            memories = if (copyMemories) snapshotMemories.map { RuntimeMemorySnapshot(it.data()) } else emptyList(),
+            tables = snapshotTables.map { table ->
                 RuntimeTableSnapshot(List(table.size, table::get))
             },
-            globals = globals.map { it.value },
+            globals = snapshotGlobals.map { it.value },
             elementSegmentsDropped = elementSegments.map { it.isEmpty() },
             dataPayloads = dataSegments.map { RuntimeMemorySnapshot(it) },
             elementValues = buildMap {
@@ -423,6 +430,9 @@ public class Instance private constructor(
         )
 
     internal fun validateRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot) {
+        val memories = snapshotMemories
+        val tables = snapshotTables
+        val globals = snapshotGlobals
         if (snapshot.memories.size != memories.size) {
             throw SnapshotStateException(
                 "snapshot has ${snapshot.memories.size} memories; instance has ${memories.size}",
@@ -493,7 +503,7 @@ public class Instance private constructor(
                 )
             }
             validateSnapshotValue(value) { "global $index" }
-            if (isImportedConstant(index) && !globals[index].value.sameSnapshotValue(value)) {
+            if (isImportedConstant(index, globals[index]) && !globals[index].value.sameSnapshotValue(value)) {
                 throw SnapshotStateException("immutable imported global $index differs from the snapshot")
             }
         }
@@ -507,10 +517,13 @@ public class Instance private constructor(
         }
     }
 
-    private fun isImportedConstant(index: Int): Boolean =
-        index < imports.globals.size && globals[index].type.mutability == Mutability.CONST
+    private fun isImportedConstant(index: Int, global: GlobalInstance): Boolean =
+        index < imports.globals.size - imports.aliases.globals.size && global.type.mutability == Mutability.CONST
 
     internal fun restoreRuntimeSnapshot(snapshot: RuntimeInstanceSnapshot, freshInstance: Boolean) {
+        val memories = snapshotMemories
+        val tables = snapshotTables
+        val globals = snapshotGlobals
         snapshot.memories.forEachIndexed { index, memory ->
             memories[index].restoreSnapshotMemory(memory, freshInstance)
         }
@@ -518,7 +531,8 @@ public class Instance private constructor(
             tables[index].restoreSnapshotRefs(table.values(this))
         }
         snapshot.globals(this).forEachIndexed { index, value ->
-            if (!isImportedConstant(index)) globals[index].restoreSnapshotValue(value)
+            val global = globals[index]
+            if (!isImportedConstant(index, global)) global.restoreSnapshotValue(value)
         }
         snapshot.elementSegmentsDropped.forEachIndexed { index, dropped ->
             val original = module.elementSegments[index]
@@ -805,6 +819,9 @@ public class ResolvedImports(
     public val tables: List<TableInstance> = tables.freezeBindings()
     public val globals: List<GlobalInstance> = globals.freezeBindings()
     public val tags: List<TagInstance> = tags.freezeBindings()
+
+    @InternalKwasmApi
+    public val aliases: ImportAliases = ImportAliases.of(this)
 }
 
 private fun <T> List<T>.freezeBindings(): List<T> = if (isEmpty()) emptyList() else frozen()

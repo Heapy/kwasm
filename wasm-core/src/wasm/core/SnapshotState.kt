@@ -184,6 +184,7 @@ public class RuntimeInstanceSnapshot(
     elementSegmentsDropped: List<Boolean>,
     dataPayloads: Collection<RuntimeMemorySnapshot>,
     elementValues: Map<Int, RuntimeTableSnapshot>,
+    public val aliases: ImportAliases = ImportAliases.NONE,
 ) {
     public constructor(
         memories: List<RuntimeMemorySnapshot>,
