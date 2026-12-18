@@ -105,6 +105,92 @@ class I32ProgramTest {
     }
 
     @Test
+    fun twoConstantsDifferingByOneBitKeepTheFullComparisonSemantics(): Unit = runBlocking {
+        for (different in listOf(false, true)) {
+            val compare = Simple(if (different) 0x47 else 0x46)
+            val combine = Simple(if (different) 0x71 else 0x72)
+            fun match(first: Int, second: Int, local: Int = 0): Module = module(
+                parameters = 2,
+                body = listOf(
+                    Loop(
+                        BlockType.Single(ValType.I32),
+                        listOf(
+                            get(0), I32Const(first), compare,
+                            get(local), I32Const(second), compare, combine,
+                        ),
+                    ),
+                ),
+            )
+            for (shift in 0..31) {
+                val first = 0x5a5a5a5a
+                val second = first xor (1 shl shift)
+                val program = match(first, second)
+                val reference = instance(program, observed)
+                for (mode in CheckpointMode.entries) {
+                    val fast = instance(program, StoreConfig(checkpointMode = mode))
+                    for (input in listOf(first, second, first.inv(), second.inv(), 0, Int.MIN_VALUE, -1)) {
+                        assertEquals(reference.run(input, 0), fast.run(input, 0), "bit $shift, input $input")
+                        if (mode == CheckpointMode.Enabled) {
+                            assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                        }
+                    }
+                    assertTrue(fast.store.i32Plans.usedWords > 0)
+                }
+            }
+
+            // Ignoring two differing bits, or assuming the same local, would accept spurious matches.
+            for (program in listOf(match(0, 3), match(0, 1, local = 1), match(6, 6))) {
+                val fast = instance(program)
+                val reference = instance(program, observed)
+                for (input in 0..7) {
+                    assertEquals(reference.run(input, 1), fast.run(input, 1))
+                }
+            }
+            val merged = instance(match(0, 1))
+            val separate = instance(match(0, 3))
+            assertEquals(merged.run(0, 0), separate.run(0, 0))
+            assertTrue(merged.store.i32Plans.usedWords in 1 until separate.store.i32Plans.usedWords)
+            val limits = ExecutionLimits(maxValueStackSlots = 2)
+            val program = match(0, 1)
+            val expected = assertFailsWith<ExecutionTrap> {
+                instance(program, observed.copy(limits = limits)).run(0, 0)
+            }
+            val trapped = assertFailsWith<ExecutionTrap> { instance(program, StoreConfig(limits = limits)).run(0, 0) }
+            assertEquals(expected.kind, trapped.kind)
+            assertEquals(expected.guestStack, trapped.guestStack)
+        }
+    }
+
+    @Test
+    fun twoComparisonsAsAnIfConditionPreserveOtherOperandsAndTheCountdown(): Unit = runBlocking {
+        val program = module(
+            parameters = 2,
+            body = listOf(
+                Loop(
+                    BlockType.Single(ValType.I32),
+                    listOf(
+                        get(1),
+                        get(0), I32Const(8), Simple(0x46),
+                        get(0), I32Const(40), Simple(0x46), Simple(0x72),
+                        If(BlockType.Single(ValType.I32), listOf(I32Const(2)), listOf(I32Const(5))),
+                        Simple(0x6a),
+                    ),
+                ),
+            ),
+        )
+        for (interval in listOf(1, 11, 12, 13, 14, 16_384)) {
+            val fast = instance(program, StoreConfig(checkpointInterval = interval))
+            val reference = instance(program, observed.copy(checkpointInterval = interval))
+            for (input in listOf(8, 40, 0, 32, -1)) {
+                val expected = listOf(Value.I32(if (input == 8 || input == 40) 42 else 45))
+                assertEquals(expected, reference.run(input, 40))
+                assertEquals(expected, fast.run(input, 40))
+                assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+            }
+        }
+    }
+
+    @Test
     fun twoBinaryOperationsKeepTheirOrderStackPeakAndCheckpointCost(): Unit = runBlocking {
         val opcodes = (0x46..0x4f) + (0x6a..0x6c) + (0x71..0x78)
         val inputs = listOf(Int.MIN_VALUE, -33, -1, 0, 1, 31, 32, Int.MAX_VALUE)

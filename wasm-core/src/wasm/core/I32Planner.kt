@@ -531,6 +531,27 @@ private class I32Planner(
         return null
     }
 
+    // When two constants differ in one bit, setting that bit maps exactly
+    // those two patterns to their union. This also handles the sign bit.
+    // The local is only read, so both comparisons observe the same value.
+    private fun comparePair(scope: I32Scope, pc: Int, local: Int, value: Int, opcode: Int): Boolean {
+        val body = scope.body
+        if (pc + 6 >= body.size || body[pc + 5].opcode != opcode) return false
+        val combine = if (opcode == 0x46) 0x72 else 0x71 // eq + or, ne + and
+        if (body[pc + 6].opcode != combine) return false
+        val other = body[pc + 3] as? Instr.FcIndex ?: return false
+        if (other.opcode != 0x20 || other.index != local) return false
+        val second = (body[pc + 4] as? Instr.I32Const)?.value ?: return false
+        val mask = value xor second
+        if (mask.countOneBits() != 1) return false
+        peak = maxOf(peak, height + 3)
+        val out = locals + height
+        emit(scope, pc, 0x72 or I32Op.IMMEDIATE, out, local, mask, cost = 3)
+        height++
+        emit(scope, pc + 3, opcode or I32Op.IMMEDIATE, out, out, value or second, cost = 4)
+        return true
+    }
+
     /** Fuse adjacent producers and eligible local reads below pure operands. */
     private fun expression(scope: I32Scope, pc: Int): Int {
         val body = scope.body
@@ -593,6 +614,9 @@ private class I32Planner(
             val flags = (if (rhs is Instr.I32Const) I32Op.IMMEDIATE else 0) or
                 (if (branch != null) I32Op.BRANCH else 0)
             val opcode = body[pc + producers].opcode
+            if (producers == 2 && rhs is Instr.I32Const && opcode in 0x46..0x47 &&
+                comparePair(scope, pc, left, right, opcode)
+            ) return 7
             if (producers == 2 && consumer is Instr.Call && !loopRoot &&
                 consumer.funcIndex == function && parameters == 1
             ) {
