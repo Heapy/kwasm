@@ -22,7 +22,13 @@ internal class I32Plan(
     val frameCost: Int,
     val usesMemory: Boolean,
     val recursive: Boolean,
-)
+) {
+    /** A fused tee keeps the omitted br_if condition in its local until publication. */
+    fun savedCondition(row: Int): Int {
+        val pos = row * I32Op.WIDTH
+        return if (code[pos] and 255 == I32Op.IF_TRUE && code[pos + 1] != 0) code[pos + 2] else -1
+    }
+}
 
 internal class I32Scope(
     val body: List<Instr>,

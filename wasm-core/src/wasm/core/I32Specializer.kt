@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.ir.I32Plan
 import io.heapy.kwasm.ir.planI32Body
+import io.heapy.kwasm.ir.verifyStackMaps
 
 private const val MAX_DEPTH = 128
 internal const val MAX_I32_PLAN_WORDS_PER_STORE = 32 * 1024
@@ -35,6 +36,7 @@ internal class I32Specializer {
         val plan = instance.module.planI32Body(
             frame.functionIndex, control.body, control.kind, entry.ir, USE_I32_BIT_EXTRACTION,
         ) ?: return null
+        if (CHECK_VALIDATED_TYPED_STACK_TAGS) plan.verifyStackMaps(instance.module, frame.functionIndex)
         if (!reserve(plan, instance.store.config.limits)) return null
         programs++
         entry.i32 = plan

@@ -58,6 +58,12 @@ fall back to on-demand lowering.
    The executor publishes results or reconstructs the complete caller chain,
    controls, locals, operands and countdown before reusing scratch.
 
+With `-Pkwasm.validatedStackChecks=true` the runtime also
+[cross-checks](src/io/heapy/kwasm/ir/I32StackMaps.kt) the control path and
+operand layout of reachable slot rows against the validator. A standalone
+loop leaves any prefix below its entry height in the interpreter. A fused
+`local.tee` can supply an omitted branch condition from a local on exit.
+
 ## State at an execution boundary
 
 [Execution.kt](src/wasm/core/Execution.kt) owns entry, resume, failure and

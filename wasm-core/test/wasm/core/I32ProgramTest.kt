@@ -34,6 +34,7 @@ import io.heapy.kwasm.ir.I32Op
 import io.heapy.kwasm.ir.branchTarget
 import io.heapy.kwasm.ir.planI32Body
 import io.heapy.kwasm.ir.sourcePosition
+import io.heapy.kwasm.ir.verifyStackMaps
 import io.heapy.kwasm.ir.visitStackMaps
 import kotlin.random.Random
 import kotlin.test.Test
@@ -51,6 +52,19 @@ import kotlinx.coroutines.withTimeout
 
 class I32ProgramTest {
     private val observed = StoreConfig(listener = object : ExecutionListener {})
+
+    @Test
+    fun loopStackMapsKeepTheOuterStackAndRecoverTheTeeCondition() {
+        val loop = Loop(BlockType.Empty, listOf(I32Const(0), LocalTee(0), BrIf(0), I32Const(42), set(0)))
+        val module = module(locals = 1, body = listOf(Instr.I64Const(7), loop, Instr.Drop(), get(0)))
+        val body = (module.functions.single().body[1] as Loop).body
+        val plan = checkNotNull(module.planI32Body(0, body, ControlKind.Loop, null, foldExtraction = false))
+        plan.verifyStackMaps(module, 0)
+        val row = plan.sites.indices.single { plan.savedCondition(it) == 0 }
+        // Lose the marker on this detached test plan. Its ordinary stack lacks the branch input.
+        plan.code[row * I32Op.WIDTH + 1] = 0
+        assertFailsWith<IllegalStateException> { plan.verifyStackMaps(module, 0) }
+    }
 
     @Test
     fun aPlanCanBeLoweredFromAnImportedMemoryDeclarationBeforeLinking() {

@@ -321,9 +321,9 @@ private fun I32Plan.publish(
         val operandBase = store.stack.values.size
         val height = if (active) site.height else site.height - parameters
         for (i in 0 until height) store.stack.values.addLastI32(slots[base + locals + i])
-        val pos = pc * I32Op.WIDTH
-        if (active && code[pos] and 255 == I32Op.IF_TRUE && code[pos + 1] != 0) {
-            store.stack.values.addLastI32(slots[base + code[pos + 2]])
+        if (active) {
+            val condition = savedCondition(pc)
+            if (condition >= 0) store.stack.values.addLastI32(slots[base + condition])
         }
         restoreControls(store, frame, operandBase, site.scope, if (active) site.pc else site.pc + 1)
     }
