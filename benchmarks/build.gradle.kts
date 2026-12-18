@@ -61,6 +61,16 @@ kotlin {
 
 benchmark {
     configurations {
+        val dedicatedProfiles = mapOf(
+            "wasmGc" to listOf("WasmGcBenchmark"),
+            "moduleReuse" to listOf("ModuleReuseBenchmark"),
+            "guestCalls" to listOf("GuestCallBenchmark"),
+            "guestExceptions" to listOf("GuestExceptionBenchmark"),
+            "resources" to listOf("LinearMemoryBenchmark", "HeapBoundaryBenchmark"),
+        )
+        val separateWorkloads = dedicatedProfiles.values.flatten() + listOf(
+            "PinnedChasmBenchmark", "I32ExpressionPlanBenchmark",
+        )
         named("main") {
             warmups = 3
             iterations = 5
@@ -72,12 +82,7 @@ benchmark {
             if (!hasCoreMarkAsset.get()) {
                 exclude("ExternalCoreMarkBenchmark")
             }
-            exclude("PinnedChasmBenchmark")
-            exclude("I32ExpressionPlanBenchmark")
-            exclude("WasmGcBenchmark")
-            exclude("ModuleReuseBenchmark")
-            exclude("LinearMemoryBenchmark")
-            exclude("HeapBoundaryBenchmark")
+            for (workload in separateWorkloads) exclude(workload)
             advanced("jvmForks", measurementForks)
             advanced("nativeFork", "perBenchmark")
             advanced("nativeGCAfterIteration", true)
@@ -95,12 +100,7 @@ benchmark {
             exclude("fib35")
             exclude("Snapshot64MiBBenchmark")
             exclude("ExternalCoreMarkBenchmark")
-            exclude("PinnedChasmBenchmark")
-            exclude("I32ExpressionPlanBenchmark")
-            exclude("WasmGcBenchmark")
-            exclude("ModuleReuseBenchmark")
-            exclude("LinearMemoryBenchmark")
-            exclude("HeapBoundaryBenchmark")
+            for (workload in separateWorkloads) exclude(workload)
             advanced("jvmForks", 0)
         }
         register("hotSmoke") {
@@ -131,12 +131,7 @@ benchmark {
             advanced("nativeFork", "perBenchmark")
             advanced("nativeGCAfterIteration", true)
         }
-        val shortProfiles = mapOf(
-            "wasmGc" to listOf("WasmGcBenchmark"),
-            "moduleReuse" to listOf("ModuleReuseBenchmark"),
-            "guestCalls" to listOf("GuestCallBenchmark"),
-            "guestExceptions" to listOf("GuestExceptionBenchmark"),
-            "resources" to listOf("LinearMemoryBenchmark", "HeapBoundaryBenchmark"),
+        val shortProfiles = dedicatedProfiles + mapOf(
             "dispatch" to listOf(
                 "TypedNumericStackBenchmark",
                 "PackedOpcodeDispatchBenchmark.localTransferCheckpointEnabled",

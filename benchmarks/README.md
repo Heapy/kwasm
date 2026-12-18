@@ -244,8 +244,9 @@ storage and snapshot costs.
 
 ## Measurement methodology
 
-JVM performance gates use five forks. The separate `wasmGc` and
-`moduleReuse` profiles use two. The JIT can settle into different
+JVM performance gates use five forks. The short `dispatch`, `wasmGc`,
+`moduleReuse`, `resources`, `guestCalls` and `guestExceptions` profiles use
+two. The JVM JIT can settle into different
 stable states across processes, so a single fork samples only one of them.
 Measured across byte-identical jars on an
 Apple-silicon laptop, the run-to-run spread was 7.1% on the SHA workload and
