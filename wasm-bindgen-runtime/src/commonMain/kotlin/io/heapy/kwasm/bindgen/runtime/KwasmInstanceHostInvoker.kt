@@ -11,9 +11,8 @@ import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeLimits
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeRequestCodec
 import io.heapy.kwasm.bindgen.WasmHostInvoker
+import io.heapy.kwasm.withHostCall
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /** A required guest export, signature, pointer, or ownership rule is invalid. */
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -102,21 +101,20 @@ public class KwasmInstanceHostInvoker(
         params = listOf(ValType.I32, ValType.I32),
         results = listOf(ValType.I64),
     )
-    private val callMutex: Mutex = Mutex()
 
     override fun invoke(
         boundary: String,
         function: String,
         arguments: ByteArray,
     ): ByteArray = blockingBridge.execute {
-        invokeSuspend(boundary, function, arguments)
+        instance.withHostCall(blocking = true) { invokeLocked(boundary, function, arguments) }
     }
 
     override suspend fun invokeSuspend(
         boundary: String,
         function: String,
         arguments: ByteArray,
-    ): ByteArray = callMutex.withLock {
+    ): ByteArray = instance.withHostCall {
         invokeLocked(boundary, function, arguments)
     }
 

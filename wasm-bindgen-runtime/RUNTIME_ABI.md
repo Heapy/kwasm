@@ -70,8 +70,11 @@ outer envelope lets a guest expose one stable dispatch function without
 encoding arbitrary boundary names into WebAssembly export names.
 
 `WasmGuestRuntimeLimits` bounds boundary names, function names, arguments,
-and results before host allocations or copies. Calls on one adapter are
-serialized because a kwasm `Store` is coroutine-confined and non-reentrant.
+and results before host allocations or copies. Suspend calls queue across all
+adapters sharing a `Store`, from allocation through the final free. Cancelling a
+queued caller leaves the active guest alone. Nested calls into the same store
+and blocking calls on a busy store fail immediately. Dispatch follow-up UI
+events after the current call returns.
 
 ## Generated Kotlin/Wasm guest glue
 

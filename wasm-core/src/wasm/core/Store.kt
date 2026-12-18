@@ -401,6 +401,7 @@ public class Store(
     private val ownedInstances = mutableListOf<Instance>()
     private val hostSnapshotParticipants = mutableListOf<RegisteredHostSnapshotParticipant>()
     private val executionGate = StoreExecutionGate()
+    internal val hostCalls = HostCallGate()
     private var currentPendingImport: RuntimePendingImportSnapshot? = null
     // Root and tail calls to a host function can park with no guest frames.
     private var pendingImportOwner: Instance? = null
@@ -453,6 +454,7 @@ public class Store(
     internal fun executionContext(callerContext: CoroutineContext): CoroutineContext {
         // A blocking bridge can lose the caller's context. Fail before it waits on its own segment.
         requireNotRunning()
+        hostCalls.requireAccess(callerContext)
         return StoreExecutionInterceptor(
             executionGate,
             callerContext[ContinuationInterceptor],
@@ -1369,6 +1371,7 @@ public class Store(
             if (restoredInstance != null && restoredInstance !== instance) {
                 throw SnapshotStateException("the restored execution belongs to another instance")
             }
+            if (hostCalls.busy) throw SnapshotStateException("cannot snapshot an incomplete host call")
             beforeCopy()
             snapshotCaptureActive = true
             return capture()
@@ -1567,7 +1570,7 @@ public class Store(
             throw SnapshotStateException("cannot restore after the store lifetime has ended")
         }
         val state = statusState.value
-        if (running || (state != StoreStatus.Idle && state != StoreStatus.Poisoned)) {
+        if (running || hostCalls.busy || (state != StoreStatus.Idle && state != StoreStatus.Poisoned)) {
             throw SnapshotStateException(
                 "cannot restore while store status is $state; the target store must be Idle or Poisoned",
             )
