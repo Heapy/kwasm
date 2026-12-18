@@ -12,14 +12,16 @@
 
 ## 1. Purpose and positioning
 
-kwasm (“the Runtime” throughout this document) is a WebAssembly virtual machine written in pure Kotlin (`commonMain`), targeting Kotlin Multiplatform. Its differentiation is **not** raw throughput; it is being the first Wasm runtime whose execution model is *natively coroutine-based*:
+kwasm (“the Runtime” throughout this document) is a WebAssembly virtual machine written in Kotlin Multiplatform. It targets fast, predictable execution on JVM and Kotlin/Native, with coroutine-based suspension and portable guest state.
 
 1. **Suspendable execution.** The interpreter loop is a `suspend` function operating on heap-allocated frames. Host imports may be `suspend` functions; guest execution parks instead of blocking a thread.
 2. **Structured concurrency.** Instance lifetime, cancellation, and deadlines integrate with `kotlinx.coroutines` (`Job`, `CoroutineScope`, `withTimeout`) as first-class citizens, not wrappers.
 3. **Snapshot / durable execution.** Because the guest stack is an ordinary data structure, a suspended instance can be serialized, persisted, migrated across processes *and platforms* (server JVM ↔ iOS device), and resumed.
 4. **Kotlin-on-both-sides toolchain.** A shared Kotlin interface in `commonMain` acts as the IDL; KSP generates both host bindings (for this Runtime) and guest bindings (for the Kotlin/Wasm compilation target).
 
-Non-differentiating table stakes (spec conformance, WASI, decent interpreter performance) are treated as hard requirements but not as the product.
+Evaluate conformance, startup, throughput, memory use, host calls and recovery against four intended workloads. These are compiler plugins and compiler workloads, dynamic native UI with explicit host bindings, stateful server functions, and Wasm scripts in a Kotlin/Native CLI. Support for each workload needs its own execution evidence.
+
+The project is experimental. Change APIs and snapshot formats whenever doing so improves the result. Portability applies to targets running the same revision.
 
 ## 2. Normative language
 
