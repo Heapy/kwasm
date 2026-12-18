@@ -35,6 +35,12 @@ second instance, and on an immediate repeat. Decoding, linking, starting and
 checking the guest's output are outside the timer. These diagnostic test
 binaries use the normal test build settings, including Native debug mode.
 
+For interpreter changes run `./gradlew :benchmarks:jvmDispatchBenchmark
+:benchmarks:macosArm64DispatchBenchmark --no-parallel` on an idle Apple
+silicon host. The profile covers mixed numeric types, local transfers, WasmGC
+reads and allocations, and calls across 4,096 functions. Compare each workload
+separately. A warm loop can hide higher lowering costs on first invocation.
+
 The `i32ExpressionPlan` profile also measures extraction of three byte
 fields from each of 250,000 changing words. Setup checks the sum against
 95,641,848. Run `./gradlew :benchmarks:jvmI32ExpressionPlanBenchmark`

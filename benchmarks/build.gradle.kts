@@ -127,7 +127,21 @@ benchmark {
             advanced("nativeFork", "perBenchmark")
             advanced("nativeGCAfterIteration", true)
         }
-        for ((profile, workload) in listOf("wasmGc" to "WasmGcBenchmark", "moduleReuse" to "ModuleReuseBenchmark")) {
+        val shortProfiles = mapOf(
+            "wasmGc" to listOf("WasmGcBenchmark"),
+            "moduleReuse" to listOf("ModuleReuseBenchmark"),
+            "dispatch" to listOf(
+                "TypedNumericStackBenchmark",
+                "PackedOpcodeDispatchBenchmark.localTransferCheckpointEnabled",
+                "PackedOpcodeDispatchBenchmark.firstInvokeCheckpointEnabled",
+                "WasmGcBenchmark.arrayReadI32",
+                "WasmGcBenchmark.structNewMixed",
+                "ModuleReuseBenchmark.firstExecution",
+                "ModuleReuseBenchmark.repeatedExecution",
+                "ModuleReuseBenchmark.alternatingStores",
+            ),
+        )
+        for ((profile, workloads) in shortProfiles) {
             register(profile) {
                 warmups = 3
                 iterations = 5
@@ -136,7 +150,7 @@ benchmark {
                 outputTimeUnit = "ms"
                 mode = "avgt"
                 reportFormat = "json"
-                include(workload)
+                for (workload in workloads) include(workload)
                 advanced("jvmForks", 2)
                 advanced("nativeFork", "perBenchmark")
                 advanced("nativeGCAfterIteration", true)
