@@ -115,6 +115,14 @@ public class Store(
         check(!running) { "store is already executing and is confined to one coroutine at a time" }
     }
 
+    /** A parked invocation still owns its host resources. Cancel and join it before disposal. */
+    @InternalKwasmApi
+    public fun requireHostShutdownAllowed() {
+        check(!running && !hostCalls.busy) { "wait for the active invocation to finish before closing host resources" }
+        check(capturing == null && !storage.restoring) { "cannot close host resources during snapshot capture or restore" }
+        check(!hasRestoredExecution || !job.isActive) { "resume the restored execution or cancel its store first" }
+    }
+
     init {
         observeStoreCancellation()
     }

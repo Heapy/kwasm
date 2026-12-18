@@ -3,6 +3,7 @@ package io.heapy.kwasm.wasi
 import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.SnapshotStateException
+import kotlinx.coroutines.CancellationException
 
 private const val FIRST_PREOPEN_FD = 3
 
@@ -38,9 +39,26 @@ internal class WasiDescriptorTable(config: WasiConfig) {
         // A parked close replays on the destination. Keep the handle visible until it returns.
         try {
             descriptor.close()
-        } finally {
-            remove(fd)
+        } catch (failure: Throwable) {
+            // Cancellation may precede the backend's first opportunity to close.
+            if (failure !is CancellationException) remove(fd)
+            throw failure
         }
+        remove(fd)
+    }
+
+    suspend fun closeAll(): Throwable? {
+        var first: Throwable? = null
+        for (descriptor in descriptors.values) {
+            if (descriptor !is FileDescriptor) continue
+            try {
+                descriptor.close()
+            } catch (failure: Throwable) {
+                if (first == null) first = failure else first.addSuppressed(failure)
+            }
+        }
+        descriptors.clear()
+        return first
     }
 
     suspend fun renumber(

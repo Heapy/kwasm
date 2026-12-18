@@ -543,6 +543,7 @@ suspend fun runWasi(wasmBytes: ByteArray): Pair<UInt, String> {
         exit.exitCode
     } finally {
         store.cancel()
+        wasi.close()
     }
     return exitCode to stdout.text()
 }

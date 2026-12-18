@@ -46,10 +46,11 @@ internal fun transferCommand(guest: ByteArray, incoming: ByteArray? = null): Byt
         )
         val hooks = StandardStreams(wasi)
         val writing = CompletableDeferred<Unit>()
-        val parked = WasiPreview1(wasi.copy(standardOutput = WasiOutput {
+        val source = WasiPreview1(wasi.copy(standardOutput = WasiOutput {
             writing.complete(Unit)
             awaitCancellation()
-        })).instantiate(Store(config), Module.decode(guest, limits))
+        }))
+        val parked = source.instantiate(Store(config), Module.decode(guest, limits))
         val job = async {
             parked.runStart()
             parked.invoke("_start")
@@ -61,12 +62,14 @@ internal fun transferCommand(guest: ByteArray, incoming: ByteArray? = null): Byt
         } finally {
             job.cancelAndJoin()
             parked.store.cancel()
+            source.close()
         }
         assertTrue(live.arrays > 0 && live.structs > 0)
         assertEquals("", output.text())
         if (incoming != null) assertContentEquals(snapshot, incoming)
         val bytes = incoming ?: snapshot
-        val target = WasiPreview1(wasi).instantiate(Store(config), Module.decode(guest, limits))
+        val destination = WasiPreview1(wasi)
+        val target = destination.instantiate(Store(config), Module.decode(guest, limits))
         try {
             KwasmSnapshot.restore(bytes, target, hooks)
             assertContentEquals(bytes, KwasmSnapshot.capture(target, hooks))
@@ -78,6 +81,7 @@ internal fun transferCommand(guest: ByteArray, incoming: ByteArray? = null): Byt
             assertEquals("sum = 42\n", output.text())
         } finally {
             target.store.cancel()
+            destination.close()
         }
         snapshot
     }

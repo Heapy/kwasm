@@ -183,9 +183,10 @@ public class WasiTestsuiteRunner(
 
         var executionFailure: Throwable?
         var exitCode: UInt
+        val store = storeFactory()
         try {
             val module = Module.decode(testCase.wasmBytes())
-            val instance = wasi.instantiate(storeFactory(), module)
+            val instance = wasi.instantiate(store, module)
             instance.runStart()
             val result = instance.invoke("_start")
             if (result.isNotEmpty()) {
@@ -201,6 +202,9 @@ public class WasiTestsuiteRunner(
         } catch (failure: Throwable) {
             exitCode = UInt.MAX_VALUE
             executionFailure = failure
+        } finally {
+            store.cancel()
+            wasi.close()
         }
 
         val outputFailure = mutableListOf<String>()

@@ -14,6 +14,8 @@ import io.heapy.kwasm.Store
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.Module
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Stateful WASI Preview 1 host module.
@@ -27,7 +29,7 @@ import io.heapy.kwasm.binary.Module
 public class WasiPreview1(
     public val config: WasiConfig = WasiConfig(),
 ) {
-    private val process = WasiProcess(config)
+    private var process: WasiProcess? = WasiProcess(config)
     private val bindings = mutableMapOf<String, HostImport>()
     private var owner: Instance? = null
     private val snapshotParticipant: InstanceScopedHostSnapshotParticipant =
@@ -39,6 +41,7 @@ public class WasiPreview1(
                 hooks: HostSnapshotHooks?,
             ): ByteArray {
                 requireAttachedInstance(instance)
+                val process = requireOpen()
                 return WasiSnapshotStateCodec.encode(process.descriptors.capture(hooks), process.vectorIo.pending)
             }
 
@@ -48,6 +51,7 @@ public class WasiPreview1(
                 hooks: HostSnapshotHooks?,
             ): HostSnapshotRestore {
                 requireAttachedInstance(target.instance)
+                val process = requireOpen()
                 process.descriptors.requirePristine()
                 val state = WasiSnapshotStateCodec.decode(payload, config.maxIovecs)
                 val transfer = state.transfer
@@ -65,6 +69,28 @@ public class WasiPreview1(
     /** Names implemented by this host module. */
     public val supportedImports: Set<String> get() = WasiProcess.operations.keys.toSet()
 
+    /**
+     * End this process and release its files, including files installed by restore.
+     * Call from the owner's finally block after the invocation has returned. To
+     * abandon a restored continuation, cancel its store first. The embedder
+     * retains ownership of standard streams, preopens and the store.
+     *
+     * Terminal and idempotent even when a file fails to close. All files get an
+     * attempt. Later failures are suppressed on the first failure.
+     */
+    public suspend fun close() {
+        val current = process ?: return
+        owner?.store?.requireHostShutdownAllowed()
+        process = null
+        owner = null
+        bindings.clear()
+        // Keep the original exception and its suppressed failures across the context switch.
+        withContext(NonCancellable) { current.descriptors.closeAll() }?.let { throw it }
+    }
+
+    private fun requireOpen(): WasiProcess =
+        process ?: throw SnapshotStateException("WASI process is closed")
+
     /** Bind memory and descriptor state to one caller for the process lifetime. */
     public fun attach(instance: Instance) {
         if (owner === instance) return
@@ -76,6 +102,7 @@ public class WasiPreview1(
     }
 
     private fun requireUnbound() {
+        requireOpen()
         if (owner != null) {
             throw SnapshotStateException("one WasiPreview1 process cannot be attached to multiple instances")
         }
@@ -86,6 +113,7 @@ public class WasiPreview1(
     }
 
     internal suspend fun call(operation: WasiOperation, arguments: List<Value>): List<Value> {
+        val process = requireOpen()
         val instance = checkNotNull(owner)
         check(!instance.store.hasRestoredExecution) { "resume the pending call before another WASI operation" }
         return operation.call(process, instance.memories.first(), arguments)
@@ -93,6 +121,7 @@ public class WasiPreview1(
 
     /** Bind only the requested operations. The signature table is shared by all processes. */
     public fun hostImport(name: String): HostImport {
+        requireOpen()
         val operation = WasiProcess.operations[name]
             ?: throw LinkException("unsupported WASI Preview 1 import '$name'", WASI_SNAPSHOT_PREVIEW1, name)
         return bindings.getOrPut(name) {
@@ -108,6 +137,7 @@ public class WasiPreview1(
      * imports. The result preserves WebAssembly function-index order.
      */
     public fun resolve(module: Module): ResolvedImports {
+        requireOpen()
         val resolved = mutableListOf<HostImport>()
         module.imports.forEach { import ->
             val function = import.desc as? ImportDesc.Function

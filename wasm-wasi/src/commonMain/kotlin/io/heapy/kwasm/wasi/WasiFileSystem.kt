@@ -274,7 +274,10 @@ public interface WasiFileHandle {
         }
     }
 
-    /** Release backend resources owned by this handle. */
+    /**
+     * Release this handle. Shutdown retries an interrupted close, so a handle
+     * already released by a cancelled operation must tolerate another call.
+     */
     public suspend fun close()
 }
 

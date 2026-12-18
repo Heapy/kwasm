@@ -86,6 +86,7 @@ private suspend fun runCommand(command: List<String>, stats: Boolean, errors: Wa
             }
         } finally {
             store.cancel()
+            wasi.close()
         }
     }
 }

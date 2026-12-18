@@ -67,9 +67,8 @@ internal object CompilerGuest {
         }
         var bindgenCalls = 0
         val profile = if (profileHeap) GuestHeapProfile() else null
-        val guest = link(module, version, name, StoreConfig(listener = profile)) { bindgenCalls++ }
-        val instance = guest.instance
-        try {
+        withGuest(module, version, name, StoreConfig(listener = profile), onBindgen = { bindgenCalls++ }) { guest ->
+            val instance = guest.instance
             guest.runSuite()
             assertEquals(
                 listOf(Value.I32(42)),
@@ -85,20 +84,19 @@ internal object CompilerGuest {
             checkGuestExports(instance, version)
             assertEquals(2, bindgenCalls)
             profile?.report(version, instance.store.gcHeapStats())
-        } finally {
-            instance.store.cancel()
         }
         if (codeSamples > 0) profileCode(module, version, name, codeSamples)
     }
 
-    private suspend fun link(
+    private suspend fun <T> withGuest(
         module: Module,
         version: String,
         name: String,
         config: StoreConfig = StoreConfig(),
         deterministic: Boolean = false,
         onBindgen: () -> Unit = {},
-    ): LinkedGuest {
+        body: suspend (LinkedGuest) -> T,
+    ): T {
         val standardOutput = BufferWasiOutput()
         val standardError = BufferWasiOutput()
         val wasiConfig = WasiConfig(
@@ -154,10 +152,16 @@ internal object CompilerGuest {
             "Kotlin $version output introduced an unsupported import module",
         )
 
-        val instance = linker.instantiate(module, Store(config))
-        wasi.attach(instance)
-        instance.runStart()
-        return LinkedGuest(instance, version, standardOutput, standardError)
+        val store = Store(config)
+        try {
+            val instance = linker.instantiate(module, store)
+            wasi.attach(instance)
+            instance.runStart()
+            return body(LinkedGuest(instance, version, standardOutput, standardError))
+        } finally {
+            store.cancel()
+            wasi.close()
+        }
     }
 
     private class LinkedGuest(
@@ -198,38 +202,27 @@ internal object CompilerGuest {
 
     /** Time guest execution only. Check the full test output after each sample. */
     private suspend fun profileCode(module: Module, version: String, name: String, samples: Int) {
-        val first = link(module, version, name)
-        val second = link(module, version, name)
-        try {
-            first.runSuite()
-            second.runSuite()
-            println("KWASM_GUEST_PROGRAM compiler=$version sha256=${module.encodedSha256().toHexString()} " +
-                "functions=${module.functions.size}")
-            repeat(samples) { sample ->
-                val fresh = link(module, version, name)
-                val cold = try {
-                    fresh.runSuite()
-                } finally {
-                    fresh.instance.store.cancel()
-                }
+        withGuest(module, version, name) { first ->
+            withGuest(module, version, name) { second ->
+                first.runSuite()
                 second.runSuite()
-                val alternate = first.runSuite()
-                val warm = first.runSuite()
-                println("KWASM_GUEST_EXECUTION sample=$sample coldUs=$cold alternateUs=$alternate warmUs=$warm")
+                println("KWASM_GUEST_PROGRAM compiler=$version sha256=${module.encodedSha256().toHexString()} " +
+                    "functions=${module.functions.size}")
+                repeat(samples) { sample ->
+                    val cold = withGuest(module, version, name) { it.runSuite() }
+                    second.runSuite()
+                    val alternate = first.runSuite()
+                    val warm = first.runSuite()
+                    println("KWASM_GUEST_EXECUTION sample=$sample coldUs=$cold alternateUs=$alternate warmUs=$warm")
+                }
+                println("KWASM_GUEST_CODE ${first.instance.store.codeCacheStats()}")
             }
-            println("KWASM_GUEST_CODE ${first.instance.store.codeCacheStats()}")
-        } finally {
-            first.instance.store.cancel()
-            second.instance.store.cancel()
         }
         val limits = ExecutionLimits(maxGcHeapBytes = 256L * 1024 * 1024)
-        val limited = link(module, version, name, StoreConfig(limits = limits))
-        try {
+        withGuest(module, version, name, StoreConfig(limits = limits)) { limited ->
             val elapsed = limited.runSuite()
             val store = limited.instance.store
             println("KWASM_GUEST_LIMIT coldUs=$elapsed ${store.gcTraceStats()} ${store.gcHeapStats()}")
-        } finally {
-            limited.instance.store.cancel()
         }
         checkDispatchParity(module, version, name)
     }
@@ -239,12 +232,10 @@ internal object CompilerGuest {
         val profile = GuestExecutionProfile(module)
         val metered = StoreConfig(fuelEnabled = true, initialFuel = Long.MAX_VALUE)
         val scalar = metered.copy(instructionCosts = profile, listener = profile)
-        val expected = link(module, version, name, scalar, deterministic = true)
-        try {
+        withGuest(module, version, name, scalar, deterministic = true) { expected ->
             expected.runSuite()
             for (config in listOf(metered, StoreConfig())) {
-                val actual = link(module, version, name, config, deterministic = true)
-                try {
+                withGuest(module, version, name, config, deterministic = true) { actual ->
                     actual.runSuite()
                     val store = actual.instance.store
                     if (config.fuelEnabled) assertEquals(expected.instance.store.fuel, store.fuel)
@@ -258,13 +249,9 @@ internal object CompilerGuest {
                         assertEquals(bytes.size, other.size)
                         assertTrue(bytes.contentEquals(other), "linear memory $index differs after execution")
                     }
-                } finally {
-                    actual.instance.store.cancel()
                 }
             }
             profile.report(scalar.initialFuel - expected.instance.store.fuel)
-        } finally {
-            expected.instance.store.cancel()
         }
     }
 

@@ -29,6 +29,7 @@ public interface WasiSnapshotResourceHooks : HostSnapshotHooks {
     public fun rehydrateDirectory(fd: Int, key: ByteArray): WasiDirectory?
 
     public fun externalizeFile(fd: Int, file: WasiFileHandle): ByteArray?
+    /** Supply an independent handle. The host owns it until the descriptor table commits. */
     public fun rehydrateFile(fd: Int, key: ByteArray): WasiFileHandle?
 }
 

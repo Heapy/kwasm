@@ -44,10 +44,17 @@ follow the final link. Native filestat/timestamp requests that would follow a
 final symlink fail closed with `NOTCAPABLE`; Native hard-link requests with
 `LOOKUP_SYMLINK_FOLLOW` report `NOTSUP`.
 
-The Native backend owns one descriptor for its preopen root. Call its
-suspending `close()` after the owning WASI instance is no longer used. Child
-directory capabilities then fail with `BADF`; regular files already opened by
-WASI own independent descriptors and remain valid until `fd_close`.
+Call `WasiPreview1.close()` in the host’s `finally` block, including after
+`proc_exit` or a trap. It closes all remaining files once, even in a cancelled
+coroutine, and permanently disables this process’s imports. The host owns the
+standard streams and preopens. Close `NativeFileSystem` separately when all
+processes using its directory tree have finished.
+
+To abandon work, cancel the store and join the invocation before closing.
+This also permits disposal of an unresumed snapshot. An interrupted
+`fd_close` stays in the table for cleanup. File handles must tolerate a retry
+after cancellation. During restore, keep newly rehydrated files under host
+ownership until the descriptor table commits.
 
 These capabilities constrain path traversal, not the host directory's
 contents. Use a minimally privileged directory and an OS process sandbox when

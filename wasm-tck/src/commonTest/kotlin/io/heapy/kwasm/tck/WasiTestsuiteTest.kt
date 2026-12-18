@@ -29,7 +29,9 @@ class WasiTestsuiteTest {
             """.trimIndent()),
             spec = WasiTestsuiteSpec(expectedStdout = "", expectedStderr = ""),
         )
-        val result = WasiTestsuiteRunner().run(case)
+        val store = Store()
+        val result = WasiTestsuiteRunner(storeFactory = { store }).run(case)
+        assertTrue(store.job.isCancelled)
         assertEquals(WasiTestsuiteOutcome.Failed, result.outcome)
         assertEquals(
             listOf("stdout was not valid UTF-8 (1 byte(s))", "stderr was not valid UTF-8 (1 byte(s))"),
@@ -218,6 +220,7 @@ class WasiTestsuiteTest {
         val thrown = assertFailsWith<CancellationException> {
             WasiTestsuiteRunner(storeFactory = { store }).run(testCase)
         }
+        assertTrue(store.job.isCancelled)
         // JVM coroutine stack-trace recovery may propagate a copy across withContext.
         assertTrue(thrown === cancellation || thrown.cause === cancellation)
         assertTrue(store.poisoned)
