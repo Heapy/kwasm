@@ -62,16 +62,12 @@ public class Store(
     /** Structured-concurrency scope owned by this store. */
     public val scope: CoroutineScope = CoroutineScope(parentContext + job)
     public val controller: StoreController = StoreController(config.initialFuel)
+    internal val meter = ExecutionMeter(config, controller)
     /** Fuel remaining, including the burn of a slice that is still in flight. */
-    public val fuel: Long
-        get() =
-            if (budgetFuelEnabled) {
-                (controller.fuelValue() - pendingFuelBurn()).coerceAtLeast(0)
-            } else {
-                controller.fuelValue()
-            }
+    public val fuel: Long get() = meter.fuel
+    private val statusState = MutableStateFlow(StoreStatus.Idle)
     public val poisoned: Boolean get() = statusState.value == StoreStatus.Poisoned
-    public val status: StateFlow<StoreStatus> get() = statusState.asStateFlow()
+    public val status: StateFlow<StoreStatus> = statusState.asStateFlow()
     /** A detached view. Editing a vector in it must not change a pending replay. */
     public val pendingImport: PendingImport?
         get() = currentPendingImport?.let { PendingImport(it.functionIndex, it.arguments()) }
@@ -79,7 +75,6 @@ public class Store(
     /** When present, only the matching adapter can finish the restored call. */
     public val restoredHostProtocol: String? get() = hostCalls.restored?.participantId
 
-    private val statusState = MutableStateFlow(StoreStatus.Idle)
     internal val gcHeap = GcHeap(this)
     internal val storage = StorageBudget(config.limits, gcHeap.guard)
     private val ownedInstances = mutableListOf<Instance>()
@@ -105,29 +100,6 @@ public class Store(
     internal val code = ExecutionCode()
     internal var stack = ExecutionStack(config.limits, code)
         private set
-    internal var instructionsUntilCheckpoint: Int = config.checkpointInterval
-
-    /**
-     * `SUSP-1` fuel accounting: instead of a second per-instruction counter,
-     * fuel rides the checkpoint countdown. A checkpoint reserves a slice of at
-     * most [StoreConfig.checkpointInterval] instructions, capped by the fuel
-     * that is actually left; the countdown meters that slice at no extra cost,
-     * and the next checkpoint settles what was burned. The cap is what keeps
-     * the accounting exact: the final slice ends on precisely the instruction
-     * that cannot pay.
-     */
-    internal val budgetFuelEnabled: Boolean =
-        config.fuelEnabled && config.instructionCosts == null
-    private var fuelSliceSize: Int = config.checkpointInterval
-    private var unsettledFuelBurn: Long = 0
-
-    /**
-     * True while the countdown has already been decremented for an instruction
-     * that has not executed yet. Such an instruction must stay unpaid: a
-     * snapshot taken here resumes by re-executing it, so charging it now would
-     * bill it twice. The next slice reserves one instruction for it instead.
-     */
-    private var fuelPendingCharge: Boolean = false
 
     internal fun executionContext(callerContext: CoroutineContext): CoroutineContext {
         // A blocking bridge can lose the caller's context. Fail before it waits on its own segment.
@@ -334,12 +306,7 @@ public class Store(
         statusState.value = StoreStatus.Running
         takePendingImport()
         stack.clear()
-        fuelPendingCharge = false
-        if (budgetFuelEnabled) {
-            takeFuelSlice()
-        } else {
-            instructionsUntilCheckpoint = config.checkpointInterval
-        }
+        meter.renew()
         stateRevision++
     }
 
@@ -365,25 +332,18 @@ public class Store(
         return takePendingImport()
     }
 
-    internal fun finishInvocation() {
-        if (budgetFuelEnabled) flushFuelBurn()
-        takePendingImport()
-        stack.clear()
-        running = false
-        clearInvocationCancellation()
-        restoredInstance = null
-        if (!poisoned) statusState.value = StoreStatus.Idle
-        stateRevision++
-    }
+    internal fun finishInvocation() = endInvocation(StoreStatus.Idle)
 
-    internal fun poison() {
-        if (budgetFuelEnabled) flushFuelBurn()
-        statusState.value = StoreStatus.Poisoned
-        running = false
+    internal fun poison() = endInvocation(StoreStatus.Poisoned)
+
+    private fun endInvocation(status: StoreStatus) {
+        meter.publish()
         takePendingImport()
         stack.clear()
+        running = false
         clearInvocationCancellation()
         restoredInstance = null
+        statusState.value = status
         stateRevision++
     }
 
@@ -395,6 +355,7 @@ public class Store(
     }
 
     internal fun enterHostImport(instance: Instance, pending: RuntimePendingImportSnapshot) {
+        meter.publish()
         currentPendingImport = pending
         pendingImportOwner = instance
         statusState.value = StoreStatus.InHostImport
@@ -409,88 +370,22 @@ public class Store(
         if (!poisoned) statusState.value = StoreStatus.Running
     }
 
-    /** Instructions burned but not yet published to the shared counter. */
-    private fun pendingFuelBurn(): Long =
-        unsettledFuelBurn + (fuelSliceSize - instructionsUntilCheckpoint.coerceAtLeast(0))
-
-    /**
-     * Closes the finished slice and reports whether the guest can no longer pay
-     * for the instruction it is about to execute. Repeated calls are
-     * idempotent, so the fast and slow checkpoint paths may both invoke it.
-     */
-    internal fun settleFuelRequiresSlowPath(pendingInstruction: Boolean): Boolean {
-        val remaining = instructionsUntilCheckpoint
-        unsettledFuelBurn += fuelSliceSize - remaining
-        if (pendingInstruction && !fuelPendingCharge) {
-            unsettledFuelBurn--
-            fuelPendingCharge = true
-        }
-        val normalized = remaining.coerceAtLeast(0)
-        instructionsUntilCheckpoint = normalized
-        fuelSliceSize = normalized
-        return controller.fuelValue() - unsettledFuelBurn <= 0
+    /** Return true when the dispatcher must suspend or report exhaustion. */
+    internal fun pollCheckpoint(beforeInstruction: Boolean): Boolean {
+        meter.arrive(beforeInstruction)
+        observeCheckpoint()
+        if (meter.exhausted || controller.pausePending) return true
+        meter.renew(beforeInstruction)
+        return false
     }
 
-    /**
-     * Reserves the next slice, never more than the fuel that is left. An
-     * instruction carried in unpaid takes the first unit of the new slice.
-     */
-    internal fun takeFuelSlice() {
-        val available = (controller.fuelValue() - unsettledFuelBurn).coerceAtLeast(0)
-        fuelSliceSize = minOf(config.checkpointInterval.toLong(), available).toInt()
-        instructionsUntilCheckpoint =
-            if (fuelPendingCharge) fuelSliceSize - 1 else fuelSliceSize
-        fuelPendingCharge = false
-    }
-
-    /** Publishes the pending burn so cross-thread readers observe exact fuel. */
-    private fun flushFuelBurn() {
-        settleFuelRequiresSlowPath(pendingInstruction = false)
-        if (unsettledFuelBurn > 0) {
-            controller.consumeFuel(unsettledFuelBurn)
-            unsettledFuelBurn = 0
-        }
-    }
-
-    /**
-     * Hot path selected once per invocation whenever no cost table is set.
-     *
-     * Keep this to the specified countdown decrement and branch; in
-     * particular it performs no config/fuel load per guest instruction. With
-     * fuel enabled the same countdown also meters the reserved slice.
-     */
-    internal fun beforeUnmeteredInstructionRequiresSlowCheckpoint(
-        forceCheckpoint: Boolean = false,
-    ): Boolean {
-        instructionsUntilCheckpoint--
-        if (!forceCheckpoint && instructionsUntilCheckpoint > 0) return false
-        return checkpointRequiresSlowCheckpoint(pendingInstruction = true)
-    }
-
-    /**
-     * Completes the common no-pause checkpoint path synchronously. Returning
-     * true delegates the uncommon suspending pause path to [checkpoint].
-     */
-    @Suppress("NOTHING_TO_INLINE")
-    internal inline fun checkpointRequiresSlowCheckpoint(pendingInstruction: Boolean): Boolean {
+    private fun observeCheckpoint() {
         if (storeCancellationPending) job.ensureActive()
         if (invocationCancellationPending) invocationJob?.ensureActive()
         config.listener?.let { listener ->
             val frame = stack.frames.lastOrNull()
-            listener.onCheckpoint(
-                this,
-                frame?.functionIndex,
-                frame?.currentInstructionIndex,
-            )
+            listener.onCheckpoint(this, frame?.functionIndex, frame?.currentInstructionIndex)
         }
-        if (budgetFuelEnabled && settleFuelRequiresSlowPath(pendingInstruction)) return true
-        if (controller.pausePending) return true
-        if (budgetFuelEnabled) {
-            takeFuelSlice()
-        } else {
-            instructionsUntilCheckpoint = config.checkpointInterval
-        }
-        return false
     }
 
     internal fun checkPendingCancellation() {
@@ -539,63 +434,39 @@ public class Store(
         invocationJob = null
     }
 
-    internal suspend fun beforeMeteredInstruction(
-        instruction: Instr,
-        forceCheckpoint: Boolean = false,
-    ) {
-        val cost = config.instructionCosts?.cost(instruction) ?: 1L
-        instructionsUntilCheckpoint--
-        val needsFuel = !controller.canPayFuel(cost)
-        if (needsFuel || forceCheckpoint || instructionsUntilCheckpoint <= 0) {
-            checkpoint(handleFuel = needsFuel, requiredFuel = cost)
+    internal suspend fun beforeMeteredInstruction(instruction: Instr, forceCheckpoint: Boolean) {
+        val cost = checkNotNull(meter.costs).cost(instruction)
+        meter.remaining--
+        if (!controller.canPayFuel(cost) || forceCheckpoint || meter.remaining <= 0) {
+            meter.arrive(beforeInstruction = true)
+            observeCheckpoint()
+            awaitCheckpoint(beforeInstruction = true, requiredFuel = cost)
         }
-        check(controller.tryConsumeFuel(cost)) {
-            "fuel became unavailable while the store was coroutine-confined"
-        }
+        check(controller.tryConsumeFuel(cost)) { "fuel became unavailable during guest execution" }
     }
 
-    /**
-     * A fresh, unmetered invocation already has a full countdown. Check
-     * cancellation without allocating a suspending checkpoint continuation
-     * unless an observer, a pause request or fuel needs the full path.
-     */
     internal suspend fun entryCheckpoint() {
-        if (config.fuelEnabled || config.listener != null) return checkpoint(handleFuel = false)
         ensureInvocationActive()
-        if (controller.pausePending) pauseIfRequested()
+        if (config.fuelEnabled || config.listener != null) {
+            if (pollCheckpoint(beforeInstruction = false)) awaitCheckpoint(beforeInstruction = false)
+        } else if (controller.pausePending) {
+            pauseIfRequested()
+        }
     }
 
-    internal suspend fun checkpoint(
-        handleFuel: Boolean,
-        requiredFuel: Long = 1L,
-        listenerAlreadyNotified: Boolean = false,
-        pendingInstruction: Boolean = false,
-    ) {
+    /** Cancellation, fuel and pause take priority in that order. The observer has run once. */
+    internal suspend fun awaitCheckpoint(beforeInstruction: Boolean, requiredFuel: Long = 0L) {
         ensureInvocationActive()
-        val frame = stack.frames.lastOrNull()
-        if (!listenerAlreadyNotified) {
-            config.listener?.onCheckpoint(
-                this,
-                frame?.functionIndex,
-                frame?.currentInstructionIndex,
-            )
+        if (meter.exhausted || requiredFuel > 0 && !controller.canPayFuel(requiredFuel)) {
+            meter.publish()
+            exhaustFuel(stack.frames.lastOrNull(), maxOf(1L, requiredFuel))
         }
 
-        if (budgetFuelEnabled) {
-            if (settleFuelRequiresSlowPath(pendingInstruction)) {
-                flushFuelBurn()
-                exhaustFuel(frame, 1L)
-            }
-        } else if (handleFuel) {
-            exhaustFuel(frame, requiredFuel)
-        }
-
+        // At entry or a backedge, a snapshot will continue *after* this poll.
+        // At a pre-instruction poll it must retry the unpaid instruction instead.
+        if (!beforeInstruction) meter.renew()
         pauseIfRequested()
-        if (budgetFuelEnabled) {
-            takeFuelSlice()
-        } else {
-            instructionsUntilCheckpoint = config.checkpointInterval
-        }
+        if (beforeInstruction) meter.renew(beforeInstruction = true)
     }
 
     // The guest already paid for the call. A new pause before replay must
@@ -610,6 +481,7 @@ public class Store(
 
     private suspend fun pauseIfRequested() {
         if (!controller.pausePending) return
+        meter.publish()
         statusState.value = StoreStatus.Paused
         controller.awaitResume()
         ensureInvocationActive()
@@ -782,7 +654,7 @@ public class Store(
             pendingImport = currentPendingImport,
             hostCall = hostCall,
             fuel = fuel,
-            instructionsUntilCheckpoint = instructionsUntilCheckpoint,
+            instructionsUntilCheckpoint = meter.remaining,
         )
     }
 
@@ -920,15 +792,7 @@ public class Store(
         gcHeap.guard?.valid = false
         currentPendingImport = prepared.pendingImport
         pendingImportOwner = if (currentPendingImport != null) instance else null
-        unsettledFuelBurn = 0
-        fuelPendingCharge = false
-        instructionsUntilCheckpoint =
-            if (budgetFuelEnabled) {
-                minOf(snapshot.instructionsUntilCheckpoint.toLong(), snapshot.fuel).toInt()
-            } else {
-                snapshot.instructionsUntilCheckpoint
-            }
-        fuelSliceSize = instructionsUntilCheckpoint
+        meter.restore(snapshot.instructionsUntilCheckpoint, snapshot.fuel)
         running = false
         restoredInstance = instance
         hostCalls.restored = snapshot.hostCall

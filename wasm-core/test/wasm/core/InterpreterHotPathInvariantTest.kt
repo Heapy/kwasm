@@ -765,7 +765,7 @@ class InterpreterHotPathInvariantTest {
                         checkpoints += Triple(
                             functionIndex,
                             instructionIndex,
-                            store.instructionsUntilCheckpoint,
+                            store.meter.remaining,
                         )
                     }
                 },
@@ -796,7 +796,7 @@ class InterpreterHotPathInvariantTest {
                         checkpoints += Triple(
                             functionIndex,
                             instructionIndex,
-                            store.instructionsUntilCheckpoint,
+                            store.meter.remaining,
                         )
                         if (checkpoints.size == 2) {
                             pauseRequested.complete(store.requestPause())
@@ -862,7 +862,7 @@ class InterpreterHotPathInvariantTest {
                         functionIndex: Int,
                         results: List<Value>,
                     ) {
-                        observedCountdowns += store.instructionsUntilCheckpoint
+                        observedCountdowns += store.meter.remaining
                         if (listenerThrows) throw ListenerFailure()
                     }
                 },
@@ -886,7 +886,7 @@ class InterpreterHotPathInvariantTest {
         }
 
         assertEquals(listOf(5), observedCountdowns)
-        assertEquals(5, store.instructionsUntilCheckpoint)
+        assertEquals(5, store.meter.remaining)
     }
 
     private suspend fun invokeLoopCompareBranchWithPause(

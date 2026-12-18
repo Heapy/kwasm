@@ -76,11 +76,9 @@ public class StoreController internal constructor(initialFuel: Long) {
     /**
      * Fuel remaining as of the last settlement.
      *
-     * Under the default cost table the interpreter reserves a slice of fuel per
-     * checkpoint and settles the burn when that slice ends, so this value is
-     * published at checkpoint granularity rather than per instruction. It is
-     * settled whenever execution parks or finishes. [Store.fuel] additionally
-     * subtracts the burn of a slice that is still in flight.
+     * Unit costs accumulate in the executing coroutine. This flow publishes
+     * the balance before guest suspension, host imports and invocation exit.
+     * [Store.fuel] includes the current slice when read by the execution owner.
      */
     public val fuel: StateFlow<Long> = fuelState.asStateFlow()
 
@@ -124,16 +122,6 @@ public class StoreController internal constructor(initialFuel: Long) {
     }
 
     internal fun fuelValue(): Long = fuelState.value
-
-    /** Settles a burn that was metered by the checkpoint countdown. */
-    internal fun consumeFuel(amount: Long) {
-        if (amount <= 0) return
-        while (true) {
-            val current = fuelState.value
-            val next = if (current <= amount) 0L else current - amount
-            if (fuelState.compareAndSet(current, next)) return
-        }
-    }
 
     internal suspend fun awaitFuel(minimum: Long) {
         fuelState.first { it >= minimum }

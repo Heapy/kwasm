@@ -15,7 +15,7 @@ internal fun branch(store: Store, frame: GuestCallFrame, depth: Int): Boolean {
         ControlKind.Loop -> {
             target.pc = 0
             if (store.config.checkpointMode == CheckpointMode.Enabled) {
-                return store.checkpointRequiresSlowCheckpoint(pendingInstruction = false)
+                return store.pollCheckpoint(beforeInstruction = false)
             }
         }
         ControlKind.Function -> finishFunction(store, frame)

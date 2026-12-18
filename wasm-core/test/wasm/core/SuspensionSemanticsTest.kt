@@ -110,17 +110,17 @@ class SuspensionSemanticsTest {
             val guest = Instance(store, constantModule(), ResolvedImports())
             val result = listOf(Value.I32(7))
             assertEquals(result, guest.invoke("value"))
-            assertEquals(16, store.instructionsUntilCheckpoint)
+            assertEquals(16, store.meter.remaining)
             val pause = store.requestPause()
             val second = async { guest.invoke("value") }
             try {
                 withTimeout(5_000) {
                     pause.awaitPaused()
-                    assertEquals(17, store.instructionsUntilCheckpoint)
+                    assertEquals(17, store.meter.remaining)
                     assertEquals(if (observed) 2 else 0, entries)
                     pause.resume()
                     assertEquals(result, second.await())
-                    assertEquals(16, store.instructionsUntilCheckpoint)
+                    assertEquals(16, store.meter.remaining)
                 }
             } finally {
                 second.cancel()

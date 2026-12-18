@@ -83,7 +83,7 @@ internal suspend fun checkI32Programs(seeds: IntRange) {
             assertContentEquals(memory, guest.memories.single().load(0, 64), "$context mode=$mode")
             assertTrue(guest.store.code.i32.usedWords > 0, "missing plan for $context")
             if (mode == CheckpointMode.Enabled) {
-                assertEquals(observed.store.instructionsUntilCheckpoint, guest.store.instructionsUntilCheckpoint, context)
+                assertEquals(observed.store.meter.remaining, guest.store.meter.remaining, context)
             }
         }
     }

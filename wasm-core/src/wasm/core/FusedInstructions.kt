@@ -113,7 +113,7 @@ internal fun executeFusion(
         // The group fits wholly within this slice. Include the failing member, never its suffix.
         val store = instance.store
         if (store.config.checkpointMode == CheckpointMode.Enabled) {
-            store.instructionsUntilCheckpoint -= control.pc - pc
+            store.meter.remaining -= control.pc - pc
         }
         throw trap
     }

@@ -19,7 +19,7 @@ internal object Interpreter {
 
     /** Suspension stays outside the IR loop, including for dynamically resolved host calls. */
     suspend fun run(store: Store) {
-        val customCosts = store.config.fuelEnabled && !store.budgetFuelEnabled
+        val customCosts = store.meter.costs != null
         val checkpoints = store.config.checkpointMode == CheckpointMode.Enabled
         dispatch@ while (store.stack.frames.isNotEmpty()) {
             val frame = store.stack.frames.last()
@@ -47,7 +47,7 @@ internal object Interpreter {
                     }
                     if (exit == DispatchExit.Source) break
                     paid = exit == DispatchExit.BeforeInstruction
-                    store.checkpoint(handleFuel = false, listenerAlreadyNotified = true, pendingInstruction = paid)
+                    store.awaitCheckpoint(beforeInstruction = paid)
                     // A backedge may have popped the control that issued it.
                     if (!paid) continue@dispatch
                 }
@@ -55,11 +55,13 @@ internal object Interpreter {
             val instruction = control.body[control.pc]
             if (customCosts) {
                 store.beforeMeteredInstruction(instruction, instruction.requiresCallCheckpoint())
-            } else if (checkpoints && store.beforeUnmeteredInstructionRequiresSlowCheckpoint(
-                    forceCheckpoint = instruction.requiresCallCheckpoint(),
-                )
-            ) {
-                store.checkpoint(handleFuel = false, listenerAlreadyNotified = true, pendingInstruction = true)
+            } else if (checkpoints) {
+                store.meter.remaining--
+                if ((store.meter.remaining <= 0 || instruction.requiresCallCheckpoint()) &&
+                    store.pollCheckpoint(beforeInstruction = true)
+                ) {
+                    store.awaitCheckpoint(beforeInstruction = true)
+                }
             }
             control.pc++
             executeInstruction(store, frame, instruction)
@@ -119,14 +121,14 @@ internal object Interpreter {
         val base = frame.localsBase
         val instance = frame.instance
         var pc = control.pc
-        var remaining = if (checkpoints) store.instructionsUntilCheckpoint else 0
+        var remaining = if (checkpoints) store.meter.remaining else 0
         var paid = firstPaid
         val size = body.size
         while (pc < size) {
             val op = ir.operation(body, pc)
             if (op.needsRuntime) {
                 control.pc = pc
-                if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                if (checkpoints) store.meter.remaining = remaining
                 return DispatchExit.Source
             }
             val fusion = fusions?.get(pc)?.toInt() ?: 0
@@ -143,23 +145,23 @@ internal object Interpreter {
                         if (checkpoints) remaining -= count
                         if (outcome == FALL_THROUGH) continue
                         control.pc = pc
-                        if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                        if (checkpoints) store.meter.remaining = remaining
                         check(!branch(store, frame, outcome.toInt()))
                         return DispatchExit.Redispatch
                     }
                 } else {
                     control.pc = pc
-                    if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                    if (checkpoints) store.meter.remaining = remaining
                     if (executeFusion(instance, control, stack, locals, base, scratch, code, pc, fusion)) {
                         pc += count
                         if (checkpoints) remaining -= count
                         if (kind == Fusion.UPDATE_BRANCH) {
                             control.pc = pc
-                            if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                            if (checkpoints) store.meter.remaining = remaining
                             if (branch(store, frame, code[pc - 1].immediate)) return DispatchExit.AfterInstruction
                             if (store.stack.left(frame, control)) return DispatchExit.Redispatch
                             pc = control.pc
-                            if (checkpoints) remaining = store.instructionsUntilCheckpoint
+                            if (checkpoints) remaining = store.meter.remaining
                         }
                         continue
                     }
@@ -173,18 +175,18 @@ internal object Interpreter {
                     remaining--
                     if (op.callCheckpoint || remaining <= 0) {
                         control.pc = pc
-                        store.instructionsUntilCheckpoint = remaining
-                        if (store.checkpointRequiresSlowCheckpoint(pendingInstruction = true)) {
+                        store.meter.remaining = remaining
+                        if (store.pollCheckpoint(beforeInstruction = true)) {
                             return DispatchExit.BeforeInstruction
                         }
-                        remaining = store.instructionsUntilCheckpoint
+                        remaining = store.meter.remaining
                     }
                 }
             }
 
             if (op.changesControl || op.mayTrap) {
                 control.pc = pc + 1
-                if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                if (checkpoints) store.meter.remaining = remaining
             }
             if (op.changesControl) {
                 if (op.callCheckpoint) {
@@ -199,7 +201,7 @@ internal object Interpreter {
                 if (executeIrControl(store, frame, op, body, pc)) return DispatchExit.AfterInstruction
                 if (store.stack.left(frame, control)) return DispatchExit.Redispatch
                 pc = control.pc
-                if (checkpoints) remaining = store.instructionsUntilCheckpoint
+                if (checkpoints) remaining = store.meter.remaining
             } else {
                 executeLinearHotInstruction(stack, locals, base, instance, op, body, pc)
                 pc++
@@ -207,12 +209,12 @@ internal object Interpreter {
             if (canonicalizeNaNs) stack.canonicalizeTopNaN()
             if (stack.size > maxSlots) {
                 control.pc = pc
-                if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                if (checkpoints) store.meter.remaining = remaining
                 store.stack.ensureValueLimit()
             }
         }
         control.pc = pc
-        if (checkpoints) store.instructionsUntilCheckpoint = remaining
+        if (checkpoints) store.meter.remaining = remaining
         finishControl(store, frame, control)
         return DispatchExit.Redispatch
     }
@@ -332,7 +334,7 @@ internal object Interpreter {
             is Br, is BrIf, is BrTable, is BrOnNull, is BrOnNonNull, is BrOnCast -> {
                 val control = frame.controls.last()
                 if (executeIrControl(store, frame, lower(instruction), control.body, control.pc - 1)) {
-                    store.checkpoint(handleFuel = false, listenerAlreadyNotified = true)
+                    store.awaitCheckpoint(beforeInstruction = false)
                 }
             }
             is CallSite -> {
@@ -363,7 +365,7 @@ internal object Interpreter {
             }
             is Throw, ThrowRef, is Rethrow -> {
                 if (dispatchGuestException(store, frame, lower(instruction))) {
-                    store.checkpoint(handleFuel = false, listenerAlreadyNotified = true)
+                    store.awaitCheckpoint(beforeInstruction = false)
                 }
             }
             is RefCheck, is Gc -> {

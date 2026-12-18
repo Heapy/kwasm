@@ -50,7 +50,7 @@ internal class I32Program(
         )
         if (depthLimit < 1) return false
         val enabled = store.config.checkpointMode == CheckpointMode.Enabled
-        if (enabled && (checkedDepth == 0 || store.instructionsUntilCheckpoint <= frameCost)) return false
+        if (enabled && (checkedDepth == 0 || store.meter.remaining <= frameCost)) return false
         for (i in 0 until locals) slots[i] = store.stack.locals.getI32(frame.localsBase + i)
         val memory = if (usesMemory) frame.instance.memories[0] else null
         if (!recursive && !usesMemory) return runArithmetic(store, frame, enabled)
@@ -95,7 +95,7 @@ internal class I32Program(
         val callers = callers
         val signals = store.controller.signals
         val interval = store.config.checkpointInterval
-        var charged = interval - store.instructionsUntilCheckpoint
+        var charged = interval - store.meter.remaining
         var pc = 0
         var base = 0
         var depth = 0
@@ -141,7 +141,7 @@ internal class I32Program(
                     }
                     for (i in 0 until locals) store.stack.locals.setI32(frame.localsBase + i, slots[i])
                     if (checkpoints) {
-                        store.instructionsUntilCheckpoint = interval - (charged + (word shr I32Op.COST_SHIFT))
+                        store.meter.remaining = interval - (charged + (word shr I32Op.COST_SHIFT))
                     }
                     return true
                 }
@@ -160,7 +160,7 @@ internal class I32Program(
                     if (checkpoints) charged += word shr I32Op.COST_SHIFT
                     if (!calls || depth == 0) {
                         store.stack.values.addLastI32(result)
-                        if (checkpoints) store.instructionsUntilCheckpoint = interval - charged
+                        if (checkpoints) store.meter.remaining = interval - charged
                         return true
                     }
                     val caller = callers[--depth]
@@ -282,7 +282,7 @@ internal class I32Program(
         pc: Int,
         remaining: Int,
     ): Boolean {
-        if (store.config.checkpointMode == CheckpointMode.Enabled) store.instructionsUntilCheckpoint = remaining
+        if (store.config.checkpointMode == CheckpointMode.Enabled) store.meter.remaining = remaining
         for (level in 0..depth) {
             val active = level == depth
             val site = sites[if (active) pc else callers[level]]
