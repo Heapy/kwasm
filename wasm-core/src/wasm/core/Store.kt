@@ -508,8 +508,8 @@ public class Store(
         CodeCacheStats(
             plannedBodies = linearCodePlanner.plannedBodies,
             planBytes = linearCodePlanner.plannedInstructions,
-            packedBodies = linearCodePlanner.packedBodies,
-            packedBytes = linearCodePlanner.packedInstructions * Long.SIZE_BYTES,
+            irBodies = linearCodePlanner.irBodies,
+            irBytes = linearCodePlanner.irInstructions * Long.SIZE_BYTES,
             i32Candidates = i32Plans.attempts,
             i32Programs = i32Plans.programs,
             i32ProgramAndScratchBytes = i32Plans.usedWords * Int.SIZE_BYTES,

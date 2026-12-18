@@ -3,14 +3,16 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.BodyId
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.ir.ExecutableBody
+import io.heapy.kwasm.ir.isIrCandidate
 
 /** Counts and primitive array payload sizes. All caches are local to one [Store]. */
 @ExperimentalKwasmApi
 public data class CodeCacheStats(
     public val plannedBodies: Int,
     public val planBytes: Int,
-    public val packedBodies: Int,
-    public val packedBytes: Int,
+    public val irBodies: Int,
+    public val irBytes: Int,
     public val i32Candidates: Int,
     public val i32Programs: Int,
     public val i32ProgramAndScratchBytes: Int,
@@ -18,14 +20,14 @@ public data class CodeCacheStats(
 
 /** Store-local decisions. Ineligible bodies need no extra cache entries. */
 internal class BodyPlan(
-    val packedInstructions: LongArray?,
+    val ir: ExecutableBody?,
     val plan: ByteArray,
 ) {
     var checkedI32 = false
     var i32: I32Program? = null
 }
 
-internal class PackedLinearCodeBudget(
+internal class IrBudget(
     private val maxInstructions: Int,
     private val maxBodies: Int,
 ) {
@@ -51,7 +53,7 @@ internal class PackedLinearCodeBudget(
 
 internal val EMPTY_BODY_PLAN: BodyPlan = BodyPlan(null, ByteArray(0))
 
-/** Bound the byte-per-instruction plan separately from the optional packed words. */
+/** Bound the byte-per-instruction plan separately from the optional IR words. */
 internal const val MAX_PLAN_INSTRUCTIONS_PER_STORE: Int = 1_048_576
 internal const val MAX_PLANNED_BODIES_PER_STORE: Int = 16_384
 
@@ -63,9 +65,9 @@ internal class LinearCodePlanner(
     private val maxInstructions: Int = MAX_PLAN_INSTRUCTIONS_PER_STORE,
     private val maxBodies: Int = MAX_PLANNED_BODIES_PER_STORE,
 ) {
-    private val budget = PackedLinearCodeBudget(
-        maxInstructions = MAX_PACKED_LINEAR_INSTRUCTIONS_PER_STORE,
-        maxBodies = MAX_PACKED_LINEAR_BODIES_PER_STORE,
+    private val budget = IrBudget(
+        maxInstructions = MAX_IR_INSTRUCTIONS_PER_STORE,
+        maxBodies = MAX_IR_BODIES_PER_STORE,
     )
     private val plans = mutableMapOf<BodyId, BodyPlan>()
     private var lastId: BodyId? = null
@@ -73,8 +75,8 @@ internal class LinearCodePlanner(
     var plannedInstructions: Int = 0
         private set
     val plannedBodies: Int get() = plans.size
-    val packedInstructions: Int get() = budget.usedInstructions
-    val packedBodies: Int get() = budget.usedBodies
+    val irInstructions: Int get() = budget.usedInstructions
+    val irBodies: Int get() = budget.usedBodies
 
     fun planFor(body: List<Instr>): BodyPlan {
         if (body.isEmpty()) return EMPTY_BODY_PLAN
@@ -94,12 +96,12 @@ internal class LinearCodePlanner(
         return code
     }
 
-    private fun build(body: List<Instr>): BodyPlan {
+    private fun build(body: FrozenInstructions): BodyPlan {
         val plan = ByteArray(body.size)
-        var linearHotInstructionCount = 0
+        var candidateCount = 0
         for (index in body.indices) {
             val first = body[index]
-            if (first.opcode.isLinearHotDispatchOpcode()) linearHotInstructionCount++
+            if (first.isIrCandidate()) candidateCount++
             val second = body.getOrNull(index + 1)
             val third = body.getOrNull(index + 2)
             if (
@@ -214,25 +216,19 @@ internal class LinearCodePlanner(
                 }
             }
         }
-        val packedInstructions =
-            if (
-                body.shouldPackLinearHotInstructions(linearHotInstructionCount) &&
-                budget.tryReserve(body.size)
-            ) {
-                LongArray(body.size) { index -> body[index].packLinearHotInstruction() }
-            } else {
-                null
-            }
-        return BodyPlan(packedInstructions, plan)
+        val ir = if (body.shouldLower(candidateCount) && budget.tryReserve(body.size)) {
+            ExecutableBody(body)
+        } else null
+        return BodyPlan(ir, plan)
     }
 }
 
-internal const val MAX_PACKED_LINEAR_BODY_INSTRUCTIONS: Int = 65_536
+internal const val MAX_IR_BODY_INSTRUCTIONS: Int = 65_536
 // LongArray payload: at most 512 KiB per body and 2 MiB per Store. The body
 // limit also bounds the aggregate array-header overhead for tiny functions.
-internal const val MAX_PACKED_LINEAR_INSTRUCTIONS_PER_STORE: Int = 262_144
-internal const val MAX_PACKED_LINEAR_BODIES_PER_STORE: Int = 4_096
-private const val PACKED_LINEAR_HOT_DENSITY_DENOMINATOR: Int = 8
+internal const val MAX_IR_INSTRUCTIONS_PER_STORE: Int = 262_144
+internal const val MAX_IR_BODIES_PER_STORE: Int = 4_096
+private const val IR_DENSITY_DENOMINATOR: Int = 8
 
 internal const val MAX_LINEAR_I32_EXPRESSION_DEPTH: Int = 8
 internal const val LINEAR_PLAN_I32_EXPRESSION_OFFSET: Int = 16
@@ -261,28 +257,12 @@ internal const val LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY: Byte = 6
 internal const val LINEAR_PLAN_LOCAL_I32_LOAD: Byte = 7
 internal const val LINEAR_PLAN_LOCAL_I32_LOAD_LOAD: Byte = 8
 
-private fun Instr.packLinearHotInstruction(): Long {
-    val immediate = when (this) {
-        is Instr.FcIndex -> index
-        is Instr.I32Const -> value
-        else -> 0
-    }
-    return (immediate.toLong() shl 32) or opcode.toUInt().toLong()
-}
-
-private fun Int.isLinearHotDispatchOpcode(): Boolean =
-    this in 0x20..0x26 ||
-        this in 0x28..0xC4 ||
-        this in 0x02..0x04 ||
-        this in 0x0C..0x10 ||
-        this in 0x1A..0x1C
-
-private fun List<Instr>.shouldPackLinearHotInstructions(hotInstructionCount: Int): Boolean =
-    size <= MAX_PACKED_LINEAR_BODY_INSTRUCTIONS &&
-        hotInstructionCount > 0 &&
+private fun List<Instr>.shouldLower(candidateCount: Int): Boolean =
+    size <= MAX_IR_BODY_INSTRUCTIONS &&
+        candidateCount > 0 &&
         (
-            size <= PACKED_LINEAR_HOT_DENSITY_DENOMINATOR ||
-                hotInstructionCount * PACKED_LINEAR_HOT_DENSITY_DENOMINATOR >= size
+            size <= IR_DENSITY_DENOMINATOR ||
+                candidateCount * IR_DENSITY_DENOMINATOR >= size
         )
 
 private fun Int.isPlannedI32Binary(): Boolean =

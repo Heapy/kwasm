@@ -1,0 +1,97 @@
+package io.heapy.kwasm.ir
+
+import io.heapy.kwasm.binary.BodyId
+import io.heapy.kwasm.binary.FrozenInstructions
+import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.numericSignature
+import kotlin.jvm.JvmInline
+
+/**
+ * One immutable word per source instruction. The array index is the guest PC, including
+ * at runtime exits. Wide constants, block types, child bodies and branch tables borrow
+ * the frozen source at that PC. No entry contains an instance or a host address.
+ */
+internal class ExecutableBody(source: FrozenInstructions) {
+    val id: BodyId = source.id
+    private val words = LongArray(source.size) { lower(source[it]).bits }
+    val size: Int get() = words.size
+    operator fun get(pc: Int): IrInstruction = IrInstruction(words[pc])
+}
+
+/** Uncached bodies use the identical lowering rules without allocating a code array. */
+internal fun ExecutableBody?.operation(source: List<Instr>, pc: Int): IrInstruction =
+    if (this == null) lower(source[pc]) else this[pc]
+
+private const val RUNTIME = 1 shl 16
+private const val CONTROL = 1 shl 17
+private const val CALL = 1 shl 18
+private const val TRAP = 1 shl 19
+private const val MEMORY_SHIFT = 20
+
+/**
+ * The low half holds a 16-bit operation, effects and a 12-bit memory index.
+ * The high half is a signed literal, raw float bits, an index or an unsigned offset.
+ * A runtime exit always precedes the source instruction, including its fuel charge.
+ */
+@JvmInline
+internal value class IrInstruction(val bits: Long) {
+    val opcode: Int get() = bits.toInt() and 0xFFFF
+    val needsRuntime: Boolean get() = bits.toInt() and RUNTIME != 0
+    val changesControl: Boolean get() = bits.toInt() and CONTROL != 0
+    val callCheckpoint: Boolean get() = bits.toInt() and CALL != 0
+    val mayTrap: Boolean get() = bits.toInt() and TRAP != 0
+    val immediate: Int get() = (bits shr 32).toInt()
+    val memoryIndex: Int get() = bits.toInt() ushr MEMORY_SHIFT
+    val offset: ULong get() = (bits ushr 32).toULong()
+}
+
+private val scalarEffects = IntArray(256) { opcode ->
+    when (opcode) {
+        in 0x02..0x04, in 0x0C..0x0F -> CONTROL
+        0x10 -> CONTROL or CALL or TRAP
+        in 0x11..0x15 -> RUNTIME or CONTROL or CALL or TRAP
+        in 0x1A..0x1C, in 0x20..0x24, in 0x41..0x44, in 0xD0..0xD3, 0xFC -> 0
+        in 0x25..0x26, in 0x28..0x40, 0xD4 -> TRAP
+        in 0x45..0xC4 -> if (numericSignature(opcode)!!.mayTrap) TRAP else 0
+        else -> RUNTIME or TRAP
+    }
+}
+
+private fun effects(opcode: Int): Int = when {
+    opcode in 0..255 -> scalarEffects[opcode]
+    opcode in 0x01FC..0x07FC && opcode and 255 == 0xFC -> 0
+    else -> RUNTIME or TRAP
+}
+
+internal fun Instr.requiresCallCheckpoint(): Boolean = effects(opcode) and CALL != 0
+internal fun Instr.isIrCandidate(): Boolean = effects(opcode) and RUNTIME == 0
+
+internal fun lower(instruction: Instr): IrInstruction {
+    val opcode = instruction.opcode
+    val effects = effects(opcode)
+    if (effects and RUNTIME != 0) return IrInstruction(effects.toLong())
+    val immediate = when (instruction) {
+        is Instr.FcIndex -> instruction.index
+        is Instr.I32Const -> instruction.value
+        is Instr.F32Const -> instruction.value.toRawBits()
+        is Instr.Call -> instruction.funcIndex
+        is Instr.Br -> instruction.depth
+        is Instr.BrIf -> instruction.depth
+        is Instr.Drop -> instruction.n
+        is Instr.RefFunc -> instruction.funcIndex
+        is Instr.MemorySizeAt -> instruction.memoryIndex
+        is Instr.MemoryGrowAt -> instruction.memoryIndex
+        is Instr.Load -> return memoryWord(opcode, instruction.memoryIndex, instruction.offset)
+        is Instr.Store -> return memoryWord(opcode, instruction.memoryIndex, instruction.offset)
+        else -> 0
+    }
+    return IrInstruction((immediate.toLong() shl 32) or (opcode or effects).toLong())
+}
+
+private fun memoryWord(opcode: Int, memory: Int, offset: ULong): IrInstruction {
+    if (memory !in 0..0xFFF || offset > UInt.MAX_VALUE.toULong()) {
+        return IrInstruction((RUNTIME or TRAP).toLong())
+    }
+    val descriptor = opcode or TRAP or (memory shl MEMORY_SHIFT)
+    return IrInstruction((offset.toLong() shl 32) or descriptor.toUInt().toLong())
+}

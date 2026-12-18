@@ -42,7 +42,7 @@ import kotlinx.coroutines.withTimeout
 
 class InterpreterHotPathInvariantTest {
     @Test
-    fun signedI32ImmediateRoundTripsThroughPackedExecution(): Unit = runBlocking {
+    fun signedI32ImmediateRoundTripsThroughIrExecution(): Unit = runBlocking {
         val body = listOf<Instr>(I32Const(Int.MIN_VALUE))
         val store = Store()
         val module = moduleReturning(body)
@@ -50,8 +50,8 @@ class InterpreterHotPathInvariantTest {
         val storedBody = module.functions.single().body
 
         val hotCode = store.bodyPlan(storedBody)
-        val packedInstructions = assertNotNull(hotCode.packedInstructions)
-        assertEquals(Int.MIN_VALUE, (packedInstructions.single() shr 32).toInt())
+        val ir = assertNotNull(hotCode.ir)
+        assertEquals(Int.MIN_VALUE, ir[0].immediate)
         assertEquals(listOf(Value.I32(Int.MIN_VALUE)), instance.invoke("value"))
     }
 
@@ -71,10 +71,10 @@ class InterpreterHotPathInvariantTest {
         assertTrue(first === cached)
         assertTrue(first !== equalButDistinct)
         assertTrue(first === firstAfterOtherBody)
-        assertContentEquals(
-            assertNotNull(first.packedInstructions),
-            assertNotNull(equalButDistinct.packedInstructions),
-        )
+        val firstIr = assertNotNull(first.ir)
+        val secondIr = assertNotNull(equalButDistinct.ir)
+        assertTrue(firstIr.id !== secondIr.id)
+        body.indices.forEach { assertEquals(firstIr[it], secondIr[it]) }
         assertContentEquals(first.plan, equalButDistinct.plan)
         assertHotCodeIsAligned(body, first)
         assertHotCodeIsAligned(equalBody, equalButDistinct)
@@ -127,8 +127,8 @@ class InterpreterHotPathInvariantTest {
         assertSame(first, planner.planFor(body))
         assertEquals(2, planner.plannedBodies)
         assertEquals(2, planner.plannedInstructions)
-        assertEquals(1, planner.packedBodies)
-        assertEquals(1, planner.packedInstructions)
+        assertEquals(1, planner.irBodies)
+        assertEquals(1, planner.irInstructions)
     }
 
     @Test
@@ -163,8 +163,8 @@ class InterpreterHotPathInvariantTest {
     }
 
     @Test
-    fun packedInstructionBudgetRejectsOverflowWithoutOvercommitting() {
-        val budget = PackedLinearCodeBudget(maxInstructions = 3, maxBodies = 2)
+    fun irBudgetRejectsOverflowWithoutOvercommitting() {
+        val budget = IrBudget(maxInstructions = 3, maxBodies = 2)
 
         assertTrue(budget.tryReserve(2))
         assertEquals(2, budget.usedInstructions)
@@ -181,19 +181,19 @@ class InterpreterHotPathInvariantTest {
     @Test
     fun storeStopsPackingAfterItsInstructionBudgetIsExhausted() {
         val store = Store()
-        repeat(MAX_PACKED_LINEAR_INSTRUCTIONS_PER_STORE / MAX_PACKED_LINEAR_BODY_INSTRUCTIONS) {
-            val body = List<Instr>(MAX_PACKED_LINEAR_BODY_INSTRUCTIONS) { I32Const(it) }
-            assertNotNull(store.bodyPlan(freezeInstructions(body)).packedInstructions)
+        repeat(MAX_IR_INSTRUCTIONS_PER_STORE / MAX_IR_BODY_INSTRUCTIONS) {
+            val body = List<Instr>(MAX_IR_BODY_INSTRUCTIONS) { I32Const(it) }
+            assertNotNull(store.bodyPlan(freezeInstructions(body)).ir)
         }
-        val overflowBody = List<Instr>(MAX_PACKED_LINEAR_BODY_INSTRUCTIONS) { I32Const(it) }
+        val overflowBody = List<Instr>(MAX_IR_BODY_INSTRUCTIONS) { I32Const(it) }
 
-        assertNull(store.bodyPlan(freezeInstructions(overflowBody)).packedInstructions)
+        assertNull(store.bodyPlan(freezeInstructions(overflowBody)).ir)
     }
 
     @Test
     fun oversizedHotBodyFallsBackToInstructions(): Unit = runBlocking {
-        val body = buildList(MAX_PACKED_LINEAR_BODY_INSTRUCTIONS + 1) {
-            repeat(MAX_PACKED_LINEAR_BODY_INSTRUCTIONS / 2) {
+        val body = buildList(MAX_IR_BODY_INSTRUCTIONS + 1) {
+            repeat(MAX_IR_BODY_INSTRUCTIONS / 2) {
                 add(I32Const(0))
                 add(Instr.Drop())
             }
@@ -204,7 +204,7 @@ class InterpreterHotPathInvariantTest {
 
         for (mode in CheckpointMode.entries) {
             val store = Store(StoreConfig(checkpointMode = mode))
-            assertNull(store.bodyPlan(storedBody).packedInstructions)
+            assertNull(store.bodyPlan(storedBody).ir)
             assertEquals(
                 listOf(Value.I32(7)),
                 Instance(store, module, ResolvedImports()).invoke("value"),
@@ -213,7 +213,7 @@ class InterpreterHotPathInvariantTest {
     }
 
     @Test
-    fun sparseBodyExecutesWithoutPackedInstructions(): Unit = runBlocking {
+    fun sparseBodyExecutesWithoutCachedIr(): Unit = runBlocking {
         val module = moduleReturning(
             List<Instr>(80) { index ->
                 if (index == 0) I32Const(7) else Instr.Nop
@@ -223,7 +223,7 @@ class InterpreterHotPathInvariantTest {
 
         for (mode in CheckpointMode.entries) {
             val store = Store(StoreConfig(checkpointMode = mode))
-            assertNull(store.bodyPlan(body).packedInstructions)
+            assertNull(store.bodyPlan(body).ir)
             assertEquals(
                 listOf(Value.I32(7)),
                 Instance(store, module, ResolvedImports()).invoke("value"),
@@ -232,7 +232,7 @@ class InterpreterHotPathInvariantTest {
     }
 
     @Test
-    fun packingDensityIncludesTheOneEighthBoundary() {
+    fun loweringDensityIncludesTheOneEighthBoundary() {
         val atBoundary = List<Instr>(16) { index ->
             if (index < 2) I32Const(index) else Instr.Nop
         }
@@ -240,8 +240,8 @@ class InterpreterHotPathInvariantTest {
             if (index < 2) I32Const(index) else Instr.Nop
         }
 
-        assertNotNull(Store().bodyPlan(freezeInstructions(atBoundary)).packedInstructions)
-        assertNull(Store().bodyPlan(freezeInstructions(belowBoundary)).packedInstructions)
+        assertNotNull(Store().bodyPlan(freezeInstructions(atBoundary)).ir)
+        assertNull(Store().bodyPlan(freezeInstructions(belowBoundary)).ir)
     }
 
     @Test
@@ -692,11 +692,11 @@ class InterpreterHotPathInvariantTest {
     }
 
     private fun assertHotCodeIsAligned(body: List<Instr>, hotCode: BodyPlan) {
-        val packedInstructions = assertNotNull(hotCode.packedInstructions)
-        assertEquals(body.size, packedInstructions.size)
+        val ir = assertNotNull(hotCode.ir)
+        assertEquals(body.size, ir.size)
         assertEquals(body.size, hotCode.plan.size)
         body.indices.forEach { index ->
-            assertEquals(body[index].opcode, packedInstructions[index].toInt())
+            assertEquals(body[index].opcode, ir[index].opcode)
         }
         assertEquals(
             LINEAR_PLAN_I32_EXPRESSION_OFFSET + body.size,

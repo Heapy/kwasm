@@ -1,0 +1,130 @@
+package io.heapy.kwasm
+
+import io.heapy.kwasm.binary.FrozenInstructions
+import io.heapy.kwasm.binary.FuncType
+import io.heapy.kwasm.binary.Function
+import io.heapy.kwasm.binary.HeapType
+import io.heapy.kwasm.binary.IndexType
+import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.Limits
+import io.heapy.kwasm.binary.Memory
+import io.heapy.kwasm.binary.MemoryType
+import io.heapy.kwasm.binary.ModuleBuilder
+import io.heapy.kwasm.binary.ModuleValidator
+import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.ir.ExecutableBody
+import io.heapy.kwasm.ir.lower
+import io.heapy.kwasm.ir.operation
+import io.heapy.kwasm.ir.requiresCallCheckpoint
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+
+class ExecutableBodyTest {
+    @Test
+    fun cachedAndOnDemandLoweringAgreeAtEachSourcePc() {
+        val nan = Float.fromBits(0xFFC12345u.toInt())
+        val source = FrozenInstructions.Builder().freeze(listOf(
+            Instr.I32Const(Int.MIN_VALUE), Instr.F32Const(nan), Instr.BrIf(4), Instr.Call(91),
+            Instr.Load(0x28, 2, UInt.MAX_VALUE, 4095), Instr.Store(0x38, 2, 0x80000000u, 32),
+            Instr.Simple(0x6C), Instr.Simple(0x6D), Instr.RefAsNonNull,
+            Instr.Gc(0), Instr.FcIndex(0x0FFC, 0), Instr.FcIndex(0x07FC, 0),
+        ))
+        val ir = ExecutableBody(source)
+        assertSame(source.id, ir.id)
+        assertEquals(source.size, ir.size)
+        for (pc in source.indices) {
+            assertEquals(ir[pc], null.operation(source, pc))
+            if (!ir[pc].needsRuntime) assertEquals(source[pc].opcode, ir[pc].opcode)
+        }
+        assertEquals(Int.MIN_VALUE, ir[0].immediate)
+        assertEquals(nan.toRawBits(), ir[1].immediate)
+        assertTrue(ir[2].changesControl)
+        assertEquals(4, ir[2].immediate)
+        assertEquals(91, ir[3].immediate)
+        assertEquals(4095, ir[4].memoryIndex)
+        assertEquals(UInt.MAX_VALUE.toULong(), ir[4].offset)
+        assertEquals(32, ir[5].memoryIndex)
+        assertEquals(0x80000000uL, ir[5].offset)
+        assertFalse(ir[6].mayTrap)
+        assertTrue(ir[7].mayTrap)
+        assertTrue(ir[8].mayTrap)
+        assertTrue(ir[9].needsRuntime)
+        assertTrue(ir[10].needsRuntime)
+        assertFalse(ir[11].needsRuntime)
+    }
+
+    @Test
+    fun onlyDirectCallsCanStayInTheIrLoopAndAllCallsCheckpoint() {
+        val calls = listOf(
+            Instr.Call(21), Instr.CallIndirect(2, 1), Instr.ReturnCall(21),
+            Instr.ReturnCallIndirect(2, 1), Instr.CallRef(2), Instr.ReturnCallRef(2),
+        )
+        for (call in calls) {
+            val op = lower(call)
+            assertTrue(op.callCheckpoint && call.requiresCallCheckpoint())
+            assertTrue(op.changesControl)
+            assertEquals(call !is Instr.Call, op.needsRuntime)
+        }
+        assertFalse(lower(Instr.Br(0)).callCheckpoint)
+    }
+
+    @Test
+    fun wideOperandsExitBeforeTheAccessAndRetainTheTrapLocation(): Unit = runBlocking {
+        assertTrue(lower(Instr.Store(0x36, 0, 0uL, 4096)).needsRuntime)
+        assertTrue(lower(Instr.Plain(0x1_006A)).needsRuntime)
+        val load = Instr.Load(0x28, 2, 1uL shl 32)
+        assertTrue(lower(load).needsRuntime)
+        val module = ModuleBuilder().apply {
+            memories += Memory(MemoryType(Limits(1u, null, indexType = IndexType.I64)))
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            functions += Function(0, emptyList(), listOf(Instr.I64Const(0L), load))
+        }.build(ByteArray(0)).also(ModuleValidator::validate)
+        for (config in dispatchModes) {
+            val store = Store(config)
+            try {
+                val guest = Instance(store, module, ResolvedImports())
+                val trap = assertFailsWith<ExecutionTrap> { guest.invokeFunction(0) }
+                assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, trap.kind)
+                assertEquals(1, trap.guestStack.single().instructionIndex)
+            } finally {
+                store.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun referenceAndMemoryOperationsAcrossRuntimeExitsConsumeEachSourceInstructionOnce(): Unit = runBlocking {
+        val body = listOf(
+            Instr.RefNull(HeapType.Extern), Instr.RefIsNull, Instr.Drop(),
+            Instr.I32Const(8), Instr.I32Const(42), Instr.Store(0x36, 2, 8u, 1),
+            Instr.I32Const(0), Instr.I32Const(16), Instr.I32Const(4), Instr.MemoryCopy(0, 1),
+            Instr.I32Const(0), Instr.Load(0x28, 2, 0u),
+        )
+        val module = ModuleBuilder().apply {
+            repeat(2) { memories += Memory(MemoryType(Limits(1u, null))) }
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            functions += Function(0, emptyList(), body)
+        }.build(ByteArray(0)).also(ModuleValidator::validate)
+        for (config in dispatchModes) {
+            val store = Store(config)
+            try {
+                val guest = Instance(store, module, ResolvedImports())
+                assertEquals(listOf(Value.I32(42)), guest.invokeFunction(0))
+                assertEquals(config.initialFuel - body.size, store.fuel)
+            } finally {
+                store.cancel()
+            }
+        }
+    }
+
+    private val dispatchModes = listOf(
+        StoreConfig(fuelEnabled = true, initialFuel = 100),
+        StoreConfig(fuelEnabled = true, initialFuel = 100, checkpointInterval = 1),
+        StoreConfig(fuelEnabled = true, initialFuel = 100, instructionCosts = InstructionCostTable { 1L }),
+    )
+}

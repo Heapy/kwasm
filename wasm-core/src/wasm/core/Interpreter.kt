@@ -12,7 +12,9 @@ import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.functionTypeMatches
-import io.heapy.kwasm.binary.numericSignature
+import io.heapy.kwasm.ir.IrInstruction
+import io.heapy.kwasm.ir.operation
+import io.heapy.kwasm.ir.requiresCallCheckpoint
 import kotlin.math.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
@@ -27,12 +29,6 @@ private const val PLANNED_COMPARE_BRANCH_INSTRUCTION_COUNT: Int = 4
  * are heap data owned by [Store]. Guest calls never recurse on the host stack.
  */
 internal object Interpreter {
-    private enum class FastInstructionResult {
-        Handled,
-        NotHandled,
-        RequiresSlowCheckpoint,
-    }
-
     private enum class LinearHotLoopResult {
         Complete,
         RequiresSlowCheckpointBeforeInstruction,
@@ -180,41 +176,14 @@ internal object Interpreter {
         }
     }
 
-    /**
-     * Per-instruction metered loop, selected only when a custom
-     * [io.heapy.kwasm.InstructionCostTable] makes the checkpoint countdown
-     * unable to represent fuel. Budgeted fuel runs on [runUnmetered].
-     */
-    /**
-     * Shared dispatch tail of the three control loops. The loops differ only in
-     * how they reach an instruction; once they have one, they all take the fast
-     * path, fall back to the general executor, honour a slow checkpoint, and
-     * settle a guest exception the same way.
-     */
+    /** Source interpreter for metering, uncached bodies and exits from the IR loop. */
     private suspend inline fun dispatchInstruction(
         store: Store,
         frame: GuestCallFrame,
         instruction: Instr,
     ) {
         try {
-            when (
-                executeNonSuspendingHotInstruction(
-                    store,
-                    frame,
-                    instruction,
-                    frame.instance,
-                    store.valueStack,
-                )
-            ) {
-                FastInstructionResult.Handled -> Unit
-                FastInstructionResult.NotHandled ->
-                    executeInstruction(store, frame, instruction)
-                FastInstructionResult.RequiresSlowCheckpoint ->
-                    store.checkpoint(
-                        handleFuel = false,
-                        listenerAlreadyNotified = true,
-                    )
-            }
+            executeInstruction(store, frame, instruction)
         } catch (thrown: GuestThrown) {
             if (!handleGuestException(store, thrown.exception)) {
                 throw UncaughtWasmException(thrown.exception)
@@ -224,6 +193,7 @@ internal object Interpreter {
         store.ensureValueStackLimit()
     }
 
+    /** Custom costs require the full source instruction. Unit fuel uses the checkpoint countdown. */
     private suspend fun runMetered(store: Store) {
         while (store.frames.isNotEmpty()) {
             val frame = store.frames.last()
@@ -261,7 +231,7 @@ internal object Interpreter {
         val bodySize = body.size
         val bodyPlan = control.bodyPlan
         val plan = bodyPlan.plan
-        val packedInstructions = bodyPlan.packedInstructions
+        val ir = bodyPlan.ir
         val stack = store.valueStack
         val locals = store.localStack
         val i32ExpressionScratch = store.i32ExpressionScratch
@@ -269,29 +239,10 @@ internal object Interpreter {
         val instance = frame.instance
         var pc = control.pc
         while (pc < bodySize) {
-            val instruction = if (packedInstructions == null) body[pc] else null
-            val packedInstruction =
-                if (packedInstructions == null) 0L else packedInstructions[pc]
-            val opcode = instruction?.opcode ?: packedInstruction.toInt()
+            val op = ir.operation(body, pc)
             if (
-                opcode !in 0x20..0x26 &&
-                opcode !in 0x28..0xC4 &&
-                opcode !in 0x02..0x04 &&
-                opcode != 0x0E &&
-                opcode != 0x0F &&
-                opcode != 0x10 &&
-                opcode != 0x0C &&
-                opcode != 0x0D &&
-                opcode != 0x1A &&
-                opcode != 0x1B &&
-                opcode != 0x1C
-            ) {
-                control.pc = pc
-                return
-            }
-            if (
-                opcode == 0x10 &&
-                instance.isImportedFunction((body[pc] as Call).funcIndex)
+                op.needsRuntime ||
+                op.callCheckpoint && instance.isImportedFunction(op.immediate)
             ) {
                 control.pc = pc
                 return
@@ -368,18 +319,9 @@ internal object Interpreter {
                 }
             }
             val nextPc = pc + 1
-            if (
-                opcode in 0x02..0x04 ||
-                opcode in 0x0C..0x10
-            ) {
+            if (op.changesControl) {
                 control.pc = nextPc
-                executeNonSuspendingHotInstruction(
-                    store,
-                    frame,
-                    instruction ?: body[pc],
-                    instance,
-                    stack,
-                )
+                executeIrControl(store, frame, op, body, pc)
                 if (
                     store.frames.lastOrNull() !== frame ||
                     frame.controls.lastOrNull() !== control
@@ -388,17 +330,13 @@ internal object Interpreter {
                 }
                 pc = control.pc
             } else {
-                if (linearHotInstructionMayTrap(opcode)) control.pc = nextPc
+                if (op.mayTrap) control.pc = nextPc
                 executeLinearHotInstruction(
-                    store,
-                    frame,
                     stack,
                     locals,
                     localsBase,
                     instance,
-                    opcode,
-                    instruction?.linearHotImmediate()
-                        ?: (packedInstruction shr 32).toInt(),
+                    op,
                     body,
                     pc,
                 )
@@ -431,7 +369,7 @@ internal object Interpreter {
         val bodySize = body.size
         val bodyPlan = control.bodyPlan
         val plan = bodyPlan.plan
-        val packedInstructions = bodyPlan.packedInstructions
+        val ir = bodyPlan.ir
         val stack = store.valueStack
         val locals = store.localStack
         val i32ExpressionScratch = store.i32ExpressionScratch
@@ -441,30 +379,10 @@ internal object Interpreter {
         var instructionsUntilCheckpoint = store.instructionsUntilCheckpoint
         var checkpointCompleted = checkpointCompletedForFirstInstruction
         while (pc < bodySize) {
-            val instruction = if (packedInstructions == null) body[pc] else null
-            val packedInstruction =
-                if (packedInstructions == null) 0L else packedInstructions[pc]
-            val opcode = instruction?.opcode ?: packedInstruction.toInt()
+            val op = ir.operation(body, pc)
             if (
-                opcode !in 0x20..0x26 &&
-                opcode !in 0x28..0xC4 &&
-                opcode !in 0x02..0x04 &&
-                opcode != 0x0E &&
-                opcode != 0x0F &&
-                opcode != 0x10 &&
-                opcode != 0x0C &&
-                opcode != 0x0D &&
-                opcode != 0x1A &&
-                opcode != 0x1B &&
-                opcode != 0x1C
-            ) {
-                control.pc = pc
-                store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                return LinearHotLoopResult.Complete
-            }
-            if (
-                opcode == 0x10 &&
-                instance.isImportedFunction((body[pc] as Call).funcIndex)
+                op.needsRuntime ||
+                op.callCheckpoint && instance.isImportedFunction(op.immediate)
             ) {
                 control.pc = pc
                 store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
@@ -556,7 +474,7 @@ internal object Interpreter {
             } else {
                 instructionsUntilCheckpoint--
                 if (
-                    opcode == 0x10 || instructionsUntilCheckpoint <= 0
+                    op.callCheckpoint || instructionsUntilCheckpoint <= 0
                 ) {
                     control.pc = pc
                     store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
@@ -567,21 +485,10 @@ internal object Interpreter {
                 }
             }
             val nextPc = pc + 1
-            if (
-                opcode in 0x02..0x04 ||
-                opcode in 0x0C..0x10
-            ) {
+            if (op.changesControl) {
                 control.pc = nextPc
                 store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                val result =
-                    executeNonSuspendingHotInstruction(
-                        store,
-                        frame,
-                        instruction ?: body[pc],
-                        instance,
-                        stack,
-                    )
-                if (result == FastInstructionResult.RequiresSlowCheckpoint) {
+                if (executeIrControl(store, frame, op, body, pc)) {
                     return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
                 }
                 if (
@@ -593,20 +500,16 @@ internal object Interpreter {
                 pc = control.pc
                 instructionsUntilCheckpoint = store.instructionsUntilCheckpoint
             } else {
-                if (linearHotInstructionMayTrap(opcode)) {
+                if (op.mayTrap) {
                     control.pc = nextPc
                     store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
                 }
                 executeLinearHotInstruction(
-                    store,
-                    frame,
                     stack,
                     locals,
                     localsBase,
                     instance,
-                    opcode,
-                    instruction?.linearHotImmediate()
-                        ?: (packedInstruction shr 32).toInt(),
+                    op,
                     body,
                     pc,
                 )
@@ -682,31 +585,13 @@ internal object Interpreter {
         val canonicalizeNaNs = store.config.canonicalizeNaNs
         val body = control.body
         val bodyPlan = control.bodyPlan
-        val packedInstructions = bodyPlan.packedInstructions
+        val ir = bodyPlan.ir
         while (control.pc < body.size) {
             val pc = control.pc
-            val instruction = if (packedInstructions == null) body[pc] else null
-            val packedInstruction =
-                if (packedInstructions == null) 0L else packedInstructions[pc]
-            val opcode = instruction?.opcode ?: packedInstruction.toInt()
+            val op = ir.operation(body, pc)
             if (
-                opcode !in 0x20..0x26 &&
-                opcode !in 0x28..0xC4 &&
-                opcode !in 0x02..0x04 &&
-                opcode != 0x0E &&
-                opcode != 0x0F &&
-                opcode != 0x10 &&
-                opcode != 0x0C &&
-                opcode != 0x0D &&
-                opcode != 0x1A &&
-                opcode != 0x1B &&
-                opcode != 0x1C
-            ) {
-                return
-            }
-            if (
-                opcode == 0x10 &&
-                frame.instance.isImportedFunction((body[pc] as Call).funcIndex)
+                op.needsRuntime ||
+                op.callCheckpoint && frame.instance.isImportedFunction(op.immediate)
             ) {
                 return
             }
@@ -772,15 +657,8 @@ internal object Interpreter {
                 }
             }
             control.pc++
-            if (
-                opcode in 0x02..0x04 ||
-                opcode in 0x0C..0x10
-            ) {
-                executeNonSuspendingHotInstructionOriginal(
-                    store,
-                    frame,
-                    instruction ?: body[pc],
-                )
+            if (op.changesControl) {
+                executeIrControl(store, frame, op, body, pc)
                 if (
                     store.frames.lastOrNull() !== frame ||
                     frame.controls.lastOrNull() !== control
@@ -791,9 +669,7 @@ internal object Interpreter {
                 executeLinearHotInstructionOriginal(
                     store,
                     frame,
-                    opcode,
-                    instruction?.linearHotImmediate()
-                        ?: (packedInstruction shr 32).toInt(),
+                    op,
                     body,
                     pc,
                 )
@@ -816,32 +692,14 @@ internal object Interpreter {
         val canonicalizeNaNs = store.config.canonicalizeNaNs
         val body = control.body
         val bodyPlan = control.bodyPlan
-        val packedInstructions = bodyPlan.packedInstructions
+        val ir = bodyPlan.ir
         var checkpointCompleted = checkpointCompletedForFirstInstruction
         while (control.pc < body.size) {
             val pc = control.pc
-            val instruction = if (packedInstructions == null) body[pc] else null
-            val packedInstruction =
-                if (packedInstructions == null) 0L else packedInstructions[pc]
-            val opcode = instruction?.opcode ?: packedInstruction.toInt()
+            val op = ir.operation(body, pc)
             if (
-                opcode !in 0x20..0x26 &&
-                opcode !in 0x28..0xC4 &&
-                opcode !in 0x02..0x04 &&
-                opcode != 0x0E &&
-                opcode != 0x0F &&
-                opcode != 0x10 &&
-                opcode != 0x0C &&
-                opcode != 0x0D &&
-                opcode != 0x1A &&
-                opcode != 0x1B &&
-                opcode != 0x1C
-            ) {
-                return LinearHotLoopResult.Complete
-            }
-            if (
-                opcode == 0x10 &&
-                frame.instance.isImportedFunction((body[pc] as Call).funcIndex)
+                op.needsRuntime ||
+                op.callCheckpoint && frame.instance.isImportedFunction(op.immediate)
             ) {
                 return LinearHotLoopResult.Complete
             }
@@ -915,24 +773,15 @@ internal object Interpreter {
             } else {
                 store.instructionsUntilCheckpoint--
                 if (
-                    (opcode == 0x10 || store.instructionsUntilCheckpoint <= 0) &&
+                    (op.callCheckpoint || store.instructionsUntilCheckpoint <= 0) &&
                     checkpointRequiresSlowCheckpoint(store, pendingInstruction = true)
                 ) {
                     return LinearHotLoopResult.RequiresSlowCheckpointBeforeInstruction
                 }
             }
             control.pc++
-            if (
-                opcode in 0x02..0x04 ||
-                opcode in 0x0C..0x10
-            ) {
-                val result =
-                    executeNonSuspendingHotInstructionOriginal(
-                        store,
-                        frame,
-                        instruction ?: body[pc],
-                    )
-                if (result == FastInstructionResult.RequiresSlowCheckpoint) {
+            if (op.changesControl) {
+                if (executeIrControl(store, frame, op, body, pc)) {
                     return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
                 }
                 if (
@@ -945,9 +794,7 @@ internal object Interpreter {
                 executeLinearHotInstructionOriginal(
                     store,
                     frame,
-                    opcode,
-                    instruction?.linearHotImmediate()
-                        ?: (packedInstruction shr 32).toInt(),
+                    op,
                     body,
                     pc,
                 )
@@ -1445,37 +1292,33 @@ internal object Interpreter {
     private inline fun executeLinearHotInstructionOriginal(
         store: Store,
         frame: GuestCallFrame,
-        opcode: Int,
-        immediate: Int,
+        op: IrInstruction,
         body: List<Instr>,
         pc: Int,
     ): Unit = executeLinearHotInstruction(
-        store,
-        frame,
         store.valueStack,
         store.localStack,
         frame.localsBase,
         frame.instance,
-        opcode,
-        immediate,
+        op,
         body,
         pc,
     )
 
     @Suppress("NOTHING_TO_INLINE")
     private inline fun executeLinearHotInstruction(
-        store: Store,
-        frame: GuestCallFrame,
         stack: RuntimeValueStack,
         locals: RuntimeValueStack,
         localsBase: Int,
         instance: Instance,
-        opcode: Int,
-        immediate: Int,
+        op: IrInstruction,
         body: List<Instr>,
         pc: Int,
     ) {
-        when (opcode) {
+        val immediate = op.immediate
+        when (val opcode = op.opcode) {
+            0x1A -> stack.dropLast(immediate)
+            0x1B, 0x1C -> select(stack)
             0x20 -> locals.copyTo(
                 localsBase + immediate,
                 stack,
@@ -1489,7 +1332,15 @@ internal object Interpreter {
                 locals,
                 localsBase + immediate,
             )
+            in 0x23..0x26 -> execGlobalOrTable(instance, opcode, immediate, stack)
+            in 0x28..0x35 -> execLoad(instance, opcode, op.memoryIndex, op.offset, stack)
+            in 0x36..0x3E -> execStore(instance, opcode, op.memoryIndex, op.offset, stack)
+            0x3F -> execMemorySize(instance, immediate, stack)
+            0x40 -> execMemoryGrow(instance, immediate, stack)
             0x41 -> stack.addLastI32(immediate)
+            0x42 -> stack.addLastI64((body[pc] as I64Const).value)
+            0x43 -> stack.addLastF32(Float.fromBits(immediate))
+            0x44 -> stack.addLastF64((body[pc] as F64Const).value)
             0x45 -> stack.addLastI32(if (stack.removeLastI32() == 0) 1 else 0)
             0x46 -> {
                 val right = stack.removeLastI32()
@@ -1619,192 +1470,64 @@ internal object Interpreter {
                 val left = stack.removeLastI32()
                 stack.addLastI32(rotr(left, right))
             }
-            else -> executeNonSuspendingHotInstruction(
-                store,
-                frame,
-                body[pc],
-                instance,
-                stack,
-            )
+            0xD0 -> stack.addLast(nullRefFor((body[pc] as RefNull).heap, instance.module))
+            0xD1 -> refIsNull(stack)
+            0xD2 -> stack.addLast(Value.Ref.Func(immediate, instance))
+            0xD3 -> stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
+            0xD4 -> if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
+            in 0xFC..0x07FC -> execTruncSat(opcode, stack)
+            else -> execSimple(opcode, stack)
         }
     }
 
-    private fun Instr.linearHotImmediate(): Int = when (this) {
-        is FcIndex -> index
-        is I32Const -> value
-        else -> 0
-    }
-
-    /**
-     * Returns whether an otherwise linear instruction can produce a guest
-     * trap. The local-PC loop publishes its next PC before these instructions
-     * so trap listeners and synthetic guest stacks observe the same location
-     * as the general interpreter loop.
-     */
-    private fun linearHotInstructionMayTrap(opcode: Int): Boolean = when (opcode) {
-        in 0x1A..0x1C,
-        in 0x20..0x24,
-        in 0x41..0x44 -> false
-        in 0x45..0xC4 -> numericSignature(opcode)!!.mayTrap
-        else -> true
-    }
-
-    /**
-     * Executes the allocation-sensitive instruction families that cannot
-     * suspend without entering a suspend state machine for every guest
-     * opcode. Host calls, GC branch instructions, and reference branches
-     * deliberately fall through to [executeInstruction].
-     */
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun executeNonSuspendingHotInstructionOriginal(
+    /** The caller publishes the next PC before transferring control. Only a loop edge can park. */
+    private fun executeIrControl(
         store: Store,
         frame: GuestCallFrame,
-        instruction: Instr,
-    ): FastInstructionResult = executeNonSuspendingHotInstruction(
-        store,
-        frame,
-        instruction,
-        frame.instance,
-        store.valueStack,
-    )
-
-    private fun executeNonSuspendingHotInstruction(
-        store: Store,
-        frame: GuestCallFrame,
-        instruction: Instr,
-        instance: Instance,
-        stack: RuntimeValueStack,
-    ): FastInstructionResult {
-        when (instruction.opcode) {
-            in 0x45..0xC4 -> {
-                if (instruction !is Simple && instruction !is Plain) return FastInstructionResult.NotHandled
-                execSimple(instruction.opcode, stack)
-            }
-            0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26 -> {
-                if (instruction !is FcIndex) return FastInstructionResult.NotHandled
-                execFcIndex(instance, frame, instruction, stack)
-            }
-            0x41 -> stack.addLastI32((instruction as I32Const).value)
-            0x42 -> stack.addLastI64((instruction as I64Const).value)
-            0x43 -> stack.addLastF32((instruction as F32Const).value)
-            0x44 -> stack.addLastF64((instruction as F64Const).value)
-            in 0x28..0x35 -> execLoad(instance, instruction as Load, stack)
-            in 0x36..0x3E -> execStore(instance, instruction as Instr.Store, stack)
-            0x02 -> pushControl(
-                frame,
-                stack,
-                ControlKind.Block,
-                (instruction as Block).blockType,
-                instruction.body,
-            )
-            0x03 -> pushControl(
-                frame,
-                stack,
-                ControlKind.Loop,
-                (instruction as Loop).blockType,
-                instruction.body,
-            )
-            0x04 -> {
-                instruction as If
-                val condition = stack.removeLastI32()
-                pushControl(
-                    frame,
-                    stack,
-                    ControlKind.If,
-                    instruction.blockType,
-                    if (condition != 0) instruction.thenBody else instruction.elseBody,
-                )
-            }
+        op: IrInstruction,
+        body: List<Instr>,
+        pc: Int,
+    ): Boolean {
+        val stack = store.valueStack
+        when (op.opcode) {
+            in 0x02..0x04 -> enterBlock(frame, stack, body[pc])
+            0x0C -> return branch(store, frame, op.immediate)
+            0x0D -> return stack.removeLastI32() != 0 && branch(store, frame, op.immediate)
+            0x0E -> return branch(store, frame, (body[pc] as BrTable).depthFor(stack.removeLastI32()))
             0x0F -> finishFunction(store, frame)
-            0x1A -> stack.dropLast((instruction as Drop).n)
-            0x1B -> select(stack)
-            0x1C -> select(stack)
-            0x0C -> {
-                return if (branch(store, frame, (instruction as Br).depth)) {
-                    FastInstructionResult.RequiresSlowCheckpoint
-                } else {
-                    FastInstructionResult.Handled
-                }
-            }
-            0x0D -> {
-                if (stack.removeLastI32() != 0) {
-                    return if (branch(store, frame, (instruction as BrIf).depth)) {
-                        FastInstructionResult.RequiresSlowCheckpoint
-                    } else {
-                        FastInstructionResult.Handled
-                    }
-                }
-            }
-            0x0E -> {
-                instruction as BrTable
-                val selector = stack.removeLastI32()
-                val depth =
-                    if (selector < 0 || selector >= instruction.rawTargets.size) {
-                        instruction.defaultTarget
-                    } else {
-                        instruction.rawTargets[selector]
-                    }
-                return if (branch(store, frame, depth)) {
-                    FastInstructionResult.RequiresSlowCheckpoint
-                } else {
-                    FastInstructionResult.Handled
-                }
-            }
-            0x10 -> {
-                instruction as Call
-                val directCalls =
-                    if (USE_FLAT_DIRECT_CALL_METADATA) instance.flatDirectCalls else null
-                if (
-                    directCalls != null &&
-                    instruction.funcIndex >= directCalls.importedFunctionCount
-                ) {
-                    pushLocalGuestCallDirect(
-                        instance,
-                        instruction.funcIndex,
-                        directCalls,
-                    )
-                } else {
-                    val target =
-                        if (instance.isImportedFunction(instruction.funcIndex)) {
-                            resolveGuestTarget(
-                                requestedInstance = instance,
-                                requestedFunctionIndex = instruction.funcIndex,
-                            ) ?: return FastInstructionResult.NotHandled
-                        } else {
-                            null
-                        }
-                    val targetInstance = target?.instance ?: instance
-                    val targetIndex = target?.functionIndex ?: instruction.funcIndex
-                    val type = targetInstance.functionType(targetIndex)
-                    pushGuestCallFromStack(
-                        instance = targetInstance,
-                        functionIndex = targetIndex,
-                        parameterCount = type.params.size,
-                    )
-                }
-            }
-            0x3F -> when (instruction) {
-                MemorySize -> execMemorySize(instance, 0, stack)
-                is MemorySizeAt ->
-                    execMemorySize(instance, instruction.memoryIndex, stack)
-                else -> return FastInstructionResult.NotHandled
-            }
-            0x40 -> when (instruction) {
-                MemoryGrow -> execMemoryGrow(instance, 0, stack)
-                is MemoryGrowAt ->
-                    execMemoryGrow(instance, instruction.memoryIndex, stack)
-                else -> return FastInstructionResult.NotHandled
-            }
-            else -> when (instruction) {
-                is FcIndex -> execFcIndex(instance, frame, instruction, stack)
-                is MemoryCopy -> execMemoryCopy(instance, instruction, stack)
-                is MemoryFill -> execMemoryFill(instance, instruction, stack)
-                is MemoryInit -> execMemoryInit(instance, instruction, stack)
-                DataDrop -> dataDrop(instance, 0)
-                else -> return FastInstructionResult.NotHandled
-            }
+            0x10 -> pushLocalCall(frame.instance, op.immediate)
+            else -> error("invalid control transfer")
         }
-        return FastInstructionResult.Handled
+        return false
+    }
+
+    private fun BrTable.depthFor(selector: Int): Int = rawTargets.getOrElse(selector) { defaultTarget }
+
+    private fun enterBlock(frame: GuestCallFrame, stack: RuntimeValueStack, instruction: Instr) {
+        when (instruction) {
+            is Block -> pushControl(frame, stack, ControlKind.Block, instruction.blockType, instruction.body)
+            is Loop -> pushControl(frame, stack, ControlKind.Loop, instruction.blockType, instruction.body)
+            is If -> pushControl(
+                frame, stack, ControlKind.If, instruction.blockType,
+                if (stack.removeLastI32() != 0) instruction.thenBody else instruction.elseBody,
+            )
+            else -> error("invalid block")
+        }
+    }
+
+    private fun pushLocalCall(instance: Instance, index: Int) {
+        val direct = if (USE_FLAT_DIRECT_CALL_METADATA) instance.flatDirectCalls else null
+        if (direct != null) {
+            pushLocalGuestCallDirect(instance, index, direct)
+        } else {
+            pushGuestCallFromStack(instance, index, instance.functionType(index).params.size)
+        }
+    }
+
+    private fun refIsNull(stack: RuntimeValueStack) {
+        val isNull = stack.lastIsNullRef()
+        stack.dropLast(1)
+        stack.addLastI32(if (isNull) 1 else 0)
     }
 
     private suspend fun executeInstruction(
@@ -1815,18 +1538,7 @@ internal object Interpreter {
         val instance = frame.instance
         val stack = store.valueStack
         when (instruction) {
-            is Block -> pushControl(frame, stack, ControlKind.Block, instruction.blockType, instruction.body)
-            is Loop -> pushControl(frame, stack, ControlKind.Loop, instruction.blockType, instruction.body)
-            is If -> {
-                val condition = stack.removeLastI32()
-                pushControl(
-                    frame,
-                    stack,
-                    ControlKind.If,
-                    instruction.blockType,
-                    if (condition != 0) instruction.thenBody else instruction.elseBody,
-                )
-            }
+            is Block, is Loop, is If -> enterBlock(frame, stack, instruction)
             is TryTable -> pushControl(
                 frame,
                 stack,
@@ -1870,13 +1582,7 @@ internal object Interpreter {
                 }
             }
             is BrTable -> {
-                val selector = stack.removeLastI32()
-                val depth =
-                    if (selector < 0 || selector >= instruction.rawTargets.size) {
-                        instruction.defaultTarget
-                    } else {
-                        instruction.rawTargets[selector]
-                    }
+                val depth = instruction.depthFor(stack.removeLastI32())
                 if (branch(store, frame, depth)) {
                     store.checkpoint(
                         handleFuel = false,
@@ -1885,9 +1591,18 @@ internal object Interpreter {
                 }
             }
             is Call -> {
-                val type = instance.functionType(instruction.funcIndex)
-                val arguments = popArguments(stack, type.params.size)
-                call(instance, instruction.funcIndex, arguments, tail = false)
+                val index = instruction.funcIndex
+                if (!instance.isImportedFunction(index)) {
+                    pushLocalCall(instance, index)
+                } else {
+                    val target = resolveGuestTarget(instance, index)
+                    if (target != null) {
+                        pushLocalCall(target.instance, target.functionIndex)
+                    } else {
+                        val arguments = popArguments(stack, instance.functionType(index).params.size)
+                        call(instance, index, arguments, tail = false)
+                    }
+                }
             }
             is CallIndirect -> {
                 val reference = resolveIndirect(instance, instruction.tableIndex, instruction.typeIndex, stack)
@@ -1934,11 +1649,7 @@ internal object Interpreter {
             is F32Const -> stack.addLastF32(instruction.value)
             is F64Const -> stack.addLastF64(instruction.value)
             is RefNull -> stack.addLast(nullRefFor(instruction.heap, instance.module))
-            RefIsNull -> {
-                val isNull = stack.lastIsNullRef()
-                stack.dropLast(1)
-                stack.addLastI32(if (isNull) 1 else 0)
-            }
+            RefIsNull -> refIsNull(stack)
             is RefFunc -> stack.addLast(Value.Ref.Func(instruction.funcIndex, instance))
             RefEq -> {
                 stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
@@ -1995,8 +1706,8 @@ internal object Interpreter {
             }
             is Gc -> execGc(store, frame, instruction)
             is FcIndex -> execFcIndex(instance, frame, instruction, stack)
-            is Load -> execLoad(instance, instruction, stack)
-            is Instr.Store -> execStore(instance, instruction, stack)
+            is Load -> execLoad(instance, instruction.opcode, instruction.memoryIndex, instruction.offset, stack)
+            is Instr.Store -> execStore(instance, instruction.opcode, instruction.memoryIndex, instruction.offset, stack)
             MemorySize -> execMemorySize(instance, 0, stack)
             is MemorySizeAt -> execMemorySize(instance, instruction.memoryIndex, stack)
             MemoryGrow -> execMemoryGrow(instance, 0, stack)
@@ -2719,6 +2430,45 @@ internal object Interpreter {
 
     // ---- variable / reference / table / memory index ops (0x20..0x26, 0x23,0x24) ----
 
+    private fun execGlobalOrTable(instance: Instance, opcode: Int, slot: Int, stack: RuntimeValueStack) {
+        when (opcode) {
+            0x23 -> stack.addLast(instance.globals[slot].value)            // global.get
+            0x24 -> instance.globals[slot].set(stack.removeLast())         // global.set
+            0x25 -> {                                                           // table.get
+                val table = instance.tables[slot]
+                val index = popIndex(stack, table.indexType)
+                if (index >= table.size.toULong()) {
+                    throw ExecutionTrap.oobTable(index.saturatedInt(), table.size)
+                }
+                stack.addLast(table.get(index.toInt()))
+            }
+            0x26 -> {                                                           // table.set
+                val v = stack.removeLast() as Value.Ref
+                val table = instance.tables[slot]
+                val index = popIndex(stack, table.indexType)
+                if (index >= table.size.toULong()) {
+                    throw ExecutionTrap.oobTable(index.saturatedInt(), table.size)
+                }
+                table.set(index.toInt(), v)
+            }
+            else -> error("invalid global or table operation")
+        }
+    }
+
+    private fun execTruncSat(opcode: Int, stack: RuntimeValueStack) {
+        when (opcode) {
+            0x00_FC -> stack.addLastI32(truncSatF32ToI32S(stack.removeLastF32()))
+            0x01_FC -> stack.addLastI32(truncSatF32ToI32U(stack.removeLastF32()))
+            0x02_FC -> stack.addLastI32(truncSatF64ToI32S(stack.removeLastF64()))
+            0x03_FC -> stack.addLastI32(truncSatF64ToI32U(stack.removeLastF64()))
+            0x04_FC -> stack.addLastI64(truncSatF32ToI64S(stack.removeLastF32()))
+            0x05_FC -> stack.addLastI64(truncSatF32ToI64U(stack.removeLastF32()))
+            0x06_FC -> stack.addLastI64(truncSatF64ToI64S(stack.removeLastF64()))
+            0x07_FC -> stack.addLastI64(truncSatF64ToI64U(stack.removeLastF64()))
+            else -> error("invalid saturating conversion")
+        }
+    }
+
     private fun execFcIndex(
         instance: Instance,
         frame: GuestCallFrame,
@@ -2731,33 +2481,8 @@ internal object Interpreter {
             0x20 -> locals.copyTo(localIndex, stack)                            // local.get
             0x21 -> stack.moveLastTo(locals, localIndex)                        // local.set
             0x22 -> stack.copyTo(stack.lastIndex, locals, localIndex)           // local.tee
-            0x23 -> stack.addLast(instance.globals[ins.index].value)            // global.get
-            0x24 -> instance.globals[ins.index].set(stack.removeLast())         // global.set
-            0x25 -> {                                                           // table.get
-                val table = instance.tables[ins.index]
-                val index = popIndex(stack, table.indexType)
-                if (index >= table.size.toULong()) {
-                    throw ExecutionTrap.oobTable(index.saturatedInt(), table.size)
-                }
-                stack.addLast(table.get(index.toInt()))
-            }
-            0x26 -> {                                                           // table.set
-                val v = stack.removeLast() as Value.Ref
-                val table = instance.tables[ins.index]
-                val index = popIndex(stack, table.indexType)
-                if (index >= table.size.toULong()) {
-                    throw ExecutionTrap.oobTable(index.saturatedInt(), table.size)
-                }
-                table.set(index.toInt(), v)
-            }
-            0x00_FC -> stack.addLastI32(truncSatF32ToI32S(stack.removeLastF32()))
-            0x01_FC -> stack.addLastI32(truncSatF32ToI32U(stack.removeLastF32()))
-            0x02_FC -> stack.addLastI32(truncSatF64ToI32S(stack.removeLastF64()))
-            0x03_FC -> stack.addLastI32(truncSatF64ToI32U(stack.removeLastF64()))
-            0x04_FC -> stack.addLastI64(truncSatF32ToI64S(stack.removeLastF32()))
-            0x05_FC -> stack.addLastI64(truncSatF32ToI64U(stack.removeLastF32()))
-            0x06_FC -> stack.addLastI64(truncSatF64ToI64S(stack.removeLastF64()))
-            0x07_FC -> stack.addLastI64(truncSatF64ToI64U(stack.removeLastF64()))
+            in 0x23..0x26 -> execGlobalOrTable(instance, ins.opcode, ins.index, stack)
+            in 0xFC..0x07FC -> execTruncSat(ins.opcode, stack)
             0x09_FC -> dataDrop(instance, ins.index)
             0x0C_FC -> {
                 val count = stack.removeLastI32().toUInt().toULong()
@@ -2938,10 +2663,10 @@ internal object Interpreter {
 
     // ---- memory load/store ----
 
-    private fun execLoad(instance: Instance, ins: Load, stack: RuntimeValueStack) {
-        val mem = instance.memories[ins.memoryIndex]
-        val base = effectiveAddress(stack, mem, ins.offset)
-        when (ins.opcode) {
+    private fun execLoad(instance: Instance, opcode: Int, memoryIndex: Int, offset: ULong, stack: RuntimeValueStack) {
+        val mem = instance.memories[memoryIndex]
+        val base = effectiveAddress(stack, mem, offset)
+        when (opcode) {
             0x28 -> { mem.checkRange(base, 4); stack.addLastI32(loadI32(mem, base)) }       // i32.load
             0x29 -> { mem.checkRange(base, 8); stack.addLastI64(loadI64(mem, base)) }       // i64.load
             0x2A -> { mem.checkRange(base, 4); stack.addLastF32(Float.fromBits(loadI32(mem, base))) }
@@ -2956,15 +2681,15 @@ internal object Interpreter {
             0x33 -> { mem.checkRange(base, 2); stack.addLastI64(loadI16Unsigned(mem, base).toLong()) }
             0x34 -> { mem.checkRange(base, 4); stack.addLastI64(loadI32(mem, base).toLong()) } // i64.load32_s
             0x35 -> { mem.checkRange(base, 4); stack.addLastI64(loadI32(mem, base).toLong() and 0xFFFFFFFFL) }
-            else -> throw ExecutionTrap(TrapKind.UNREACHABLE, "unsupported load opcode 0x${ins.opcode.toString(16)}")
+            else -> throw ExecutionTrap(TrapKind.UNREACHABLE, "unsupported load opcode 0x${opcode.toString(16)}")
         }
     }
 
-    private fun execStore(instance: Instance, ins: Instr.Store, stack: RuntimeValueStack) {
+    private fun execStore(instance: Instance, opcode: Int, memoryIndex: Int, offset: ULong, stack: RuntimeValueStack) {
         val bits = stack.removeLastNumericBits()
-        val mem = instance.memories[ins.memoryIndex]
-        val base = effectiveAddress(stack, mem, ins.offset)
-        when (ins.opcode) {
+        val mem = instance.memories[memoryIndex]
+        val base = effectiveAddress(stack, mem, offset)
+        when (opcode) {
             0x36 -> { mem.checkRange(base, 4); storeI32(mem, base, bits.toInt()) }      // i32.store
             0x37 -> { mem.checkRange(base, 8); storeI64(mem, base, bits) }              // i64.store
             0x38 -> { mem.checkRange(base, 4); storeI32(mem, base, bits.toInt()) }
@@ -2974,7 +2699,7 @@ internal object Interpreter {
             0x3C -> { mem.checkRange(base, 1); mem.data()[base.toInt()] = bits.toByte() }
             0x3D -> { mem.checkRange(base, 2); storeI16(mem, base, bits.toInt()) }
             0x3E -> { mem.checkRange(base, 4); storeI32(mem, base, bits.toInt()) }
-            else -> throw ExecutionTrap(TrapKind.UNREACHABLE, "unsupported store opcode 0x${ins.opcode.toString(16)}")
+            else -> throw ExecutionTrap(TrapKind.UNREACHABLE, "unsupported store opcode 0x${opcode.toString(16)}")
         }
     }
 
@@ -3255,13 +2980,5 @@ internal object Interpreter {
         }
     }
 }
-
-private fun Instr.requiresCallCheckpoint(): Boolean =
-    this is Call ||
-        this is CallIndirect ||
-        this is ReturnCall ||
-        this is ReturnCallIndirect ||
-        this is CallRef ||
-        this is ReturnCallRef
 
 private class GuestThrown(val exception: GuestException) : Exception()
