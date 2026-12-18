@@ -43,6 +43,11 @@ internal value class IrInstruction(val bits: Long) {
     val immediate: Int get() = (bits shr 32).toInt()
     val memoryIndex: Int get() = bits.toInt() ushr MEMORY_SHIFT
     val offset: ULong get() = (bits ushr 32).toULong()
+
+    companion object {
+        /** Stops lookahead at the end of a block or at an unencodable operand. */
+        val Exit = IrInstruction((RUNTIME or TRAP).toLong())
+    }
 }
 
 private val scalarEffects = IntArray(256) { opcode ->
@@ -95,7 +100,7 @@ internal fun lower(instruction: Instr): IrInstruction {
 
 private fun memoryWord(opcode: Int, memory: Int, offset: ULong): IrInstruction {
     if (memory !in 0..0xFFF || offset > UInt.MAX_VALUE.toULong()) {
-        return IrInstruction((RUNTIME or TRAP).toLong())
+        return IrInstruction.Exit
     }
     val descriptor = opcode or TRAP or (memory shl MEMORY_SHIFT)
     return IrInstruction((offset.toLong() shl 32) or descriptor.toUInt().toLong())

@@ -4,6 +4,10 @@ import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.binary.numericSignature
+import io.heapy.kwasm.ir.ExecutableBody
+import io.heapy.kwasm.ir.IrInstruction
+import io.heapy.kwasm.ir.operation
 
 /**
  * A bounded plan for closed i32 functions and individual loops. Operands have fixed
@@ -118,7 +122,9 @@ private fun planI32Body(frame: GuestCallFrame, control: GuestControlFrame): I32P
     val function = instance.module.functions.getOrNull(localIndex) ?: return null
     if (function.locals.any { it != ValType.I32 }) return null
     val root = I32Scope(control.body, null, 0, control.kind, 0, control.resultCount)
-    return I32Planner(frame.functionIndex, type.params.size, frame.localCount, loop).build(root, instance)
+    return I32Planner(
+        frame.functionIndex, type.params.size, frame.localCount, loop, control.bodyPlan.ir,
+    ).build(root, instance)
 }
 
 private fun Instr.mayContainLoopOrCall(): Boolean =
@@ -129,7 +135,15 @@ private class I32Planner(
     val parameters: Int,
     val locals: Int,
     val loopRoot: Boolean,
+    private val rootCode: ExecutableBody?,
 ) {
+    // Lookahead must not cache speculative children or charge the store for a rejected plan.
+    private operator fun I32Scope.get(pc: Int): IrInstruction {
+        if (pc !in body.indices) return IrInstruction.Exit
+        val code = if (parent == null) rootCode else null
+        return code.operation(body, pc)
+    }
+
     private class Label(val arity: Int, var address: Int = -1)
     private class Row(
         val site: I32Site,
@@ -317,16 +331,14 @@ private class I32Planner(
         labels.addLast(label)
         var pc = 0
         while (pc < body.size) {
-            val first = body[pc]
+            val first = scope[pc]
+            if (first.needsRuntime) return false
             val top = locals + height
             val available = height - scope.base
-            val load = when {
-                first is Instr.Load -> first
-                first is Instr.FcIndex && first.isProducer() -> body.getOrNull(pc + 1) as? Instr.Load
-                else -> null
-            }
-            if (load != null) {
-                val n = planLoad(scope, pc, load, (first as? Instr.FcIndex)?.index)
+            val addressLocal = if (first.opcode == 0x20 && first.isProducer()) first.immediate else null
+            val load = if (addressLocal == null) first else scope[pc + 1]
+            if (load.opcode in 0x28..0x35) {
+                val n = planLoad(scope, pc, load, addressLocal)
                 if (n == 0) return false
                 pc += n
                 continue
@@ -337,33 +349,33 @@ private class I32Planner(
                 pc += n
                 continue
             }
-            when (first) {
-                is Instr.FcIndex -> {
-                    if (first.opcode !in 0x21..0x22 || first.index !in 0 until locals || available < 1) return false
-                    emit(scope, pc, I32Op.MOVE, first.index, top - 1)
+            when (first.opcode) {
+                0x21, 0x22 -> {
+                    if (first.immediate !in 0 until locals || available < 1) return false
+                    emit(scope, pc, I32Op.MOVE, first.immediate, top - 1)
                     if (first.opcode == 0x21) height--
                 }
-                is Instr.Store -> {
+                0x36, 0x3A, 0x3B -> {
                     if (available < 2 || first.memoryIndex != 0 || first.offset > Int.MAX_VALUE.toULong()) return false
-                    if (first.opcode != 0x36 && first.opcode !in 0x3a..0x3b) return false
                     usesMemory = true
                     emit(scope, pc, I32Op.STORE, top - 2, first.opcode, first.offset.toInt())
                     height -= 2
                 }
-                is Instr.Simple -> {
-                    if (first.opcode != 0x45 || available == 0) return false
+                0x45 -> {
+                    if (available == 0) return false
                     emit(scope, pc, I32Op.EQZ, top - 1)
                 }
-                Instr.Select -> {
+                0x1B -> {
                     if (available < 3) return false
                     emit(scope, pc, I32Op.SELECT, top - 3)
                     height -= 2
                 }
-                is Instr.BrTable -> {
+                0x0E -> {
                     if (available == 0 || pc != body.lastIndex) return false
-                    if (first.rawTargets.size >= MAX_INSTRUCTIONS - targets) return false
+                    val table = body[pc] as Instr.BrTable
+                    if (table.rawTargets.size >= MAX_INSTRUCTIONS - targets) return false
                     val choices = mutableListOf<Label>()
-                    for (depth in first.rawTargets + first.defaultTarget) {
+                    for (depth in table.rawTargets + table.defaultTarget) {
                         if (depth !in labels.indices) return false
                         val label = labels[labels.lastIndex - depth]
                         if (label.arity != 0) return false
@@ -374,16 +386,16 @@ private class I32Planner(
                     tables += choices
                     height = scope.base + scope.results
                 }
-                is Instr.Call -> {
-                    if (loopRoot || first.funcIndex != function || available < parameters) return false
+                0x10 -> {
+                    if (loopRoot || first.immediate != function || available < parameters) return false
                     recursive = true
                     emit(scope, pc, I32Op.CALL, top - parameters)
                     height += 1 - parameters
                 }
-                is Instr.Br, is Instr.BrIf -> {
-                    val depth = if (first is Instr.Br) first.depth else (first as Instr.BrIf).depth
-                    val target = branchTarget(depth, conditional = first is Instr.BrIf) ?: return false
-                    if (first is Instr.BrIf) {
+                0x0C, 0x0D -> {
+                    val conditional = first.opcode == 0x0D
+                    val target = branchTarget(first.immediate, conditional) ?: return false
+                    if (conditional) {
                         if (available == 0) return false
                         emit(scope, pc, I32Op.IF_TRUE, left = top - 1, target = target)
                         height--
@@ -393,13 +405,13 @@ private class I32Planner(
                         height = scope.base + scope.results
                     }
                 }
-                Instr.Return -> {
+                0x0F -> {
                     if (loopRoot || available < 1 || pc != body.lastIndex) return false
                     emit(scope, pc, I32Op.RETURN, left = top - 1)
                     height = scope.base + scope.results
                 }
-                is Instr.Block, is Instr.Loop, is Instr.If -> {
-                    if (!control(scope, pc, first)) return false
+                in 0x02..0x04 -> {
+                    if (!control(scope, pc, body[pc])) return false
                 }
                 else -> return false
             }
@@ -469,37 +481,39 @@ private class I32Planner(
     }
 
     /** A local address and a local result can both stay in their slots. */
-    private fun planLoad(scope: I32Scope, pc: Int, load: Instr.Load, addressLocal: Int?): Int {
+    private fun planLoad(scope: I32Scope, pc: Int, load: IrInstruction, addressLocal: Int?): Int {
         if (load.memoryIndex != 0 || load.offset > Int.MAX_VALUE.toULong()) return 0
         if (load.opcode != 0x28 && load.opcode !in 0x2c..0x2f) return 0
         if (addressLocal == null && height == scope.base) return 0
         val length = if (addressLocal == null) 1 else 2
         val tee = teeBranch(scope, pc + length)
-        val set = (scope.body.getOrNull(pc + length) as? Instr.FcIndex)?.takeIf { it.opcode == 0x21 || tee != null }
-        if (set != null && set.index !in 0 until locals) return 0
+        val set = destination(scope[pc + length], tee)
+        if (set != null && set !in 0 until locals) return 0
         val cost = if (set == null) length else length + 1
         val at = if (addressLocal == null) height - 1 else height
         usesMemory = true
         peak = maxOf(peak, at + 1)
         val address = addressLocal ?: (locals + at)
         emit(
-            scope, pc, I32Op.LOAD, set?.index ?: (locals + at),
+            scope, pc, I32Op.LOAD, set ?: (locals + at),
             (address shl 8) or load.opcode, load.offset.toInt(), cost = cost,
         )
         height = if (set == null) at + 1 else at
         if (tee != null) {
-            emitTeeBranch(scope, pc + cost, checkNotNull(set).index, tee)
+            emitTeeBranch(scope, pc + cost, checkNotNull(set), tee)
             return cost + 1
         }
         return cost
     }
 
+    private fun destination(consumer: IrInstruction, tee: Label?): Int? =
+        if (consumer.opcode == 0x21 || tee != null) consumer.immediate else null
+
     /** Keep a tee followed immediately by br_if in its local slot. */
     private fun teeBranch(scope: I32Scope, pc: Int): Label? {
-        val tee = scope.body.getOrNull(pc) as? Instr.FcIndex ?: return null
-        if (tee.opcode != 0x22) return null
-        val branch = scope.body.getOrNull(pc + 1) as? Instr.BrIf ?: return null
-        return branchTarget(branch.depth)
+        if (scope[pc].opcode != 0x22) return null
+        val branch = scope[pc + 1]
+        return if (branch.opcode == 0x0D) branchTarget(branch.immediate) else null
     }
 
     private fun emitTeeBranch(scope: I32Scope, pc: Int, local: Int, target: Label) {
@@ -508,16 +522,18 @@ private class I32Planner(
         emit(scope, pc, I32Op.IF_TRUE, dest = 1, left = local, target = target)
     }
 
-    private fun Instr?.isProducer(): Boolean =
-        this is Instr.I32Const || (this is Instr.FcIndex && opcode == 0x20 && index in 0 until locals)
+    private fun IrInstruction.isProducer(): Boolean =
+        opcode == 0x41 || (opcode == 0x20 && immediate in 0 until locals)
 
-    private fun Int.isPureBinary(): Boolean =
-        this in 0x46..0x4f || this in 0x6a..0x6c || this in 0x71..0x78
+    private fun Int.isPureBinary(): Boolean {
+        val signature = numericSignature(this) ?: return false
+        return signature.arity == 2 && signature.input == ValType.I32 && !signature.mayTrap
+    }
 
     private fun Int.isAssociative(): Boolean =
         this == 0x6a || this == 0x6c || this in 0x71..0x73
 
-    private fun Instr?.isBinary(): Boolean = this is Instr.Simple && opcode.isPureBinary()
+    private fun IrInstruction.isBinary(): Boolean = opcode.isPureBinary()
 
     /**
      * A standalone local.get under a short, pure expression can supply the
@@ -548,13 +564,14 @@ private class I32Planner(
     // those two patterns to their union. This also handles the sign bit.
     // The local is only read, so both comparisons observe the same value.
     private fun comparePair(scope: I32Scope, pc: Int, local: Int, value: Int, opcode: Int): Boolean {
-        val body = scope.body
-        if (pc + 6 >= body.size || body[pc + 5].opcode != opcode) return false
+        if (scope[pc + 5].opcode != opcode) return false
         val combine = if (opcode == 0x46) 0x72 else 0x71 // eq + or, ne + and
-        if (body[pc + 6].opcode != combine) return false
-        val other = body[pc + 3] as? Instr.FcIndex ?: return false
-        if (other.opcode != 0x20 || other.index != local) return false
-        val second = (body[pc + 4] as? Instr.I32Const)?.value ?: return false
+        if (scope[pc + 6].opcode != combine) return false
+        val other = scope[pc + 3]
+        if (other.opcode != 0x20 || other.immediate != local) return false
+        val constant = scope[pc + 4]
+        if (constant.opcode != 0x41) return false
+        val second = constant.immediate
         val mask = value xor second
         if (mask.countOneBits() != 1) return false
         peak = maxOf(peak, height + 3)
@@ -568,25 +585,25 @@ private class I32Planner(
     /** Fuse adjacent producers and eligible local reads below pure operands. */
     private fun expression(scope: I32Scope, pc: Int): Int {
         val body = scope.body
-        val first = body[pc]
-        val next = body.getOrNull(pc + 1)
-        if (first is Instr.FcIndex) {
-            val inverted = next is Instr.Simple && next.opcode == 0x45
-            val branch = if (inverted) body.getOrNull(pc + 2) else next
-            if (branch is Instr.BrIf) {
-                val target = branchTarget(branch.depth) ?: return 0
+        val first = scope[pc]
+        val next = scope[pc + 1]
+        if (first.opcode == 0x20) {
+            val inverted = next.opcode == 0x45
+            val branch = if (inverted) scope[pc + 2] else next
+            if (branch.opcode == 0x0D) {
+                val target = branchTarget(branch.immediate) ?: return 0
                 val op = if (inverted) I32Op.IF_FALSE else I32Op.IF_TRUE
                 // A slow exit replays local.get and the optional eqz. Neither
                 // can trap or modify a local, and the original peak still counts.
                 val length = if (inverted) 3 else 2
                 peak = maxOf(peak, height + 1)
-                emit(scope, pc, op, left = first.index, target = target, cost = length)
+                emit(scope, pc, op, left = first.immediate, target = target, cost = length)
                 return length
             }
         }
-        if (first is Instr.FcIndex && scope.kind == ControlKind.Function && pc == body.lastIndex) {
+        if (first.opcode == 0x20 && scope.kind == ControlKind.Function && pc == body.lastIndex) {
             // A final local.get can return its value directly.
-            emit(scope, pc, I32Op.RETURN, left = first.index)
+            emit(scope, pc, I32Op.RETURN, left = first.immediate)
             peak = maxOf(peak, ++height)
             return 1
         }
@@ -594,7 +611,7 @@ private class I32Planner(
         // Consume any missing inputs from the existing operand slots.
         val producers = when {
             first.isBinary() -> 0
-            first is Instr.FcIndex && next.isProducer() && body.getOrNull(pc + 2).isBinary() -> 2
+            first.opcode == 0x20 && next.isProducer() && scope[pc + 2].isBinary() -> 2
             next.isBinary() -> 1
             else -> -1
         }
@@ -605,33 +622,29 @@ private class I32Planner(
         peak = maxOf(peak, height + pushed)
         val out = locals + height - consumed
         val length = if (binary) producers + 1 else 1
-        val consumer = body.getOrNull(pc + length)
+        val consumer = scope[pc + length]
         val tee = teeBranch(scope, pc + length)
-        val set = (consumer as? Instr.FcIndex)?.takeIf { it.opcode == 0x21 || tee != null }
-        if (set != null && set.index !in 0 until locals) return 0
-        val branch = if (binary && consumer is Instr.BrIf) {
-            branchTarget(consumer.depth) ?: return 0
+        val set = destination(consumer, tee)
+        if (set != null && set !in 0 until locals) return 0
+        val branch = if (binary && consumer.opcode == 0x0D) {
+            branchTarget(consumer.immediate) ?: return 0
         } else null
         val pushes = set == null && branch == null
         val cost = if (pushes) length else length + 1
-        val destination = set?.index ?: out
+        val destination = set ?: out
         if (binary) {
             val savedRead = if (consumed == 2 && branch == null) takeLeftLocal(scope, out) else null
-            val left = if (producers == 2) (first as Instr.FcIndex).index else savedRead ?: out
-            val rhs = if (producers > 0) body[pc + producers - 1] else null
-            val right = when (rhs) {
-                is Instr.I32Const -> rhs.value
-                is Instr.FcIndex -> rhs.index
-                else -> out + 1
-            }
-            val flags = (if (rhs is Instr.I32Const) I32Op.IMMEDIATE else 0) or
+            val left = if (producers == 2) first.immediate else savedRead ?: out
+            val rhs = if (producers > 0) scope[pc + producers - 1] else IrInstruction.Exit
+            val right = if (producers > 0) rhs.immediate else out + 1
+            val flags = (if (rhs.opcode == 0x41) I32Op.IMMEDIATE else 0) or
                 (if (branch != null) I32Op.BRANCH else 0)
-            val opcode = body[pc + producers].opcode
-            if (producers == 2 && rhs is Instr.I32Const && opcode in 0x46..0x47 &&
+            val opcode = scope[pc + producers].opcode
+            if (producers == 2 && rhs.opcode == 0x41 && opcode in 0x46..0x47 &&
                 comparePair(scope, pc, left, right, opcode)
             ) return 7
-            if (producers == 2 && consumer is Instr.Call && !loopRoot &&
-                consumer.funcIndex == function && parameters == 1
+            if (producers == 2 && consumer.opcode == 0x10 && !loopRoot &&
+                consumer.immediate == function && parameters == 1
             ) {
                 // Both inputs are local reads or constants and cannot trap.
                 // The only possible exit is at the call with its argument ready.
@@ -644,16 +657,16 @@ private class I32Planner(
             // Keep a recursive caller’s final arithmetic and explicit return
             // together. Neither operation can suspend or trap.
             // Retain the pre-fusion operand peak and charge both operations.
-            if (recursive && consumer === Instr.Return && pc + length == body.lastIndex) {
+            if (recursive && consumer.opcode == 0x0F && pc + length == body.lastIndex) {
                 emit(scope, pc, I32Op.RETURN or flags, opcode, left, right, cost = sourceCost + 1)
                 height = scope.base + scope.results
                 return length + 1
             }
             emit(scope, pc, opcode or flags, destination, left, right, branch, sourceCost)
-        } else if (first is Instr.I32Const) {
-            emit(scope, pc, I32Op.CONST, destination, first.value, cost = cost)
+        } else if (first.opcode == 0x41) {
+            emit(scope, pc, I32Op.CONST, destination, first.immediate, cost = cost)
         } else {
-            emit(scope, pc, I32Op.MOVE, destination, (first as Instr.FcIndex).index, cost = cost)
+            emit(scope, pc, I32Op.MOVE, destination, first.immediate, cost = cost)
         }
         height += (if (pushes) 1 else 0) - consumed
         if (tee != null) {

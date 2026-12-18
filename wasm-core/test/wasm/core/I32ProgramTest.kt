@@ -3,6 +3,7 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
+import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Instr
@@ -38,6 +39,35 @@ import kotlinx.coroutines.withTimeout
 
 class I32ProgramTest {
     private val observed = StoreConfig(listener = object : ExecutionListener {})
+
+    @Test
+    fun specializationUsesNormalizedOpcodesAndStopsAtTrappingOperators(): Unit = runBlocking {
+        fun program(opcode: Int) = module(parameters = 1, body = buildList {
+            add(this@I32ProgramTest.get(0))
+            repeat(8) {
+                add(I32Const(1))
+                add(Instr.Plain(opcode))
+            }
+        })
+        val add = program(0x6A)
+        val divide = program(0x6D)
+        for (cached in listOf(true, false)) {
+            val store = Store()
+            try {
+                if (!cached) {
+                    val bodies = FrozenInstructions.Builder()
+                    repeat(MAX_IR_BODIES_PER_STORE) { store.bodyPlan(bodies.freeze(listOf(I32Const(it)))) }
+                }
+                assertEquals(cached, store.bodyPlan(add.functions.single().body).ir != null)
+                assertEquals(listOf(Value.I32(42)), Instance(store, add, ResolvedImports()).run(34))
+                assertEquals(1, store.codeCacheStats().i32Programs)
+                assertEquals(listOf(Value.I32(34)), Instance(store, divide, ResolvedImports()).run(34))
+                assertEquals(1, store.codeCacheStats().i32Programs)
+            } finally {
+                store.cancel()
+            }
+        }
+    }
 
     @Test
     fun binaryOperatorsMatchTheObservedInterpreterAcrossOperandShapes(): Unit = runBlocking {
