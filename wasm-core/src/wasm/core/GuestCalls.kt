@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.functionTypeMatches
+import io.heapy.kwasm.ir.FieldRead
 import io.heapy.kwasm.ir.IrInstruction
 
 /** True leaves a frozen pending import for the suspendable dispatcher. */
@@ -65,6 +66,10 @@ private fun Instance.pushGuestCall(
     }
 
     stack.ensureCallCapacity(parameters, declared)
+    val plan = store.code.planFor(function.body)
+    val read = plan.fieldRead
+    if (read != null && arguments == null && !tail && parameters == 1 && results == 1 && tryFieldRead(read)) return
+
     val localsBase = stack.locals.size
     if (arguments == null) {
         stack.values.moveTopTo(stack.locals, parameters)
@@ -82,6 +87,7 @@ private fun Instance.pushGuestCall(
         parameterCount = 0,
         resultCount = results,
         labelArity = results,
+        bodyPlan = plan,
     )
     val frame = stack.acquireFrame(
         instance = this,
@@ -94,6 +100,27 @@ private fun Instance.pushGuestCall(
     )
     stack.frames.addLast(frame)
     store.config.listener?.onCallStarted(this, functionIndex, stack.locals.toList(localsBase, parameters))
+}
+
+/**
+ * The call checkpoint and capacity checks have already run. Keep the receiver and
+ * the countdown intact on any miss so the real frame can pause or fault at its source PC.
+ */
+private fun Instance.tryFieldRead(read: FieldRead): Boolean {
+    val config = store.config
+    val meter = store.meter
+    if (config.listener != null || meter.costs != null) return false
+    val checked = config.checkpointMode == CheckpointMode.Enabled
+    if (checked && meter.remaining <= read.cost) return false
+    val values = store.stack.values
+    val struct = (values.last() as? Value.Ref.Gc)?.value as? StructObject ?: return false
+    if (read.cast != null && !values.lastMatchesReference(module, read.cast)) return false
+
+    values.dropLast(1)
+    struct.pushTo(read.index, values, read.signed)
+    if (config.canonicalizeNaNs) values.canonicalizeTopNaN()
+    if (checked) meter.remaining -= read.cost
+    return true
 }
 
 private fun resolveIndirect(

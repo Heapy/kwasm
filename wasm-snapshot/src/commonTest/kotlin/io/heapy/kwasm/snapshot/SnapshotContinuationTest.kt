@@ -28,7 +28,7 @@ import kotlinx.coroutines.withTimeout
 
 class SnapshotContinuationTest {
     @Test
-    fun anUnpaidCallResolvesTheTableOnlyAfterResumption(): Unit = runBlocking {
+    fun anUnpaidCallResolvesTheTableOnlyAfterResumption() {
         val module = Module.decode(WatComposer.compose("""
             (module
               (type (func (result i32)))
@@ -38,10 +38,32 @@ class SnapshotContinuationTest {
               (func (type 0) i32.const 42)
               (func (export "run") (type 0) i32.const 0 call_indirect (type 0)))
         """.trimIndent()))
+        checkDeferredRead(module, initialFuel = 1) { guest ->
+            guest.tables.single().set(0, Value.Ref.Func(1, guest))
+        }
+    }
+
+    @Test
+    fun aGetterCanParkAfterTheCastAndReadTheFieldAfterRestore() {
+        val module = Module.decode(WatComposer.compose("""
+            (module
+              (type (struct (field (mut i32))))
+              (global (ref 0) (struct.new 0 (i32.const 1)))
+              (func (param anyref) (result i32) (local (ref null 0))
+                local.get 0 ref.cast (ref null 0) local.tee 1 struct.get 0 0 return)
+              (func (export "run") (result i32) global.get 0 call 0))
+        """.trimIndent()))
+        checkDeferredRead(module, initialFuel = 5) { guest ->
+            val receiver = guest.globals.single().value as Value.Ref.Gc
+            receiver.value!![0] = Value.I32(42)
+        }
+    }
+
+    private fun checkDeferredRead(module: Module, initialFuel: Long, mutate: (Instance) -> Unit): Unit = runBlocking {
         val config = StoreConfig(
             canonicalizeNaNs = true,
             fuelEnabled = true,
-            initialFuel = 1,
+            initialFuel = initialFuel,
             fuelExhaustionPolicy = FuelExhaustionPolicy.Suspend,
         )
         val source = Instance(Store(config), module, ResolvedImports())
@@ -54,7 +76,7 @@ class SnapshotContinuationTest {
                 KwasmSnapshot.restore(KwasmSnapshot.capture(source), restored)
                 for (guest in listOf(source, restored)) {
                     assertEquals(0L, guest.store.fuel)
-                    guest.tables.single().set(0, Value.Ref.Func(1, guest))
+                    mutate(guest)
                     guest.store.addFuel(2)
                 }
                 assertEquals(listOf(Value.I32(42)), invocation.await())

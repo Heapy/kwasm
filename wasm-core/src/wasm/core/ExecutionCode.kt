@@ -4,8 +4,10 @@ import io.heapy.kwasm.binary.BodyId
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.ir.ExecutableBody
+import io.heapy.kwasm.ir.FieldRead
 import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.I32Plan
+import io.heapy.kwasm.ir.fieldRead
 
 /** Counts and primitive array payload sizes. All caches are local to one [Store]. */
 @ExperimentalKwasmApi
@@ -21,7 +23,7 @@ public data class CodeCacheStats(
 )
 
 /** Store-local decisions. Ineligible bodies need no extra cache entries. */
-internal class BodyPlan(val id: BodyId?, val ir: ExecutableBody?) {
+internal class BodyPlan(val id: BodyId?, val ir: ExecutableBody?, val fieldRead: FieldRead? = null) {
     val fusions: ByteArray? = ir?.let { Fusion.plan(it, USE_TWO_SLOT_I32_EXPRESSION_PLAN) }
     var checkedI32 = false
     var i32: I32Plan? = null
@@ -131,7 +133,7 @@ internal class ExecutionCode(
 
     private fun build(body: FrozenInstructions): BodyPlan {
         val ir = if (body.size <= MAX_IR_BODY_INSTRUCTIONS && budget.tryReserve(body.size)) ExecutableBody(body) else null
-        return BodyPlan(body.id, ir)
+        return BodyPlan(body.id, ir, ir?.fieldRead(body))
     }
 }
 

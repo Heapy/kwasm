@@ -46,8 +46,8 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
         labelArity: Int,
         exceptionHandler: Instr.ExceptionBlock? = null,
         caughtException: GuestException? = null,
+        bodyPlan: BodyPlan = code.planFor(body),
     ): GuestControlFrame {
-        val bodyPlan = code.planFor(body)
         val control = reusableControls.removeLastOrNull()
             ?: return GuestControlFrame(
                 kind,
