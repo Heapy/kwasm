@@ -144,8 +144,9 @@ trailing data, and any configured-limit violation. The target participant must
 have no live pending entries. Because result bytes can contain application
 data, snapshot signing and encryption remain the embedder's responsibility.
 
-Generated non-suspending interface functions need a target-specific blocking
-bridge because core invocation is suspendable. On JVM,
-`Instance.asBindgenHostInvoker()` supplies `JvmRunBlockingWasmBridge`.
-Generated suspend functions invoke core directly. Other host targets can
-construct `KwasmInstanceHostInvoker` with an appropriate `WasmBlockingBridge`.
+`Instance.asBindgenHostInvoker()` provides the same adapter on JVM and
+Kotlin/Native. Generated suspend functions invoke the runtime directly.
+Non-suspending functions use `runBlocking` by default. Call those functions
+only on a thread that the guest and its imports can safely block. Use
+suspend functions for UI callbacks or pass a custom `WasmBlockingBridge`
+to the adapter.

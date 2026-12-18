@@ -501,8 +501,8 @@ interface Greeter {
 
 The processor targets the documented scalar and serialization ABI. Its value
 layout is described in [wasm-bindgen-api/ABI.md](wasm-bindgen-api/ABI.md).
-On JVM, a generated host facade can invoke a guest instance through the
-concrete runtime adapter:
+On JVM and Native a generated host client can invoke a guest instance through
+the same adapter. Prefer suspend functions for UI and event-loop hosts.
 
 ```kotlin
 import io.heapy.kwasm.bindgen.runtime.asBindgenHostInvoker

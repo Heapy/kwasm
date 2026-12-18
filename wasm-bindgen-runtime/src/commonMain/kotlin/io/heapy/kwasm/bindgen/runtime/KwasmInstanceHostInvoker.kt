@@ -9,6 +9,7 @@ import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
 import io.heapy.kwasm.bindgen.WasmHostInvoker
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -102,14 +103,22 @@ private fun Instance.wasmJsMemory(): MemoryInstance? {
 /**
  * Bridge used only for non-suspending generated boundary functions.
  *
- * The portable adapter cannot choose how a host target blocks a thread. JVM
- * callers normally use `JvmRunBlockingWasmBridge`; other targets may supply a
- * host-appropriate bridge. Suspend boundary functions bypass this bridge.
+ * Suspend boundary functions bypass this bridge. Non-suspending clients
+ * must run on a thread where blocking cannot prevent guest progress.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public fun interface WasmBlockingBridge {
     public fun execute(block: suspend () -> ByteArray): ByteArray
 }
+
+private val defaultBlockingBridge = WasmBlockingBridge { block -> runBlocking { block() } }
+
+/** Create the JVM or Native adapter passed to a generated host client. Prefer suspend calls on UI threads. */
+@io.heapy.kwasm.ExperimentalKwasmApi
+public fun Instance.asBindgenHostInvoker(
+    limits: KwasmBindgenRuntimeLimits = KwasmBindgenRuntimeLimits(),
+    blockingBridge: WasmBlockingBridge = defaultBlockingBridge,
+): KwasmInstanceHostInvoker = KwasmInstanceHostInvoker(this, blockingBridge, limits)
 
 /**
  * Concrete [WasmHostInvoker] backed by a kwasm [Instance].
