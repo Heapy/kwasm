@@ -323,6 +323,7 @@ directly so initialization and earlier effects are not repeated.
 ### Store limits and lifecycle
 
 The operand stack and local stack each default to 1,048,576 slots.
+The operand limit also applies to each constant expression during instantiation.
 `maxLocalStackSlots` counts parameters and declared locals across all live
 guest calls. A call that would exceed it traps with `CALL_STACK_EXHAUSTED`.
 Tail calls release the previous frame before reserving locals for the next

@@ -461,6 +461,37 @@ class ExecutionTest {
     }
 
     @Test
+    fun extendedConstantsObserveTheOperandLimitAcrossInitializers() {
+        val module = validatedModule {
+            globals += Global(
+                GlobalType(ValType.I32, Mutability.CONST),
+                listOf(I32Const(Int.MAX_VALUE), I32Const(1), Numeric(0x6A)),
+            )
+            globals += Global(
+                GlobalType(ValType.I64, Mutability.CONST),
+                listOf(I64Const(6), I64Const(9), I64Const(2), Numeric(0x7D), Numeric(0x7E)),
+            )
+            globals += Global(
+                GlobalType(ValType.I32, Mutability.CONST),
+                listOf(GlobalGet(0), I32Const(1), Numeric(0x6B)),
+            )
+        }
+        fun store(slots: Int) = Store(StoreConfig(limits = ExecutionLimits(maxValueStackSlots = slots)))
+        val tight = store(2)
+        val failure = assertFailsWith<InstantiationFailure> {
+            Instance(tight, module, ResolvedImports())
+        }
+        assertEquals(TrapKind.STACK_EXHAUSTED, assertIs<WasmTrap>(failure.cause).kind)
+        assertTrue(tight.stack.values.isEmpty())
+        val exact = store(3)
+        val globals = Instance(exact, module, ResolvedImports()).globals
+        assertEquals(Value.I32(Int.MIN_VALUE), globals[0].value)
+        assertEquals(Value.I64(42), globals[1].value)
+        assertEquals(Value.I32(Int.MAX_VALUE), globals[2].value)
+        assertTrue(exact.stack.values.isEmpty())
+    }
+
+    @Test
     fun constantExpressionsCanonicalizeFloatsBeforeStoringThemInObjects() {
         val f32 = 0xffc1_2345u.toInt()
         val f64 = 0xfff8_0000_0000_1234uL.toLong()

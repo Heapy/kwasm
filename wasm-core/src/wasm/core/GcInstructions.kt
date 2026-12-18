@@ -6,14 +6,19 @@ import io.heapy.kwasm.binary.SlotKind
 import io.heapy.kwasm.binary.slotKind
 
 /** Cast branches run in the control dispatcher. All other WasmGC operations finish synchronously. */
-internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: Gc) {
+internal fun execGc(
+    instance: Instance,
+    stack: RuntimeValueStack,
+    instruction: Gc,
+    initializing: Boolean = false,
+) {
     val module = instance.module
     val origin = instance.gcOwner
 
     when (instruction.subOpcode) {
         0, 1 -> {
             val defaults = instruction.subOpcode == 1
-            val struct = instance.newStruct(instruction.firstIndex, defaults)
+            val struct = instance.newStruct(instruction.firstIndex, defaults, if (initializing) stack else null)
             if (!defaults) {
                 for (i in struct.indices.reversed()) struct.popFrom(i, stack, origin)
             }
@@ -30,7 +35,12 @@ internal fun execGc(instance: Instance, stack: RuntimeValueStack, instruction: G
         }
         6, 7, 8 -> {
             val length = if (instruction.subOpcode == 8) instruction.count else stack.removeLastI32()
-            val array = instance.newArray(instruction.firstIndex, length, defaults = instruction.subOpcode == 7)
+            val array = instance.newArray(
+                instruction.firstIndex,
+                length,
+                defaults = instruction.subOpcode == 7,
+                constants = if (initializing) stack else null,
+            )
             when (instruction.subOpcode) {
                 6 -> array.fill(stack.removeLast(), origin = origin)
                 8 -> for (i in array.indices.reversed()) array.popFrom(i, stack, origin)

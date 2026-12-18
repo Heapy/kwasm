@@ -64,6 +64,7 @@ internal fun Instance.prepareSnapshotStorage(
     if (snapshot.elementValues.keys.any { it !in elementSegments.indices }) {
         throw SnapshotStateException("unknown element segment in snapshot")
     }
+    val evaluator = ConstExprEvaluator(this)
     val elements = snapshot.elementSegmentsDropped.mapIndexed { index, dropped ->
         val original = module.elementSegments[index]
         val saved = snapshot.elementValues[index]
@@ -77,8 +78,7 @@ internal fun Instance.prepareSnapshotStorage(
         val type = (original.mode as ElementMode.Passive).type
         if (saved == null) {
             // The compact form is only used for local functions and nulls.
-            val evaluator = ConstExprEvaluator(this)
-            Array(original.exprs.size) { evaluator.evalRef(original.exprs[it], type) }
+            Array(original.exprs.size) { evaluator.evalRef(original.exprs[it]) }
         } else {
             if (saved.size != original.exprs.size) {
                 throw SnapshotStateException("element segment $index has the wrong number of values")

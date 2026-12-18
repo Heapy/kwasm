@@ -6,15 +6,11 @@ import io.heapy.kwasm.binary.ElementMode
 import io.heapy.kwasm.binary.ElementSegment
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
-import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
-import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.RefType
-import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.binary.functionTypesEquivalent
 
@@ -115,9 +111,10 @@ public class Instance private constructor(
     private fun initializeState() {
         try {
             store.gcHeap.checkBoundary(initializing = this)
-            initializeGlobals()
-            initializeTables()
-            initializeDataSegments()
+            val evaluator = ConstExprEvaluator(this)
+            initializeGlobals(evaluator)
+            initializeTables(evaluator)
+            initializeDataSegments(evaluator)
         } catch (failure: WasmInstantiationException) {
             throw failure
         } catch (trap: WasmTrap) {
@@ -196,30 +193,25 @@ public class Instance private constructor(
             import.field,
         )
 
-    private fun initializeGlobals() {
-        val evaluator = ConstExprEvaluator(this)
+    private fun initializeGlobals(evaluator: ConstExprEvaluator) {
         val importedCount = imports.globals.size
         module.globals.forEachIndexed { i, g ->
-            val v = evaluator.eval(g.init, g.type.type)
+            val v = evaluator.eval(g.init)
             globals[importedCount + i].init(v)
         }
     }
 
-    private fun initializeTables() {
-        val evaluator = ConstExprEvaluator(this)
+    private fun initializeTables(evaluator: ConstExprEvaluator) {
         module.tables.forEachIndexed { index, declaration ->
             val table = tables[imports.tables.size + index]
-            val initial = evaluator.evalRef(declaration.init, declaration.type.element)
+            val initial = evaluator.evalRef(declaration.init)
             table.fillRange(0, initial, table.size)
         }
         module.elementSegments.forEachIndexed { segmentIndex, seg ->
             when (val mode = seg.mode) {
                 is ElementMode.Active -> {
                     val table = tables[mode.tableIndex]
-                    val offset = when (table.indexType) {
-                        IndexType.I32 -> (evaluator.eval(mode.offset, ValType.I32) as Value.I32).v.toUInt().toULong()
-                        IndexType.I64 -> (evaluator.eval(mode.offset, ValType.I64) as Value.I64).v.toULong()
-                    }
+                    val offset = evaluator.evalIndex(mode.offset, table.indexType)
                     val tableSize = table.size.toULong()
                     val elementCount = seg.exprs.size.toULong()
                     if (elementCount > tableSize || offset > tableSize - elementCount) {
@@ -237,14 +229,14 @@ public class Instance private constructor(
                     // an imported table remain visible after instantiation
                     // fails, but a failing segment must not leave a partial
                     // prefix behind.
-                    val values = evaluateElementRoots(segmentIndex, seg, seg.activeType ?: FuncRefType, evaluator)
+                    val values = evaluateElementRoots(segmentIndex, seg, evaluator)
                     elementSegments[segmentIndex] = emptyArray()
                     values.forEachIndexed { i, refValue ->
                         table.set((offset + i.toULong()).toInt(), refValue)
                     }
                 }
                 is ElementMode.Passive -> {
-                    evaluateElementRoots(segmentIndex, seg, mode.type, evaluator)
+                    evaluateElementRoots(segmentIndex, seg, evaluator)
                 }
                 // Active and declarative segments remain empty after instantiation.
                 is ElementMode.Declarative -> Unit
@@ -256,33 +248,26 @@ public class Instance private constructor(
     private fun evaluateElementRoots(
         index: Int,
         segment: ElementSegment,
-        type: RefType,
         evaluator: ConstExprEvaluator,
     ): Array<Value.Ref> {
         val values = Array<Value.Ref>(segment.exprs.size) { Value.NULL_GC }
         elementSegments[index] = values
-        for (i in values.indices) values[i] = evaluator.evalRef(segment.exprs[i], type)
+        for (i in values.indices) values[i] = evaluator.evalRef(segment.exprs[i])
         return values
     }
 
-    private fun initializeDataSegments() {
-        val evaluator = ConstExprEvaluator(this)
+    private fun initializeDataSegments(evaluator: ConstExprEvaluator) {
         module.dataSegments.forEachIndexed { segmentIndex, seg ->
             when (val mode = seg.mode) {
                 is DataMode.Active -> {
                     val mem = memories[mode.memoryIndex]
-                    val address = when (mem.indexType) {
-                        IndexType.I32 ->
-                            (evaluator.eval(mode.offset, ValType.I32) as Value.I32).v.toUInt().toULong()
-                        IndexType.I64 ->
-                            (evaluator.eval(mode.offset, ValType.I64) as Value.I64).v.toULong()
-                    }
+                    val address = evaluator.evalIndex(mode.offset, mem.indexType)
                     if (
                         seg.rawInit.size > mem.byteSize ||
                         address > (mem.byteSize - seg.rawInit.size).toULong()
                     ) {
                         throw ExecutionTrap.oobMemory(
-                            if (address > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else address.toLong(),
+                            address.saturatedLong(),
                             seg.rawInit.size,
                         )
                     }

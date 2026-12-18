@@ -1,84 +1,54 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
-import io.heapy.kwasm.binary.RefType
-import io.heapy.kwasm.binary.ValType
 
-/**
- * Evaluates a Wasm 3 constant (init) expression over a small value stack.
- *
- * In addition to numeric/reference constants, globals, and extended-const
- * integer arithmetic, this includes the GC constructors and reference
- * conversions classified as constant by the core specification.
- */
-@io.heapy.kwasm.ExperimentalKwasmApi
-@io.heapy.kwasm.InternalKwasmApi
-public class ConstExprEvaluator(private val instance: Instance) {
+/** One scratch stack per initialization, kept separate from any parked invocation. */
+internal class ConstExprEvaluator(private val instance: Instance) {
+    private val canonicalize = instance.store.config.canonicalizeNaNs
+    private val limits = instance.store.config.limits
+    private var scratch: RuntimeValueStack? = null
 
-    public fun eval(expr: List<Instr>, expected: ValType): Value {
-        val stack = ArrayDeque<Value>()
-        val canonicalize = instance.store.config.canonicalizeNaNs
+    fun evalRef(expr: List<Instr>): Value.Ref = eval(expr) as Value.Ref
+
+    fun evalIndex(expr: List<Instr>, type: IndexType): ULong = when (type) {
+        IndexType.I32 -> (eval(expr) as Value.I32).v.toUInt().toULong()
+        IndexType.I64 -> (eval(expr) as Value.I64).v.toULong()
+    }
+
+    fun eval(expr: List<Instr>): Value {
+        // Most offsets, element entries and globals need only their final boxed value.
+        when (val ins = expr.singleOrNull()) {
+            is I32Const -> return Value.I32(ins.value)
+            is I64Const -> return Value.I64(ins.value)
+            is F32Const -> return Value.F32(ins.value).canonicalizeNaN(canonicalize)
+            is F64Const -> return Value.F64(ins.value).canonicalizeNaN(canonicalize)
+            is RefNull, is RefFunc, is GlobalGet -> return binding(ins).canonicalizeNaN(canonicalize)
+            else -> Unit
+        }
+        val stack = scratch ?: RuntimeValueStack(initialCapacity = 8).also { scratch = it }
         for (ins in expr) {
             when (ins) {
-                is I32Const -> stack.addLast(Value.I32(ins.value))
-                is I64Const -> stack.addLast(Value.I64(ins.value))
-                is F32Const -> stack.addLast(Value.F32(ins.value).canonicalizeNaN(canonicalize))
-                is F64Const -> stack.addLast(Value.F64(ins.value).canonicalizeNaN(canonicalize))
-                is RefNull -> stack.addLast(nullValue(ins.heap, instance.module))
-                is RefFunc -> stack.addLast(Value.Ref.Func(ins.funcIndex, instance))
-                is GlobalGet -> stack.addLast(instance.globals[ins.index].value.canonicalizeNaN(canonicalize))
-                is Numeric -> when (ins.opcode) {
-                    0x6A -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLast(Value.I32(a + b)) }
-                    0x6B -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLast(Value.I32(a - b)) }
-                    0x6C -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLast(Value.I32(a * b)) }
-                    0x7C -> { val b = stack.removeLastI64(); val a = stack.removeLastI64(); stack.addLast(Value.I64(a + b)) }
-                    0x7D -> { val b = stack.removeLastI64(); val a = stack.removeLastI64(); stack.addLast(Value.I64(a - b)) }
-                    0x7E -> { val b = stack.removeLastI64(); val a = stack.removeLastI64(); stack.addLast(Value.I64(a * b)) }
-                    else -> throw IllegalArgumentException("const expr simple opcode ${ins.opcode}")
-                }
-                is Gc -> evalGc(ins, stack)
-                else -> throw IllegalArgumentException("const expr instr $ins")
+                is I32Const -> stack.addLastI32(ins.value)
+                is I64Const -> stack.addLastI64(ins.value)
+                is F32Const -> stack.addLastF32(ins.value)
+                is F64Const -> stack.addLastF64(ins.value)
+                is Numeric -> execNumeric(ins.opcode, stack)
+                is Gc -> execGc(instance, stack, ins, initializing = true)
+                else -> stack.addLast(binding(ins))
             }
+            if (canonicalize) stack.canonicalizeTopNaN()
+            limits.ensureValueLimit(stack.size)
         }
-        if (stack.size != 1) throw IllegalArgumentException("const expr produced ${stack.size} values")
-        return stack.last()
+        check(stack.size == 1) { "expected one result from validated constant expression" }
+        return stack.removeLast()
     }
 
-    public fun evalRef(expr: List<Instr>, @Suppress("UNUSED_PARAMETER") type: RefType): Value.Ref =
-        eval(expr, ValType.I32) as Value.Ref
-
-    private fun evalGc(instruction: Gc, stack: ArrayDeque<Value>) {
-        when (instruction.subOpcode) {
-            0, 1 -> {
-                val defaults = instruction.subOpcode == 1
-                val struct = instance.newStruct(instruction.firstIndex, defaults, stack)
-                if (!defaults) {
-                    for (i in struct.indices.reversed()) struct[i] = stack.removeLast()
-                }
-                stack.addLast(Value.Ref.Gc(struct))
-            }
-            6, 7, 8 -> {
-                val length = if (instruction.subOpcode == 8) instruction.count else stack.removeLastI32()
-                val array = instance.newArray(instruction.firstIndex, length, defaults = instruction.subOpcode == 7, constants = stack)
-                when (instruction.subOpcode) {
-                    6 -> array.fill(stack.removeLast())
-                    8 -> for (i in array.indices.reversed()) array[i] = stack.removeLast()
-                }
-                stack.addLast(Value.Ref.Gc(array))
-            }
-            26 -> stack.addLast((stack.removeLast() as Value.Ref).internalizeExtern())
-            27 -> stack.addLast((stack.removeLast() as Value.Ref).externalizeAny())
-            28 -> {
-                val value = stack.removeLastI32()
-                stack.addLast(Value.Ref.I31(value shl 1 shr 1))
-            }
-            else -> throw IllegalArgumentException(
-                "non-constant GC instruction 0xfb/${instruction.subOpcode}",
-            )
-        }
+    private fun binding(ins: Instr): Value = when (ins) {
+        is RefNull -> nullValue(ins.heap, instance.module)
+        is RefFunc -> Value.Ref.Func(ins.funcIndex, instance)
+        is GlobalGet -> instance.globals[ins.index].value
+        else -> error("invalid constant instruction $ins")
     }
-
-    private fun ArrayDeque<Value>.removeLastI32(): Int = (removeLast() as Value.I32).v
-    private fun ArrayDeque<Value>.removeLastI64(): Long = (removeLast() as Value.I64).v
 }

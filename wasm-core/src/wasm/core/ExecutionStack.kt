@@ -31,22 +31,9 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
         }
     }
 
-    fun ensureValueLimit() {
-        if (values.size > limits.maxValueStackSlots) {
-            stackExhausted(values.size.toLong())
-        }
-    }
+    fun ensureValueLimit() = limits.ensureValueLimit(values.size)
 
-    fun ensureHostResultCapacity(count: Int) {
-        if (count > limits.maxValueStackSlots - values.size) {
-            stackExhausted(values.size.toLong() + count)
-        }
-    }
-
-    private fun stackExhausted(size: Long): Nothing = throw ExecutionTrap(
-        TrapKind.STACK_EXHAUSTED,
-        "value stack has $size slots; maximum is ${limits.maxValueStackSlots}",
-    )
+    fun ensureHostResultCapacity(count: Int) = limits.ensureValueLimit(values.size, count)
 
     fun acquireControl(
         kind: ControlKind,

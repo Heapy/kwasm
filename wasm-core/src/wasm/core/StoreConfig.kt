@@ -44,6 +44,7 @@ public enum class CheckpointMode {
 @ExperimentalKwasmApi
 public data class ExecutionLimits(
     public val maxFrames: Int = 65_536,
+    /** Operand slots in an invocation or a constant expression during initialization. */
     public val maxValueStackSlots: Int = 1_048_576,
     /** Maximum length of one guest GC array, measured in elements regardless of storage type. */
     public val maxGcArrayElements: Int = 10_000_000,
@@ -64,6 +65,15 @@ public data class ExecutionLimits(
         require(maxTableElements >= 0) { "maxTableElements must be non-negative" }
         require(maxGcHeapBytes >= 0) { "maxGcHeapBytes must be non-negative" }
         require(maxGcArrayElements >= 0) { "maxGcArrayElements must be non-negative" }
+    }
+}
+
+internal fun ExecutionLimits.ensureValueLimit(size: Int, additional: Int = 0) {
+    if (additional > maxValueStackSlots - size) {
+        throw ExecutionTrap(
+            TrapKind.STACK_EXHAUSTED,
+            "value stack has ${size.toLong() + additional} slots, maximum is $maxValueStackSlots",
+        )
     }
 }
 

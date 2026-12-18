@@ -589,18 +589,12 @@ private class Validator(
                     }
                     stack.add(global.type)
                 }
-                is Numeric -> when (instruction.opcode) {
-                    0x6A, 0x6B, 0x6C -> {
-                        pop(ValType.I32)
-                        pop(ValType.I32)
-                        stack.add(ValType.I32)
+                is Numeric -> {
+                    if (instruction.opcode !in 0x6A..0x6C && instruction.opcode !in 0x7C..0x7E) {
+                        invalid("$location contains non-constant instruction 0x${instruction.opcode.toString(16)}")
                     }
-                    0x7C, 0x7D, 0x7E -> {
-                        pop(ValType.I64)
-                        pop(ValType.I64)
-                        stack.add(ValType.I64)
-                    }
-                    else -> invalid("$location contains non-constant instruction 0x${instruction.opcode.toString(16)}")
+                    repeat(instruction.arity) { pop(instruction.input) }
+                    stack.add(instruction.result)
                 }
                 is Gc -> when (instruction.subOpcode) {
                     0 -> {

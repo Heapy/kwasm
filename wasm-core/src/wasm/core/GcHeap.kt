@@ -67,7 +67,7 @@ internal class GcHeap(private val store: Store) {
 
     fun traceStats(): GcTraceStats = GcTraceStats(boundaryChecks, boundaryTraces, pressureTraces, visitedNodes)
 
-    fun reserve(bytes: Long, instance: Instance, constants: List<Value>? = null) {
+    fun reserve(bytes: Long, instance: Instance, constants: RuntimeValueStack? = null) {
         if (guard != null) {
             if (bytes > limit - upperBound) {
                 guard.valid = false
@@ -75,7 +75,7 @@ internal class GcHeap(private val store: Store) {
                 if (constants != null) {
                     // The instance is registered only after its initializers all succeed.
                     trace.instance(instance)
-                    trace.values(constants)
+                    constants.visitReferences(trace)
                 }
                 pressureTraces++
                 checkLimit(trace, bytes)

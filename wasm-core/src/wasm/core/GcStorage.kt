@@ -301,7 +301,7 @@ public class StructObject @InternalKwasmApi constructor(
     }
 }
 
-internal fun Instance.newStruct(typeIndex: Int, defaults: Boolean, constants: List<Value>? = null): StructObject {
+internal fun Instance.newStruct(typeIndex: Int, defaults: Boolean, constants: RuntimeValueStack? = null): StructObject {
     val type = module.types[typeIndex] as StructType
     store.gcHeap.reserve(GcHeapCost.struct(type), this, constants)
     val struct = StructObject(this, typeIndex, type)
@@ -319,7 +319,7 @@ internal fun Instance.newArray(
     typeIndex: Int,
     size: Int,
     defaults: Boolean = false,
-    constants: List<Value>? = null,
+    constants: RuntimeValueStack? = null,
 ): ArrayObject {
     val type = module.types[typeIndex] as ArrayType
     val storage = type.field.storage
