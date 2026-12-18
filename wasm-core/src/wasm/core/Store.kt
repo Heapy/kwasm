@@ -384,7 +384,7 @@ public class Store(
         if (invocationCancellationPending) invocationJob?.ensureActive()
         config.listener?.let { listener ->
             val frame = stack.frames.lastOrNull()
-            listener.onCheckpoint(this, frame?.functionIndex, frame?.currentInstructionIndex)
+            listener.onCheckpoint(this, frame?.functionIndex, frame?.nextInstructionIndex)
         }
     }
 
@@ -475,7 +475,7 @@ public class Store(
         if (config.checkpointMode != CheckpointMode.Enabled || !controller.pausePending) return
         enterHostImport(instance, pending)
         val frame = stack.frames.lastOrNull()
-        config.listener?.onCheckpoint(this, frame?.functionIndex, frame?.currentInstructionIndex)
+        config.listener?.onCheckpoint(this, frame?.functionIndex, frame?.nextInstructionIndex)
         pauseIfRequested()
     }
 
@@ -494,7 +494,7 @@ public class Store(
             FuelExhaustionPolicy.Trap -> throw OutOfFuel(
                 frame?.functionIndex,
                 frame?.functionName,
-                stack.trace(),
+                stack.trace(beforeInstruction = true),
             )
             FuelExhaustionPolicy.Suspend -> {
                 statusState.value = StoreStatus.WaitingForFuel

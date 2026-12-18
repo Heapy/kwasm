@@ -30,7 +30,10 @@ public class InstantiationFailure(message: String, cause: Throwable? = null) :
 public class UncaughtWasmException(public val exception: GuestException) :
     KwasmException("uncaught WebAssembly exception")
 
-/** One frame in the synthetic guest stack attached to a [WasmTrap]. */
+/**
+ * A body-relative source PC. The top frame names the faulting operation or,
+ * for [OutOfFuel], the next unpaid operation. Older frames name their call sites.
+ */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public data class GuestStackFrame(
     public val functionIndex: Int,

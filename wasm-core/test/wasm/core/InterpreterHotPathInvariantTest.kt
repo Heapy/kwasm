@@ -350,7 +350,7 @@ class InterpreterHotPathInvariantTest {
                     )
                     assertEquals(
                         if (mode == CheckpointMode.Enabled) {
-                            listOf(0 to -1, 0 to if (argument < 2) 0 else 4)
+                            listOf(0 to 0, 0 to if (argument < 2) 1 else 5)
                         } else {
                             emptyList()
                         },
@@ -369,7 +369,7 @@ class InterpreterHotPathInvariantTest {
 
         assertEquals(fallback, fused)
         assertEquals(Value.I32(2), fused.result)
-        assertEquals(listOf(0 to -1, 0 to -1), fused.checkpoints)
+        assertEquals(listOf(0 to 0, 0 to 0), fused.checkpoints)
     }
 
     @Test
@@ -380,7 +380,7 @@ class InterpreterHotPathInvariantTest {
 
         assertEquals(fallback, fused)
         assertEquals(Value.I32(42), fused.result)
-        assertEquals(listOf(1 to -1, 1 to -1), fused.checkpoints)
+        assertEquals(listOf(1 to 0, 1 to 0), fused.checkpoints)
         assertEquals(StoreStatus.Idle, fused.status)
         assertTrue(fused.pausePending)
     }
@@ -608,7 +608,7 @@ class InterpreterHotPathInvariantTest {
                         functionIndex: Int?,
                         instructionIndex: Int?,
                     ) {
-                        if (!pauseRequested && instructionIndex == 0) {
+                        if (!pauseRequested && instructionIndex == 1) {
                             pauseRequested = true
                             pause = store.requestPause()
                         }

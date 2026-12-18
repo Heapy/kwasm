@@ -153,7 +153,7 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
         }
     }
 
-    fun trace(): List<GuestStackFrame> {
+    fun trace(beforeInstruction: Boolean = false): List<GuestStackFrame> {
         val stack = ArrayList<GuestStackFrame>(frames.size)
         for (index in frames.lastIndex downTo 0) {
             val frame = frames[index]
@@ -161,7 +161,11 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
                 GuestStackFrame(
                     frame.functionIndex,
                     frame.functionName,
-                    frame.currentInstructionIndex,
+                    if (beforeInstruction && index == frames.lastIndex) {
+                        frame.nextInstructionIndex
+                    } else {
+                        frame.currentInstructionIndex
+                    },
                 ),
             )
         }

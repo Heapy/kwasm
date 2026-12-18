@@ -123,6 +123,7 @@ public interface ExecutionListener {
     public fun onArrayAllocated(type: ArrayType, length: Int) {}
     public fun onStructAllocated(type: StructType) {}
     public fun onCallStarted(instance: Instance, functionIndex: Int, arguments: List<Value>) {}
+    /** The next source PC in the active body. A root host import has no guest frame. */
     public fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {}
     public fun onCallFinished(instance: Instance, functionIndex: Int, results: List<Value>) {}
     public fun onTrap(instance: Instance, trap: WasmTrap) {}

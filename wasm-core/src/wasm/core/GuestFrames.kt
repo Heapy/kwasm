@@ -50,6 +50,6 @@ internal class GuestCallFrame(
         signature = null
     }
 
-    val currentInstructionIndex: Int
-        get() = (controls.lastOrNull()?.pc ?: 1) - 1
+    val nextInstructionIndex: Int get() = controls.lastOrNull()?.pc ?: 0
+    val currentInstructionIndex: Int get() = (nextInstructionIndex - 1).coerceAtLeast(0)
 }

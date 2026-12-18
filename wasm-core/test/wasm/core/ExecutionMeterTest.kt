@@ -30,6 +30,66 @@ class ExecutionMeterTest {
     }.build(ByteArray(0)).also(ModuleValidator::validate)
 
     @Test
+    fun exhaustionNamesTheUnpaidPcAndKeepsCallersAtTheCallSite(): Unit = runBlocking {
+        val module = ModuleBuilder().apply {
+            types += signature
+            functions += Function(0, emptyList(), listOf(Nop, Nop, Nop))
+            functions += Function(0, emptyList(), listOf(Nop, Call(0)))
+        }.build(ByteArray(0)).also(ModuleValidator::validate)
+        for (costs in listOf(null, InstructionCostTable { 1L })) {
+            for (fuel in 0L..4L) {
+                val store = Store(StoreConfig(fuelEnabled = true, initialFuel = fuel, instructionCosts = costs))
+                val instance = Instance(store, module, ResolvedImports())
+                val failure = assertFailsWith<OutOfFuel> { instance.invokeFunction(1) }
+                val pcs = failure.guestStack.map { it.functionIndex to it.instructionIndex }
+                val expected = if (fuel < 2) listOf(1 to fuel.toInt()) else listOf(0 to fuel.toInt() - 2, 1 to 1)
+                assertEquals(expected, pcs, "fuel = $fuel")
+                assertEquals(0L, store.fuel)
+            }
+        }
+    }
+
+    @Test
+    fun anImmediatePauseOnRestoreKeepsTheCountdownInRange(): Unit = runBlocking {
+        val module = program(listOf(Nop, Nop))
+        for (costs in listOf(null, InstructionCostTable { 1L })) {
+            val config = StoreConfig(
+                checkpointInterval = 2, fuelEnabled = costs != null, initialFuel = 2, instructionCosts = costs,
+            )
+            val requested = CompletableDeferred<PauseHandle>()
+            val store = Store(config.copy(listener = object : ExecutionListener {
+                override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
+                    if (store.meter.remaining == 0 && !requested.isCompleted) requested.complete(store.requestPause())
+                }
+            }))
+            val instance = Instance(store, module, ResolvedImports())
+            val original = async { instance.invokeFunction(0) }
+            val pause = withTimeout(5_000) { requested.await().also { it.awaitPaused() } }
+            var snapshot = try {
+                store.captureSnapshotState(instance)
+            } finally {
+                pause.resume()
+            }
+            original.await()
+            repeat(2) {
+                val copy = Instance(Store(config), module, ResolvedImports())
+                copy.store.restoreSnapshotState(copy, snapshot)
+                val again = copy.store.requestPause()
+                val resumed = async { copy.resume() }
+                try {
+                    withTimeout(5_000) { again.awaitPaused() }
+                    snapshot = copy.store.captureSnapshotState(copy)
+                    assertEquals(0, snapshot.instructionsUntilCheckpoint)
+                } finally {
+                    again.resume()
+                }
+                resumed.await()
+                assertEquals(store.fuel, copy.store.fuel)
+            }
+        }
+    }
+
+    @Test
     fun observerSeesOnlyExecutedInstructionsAndUnitCostsKeepTheSameCadence(): Unit = runBlocking {
         val module = program(List(13) { Nop })
         for (costs in listOf(null, InstructionCostTable { 1L })) {
@@ -43,7 +103,7 @@ class ExecutionMeterTest {
                 },
             ))
             Instance(store, module, ResolvedImports()).invokeFunction(0)
-            assertEquals(listOf(-1 to 20L, 2 to 17L, 6 to 13L, 10 to 9L), observations)
+            assertEquals(listOf(0 to 20L, 3 to 17L, 7 to 13L, 11 to 9L), observations)
             assertEquals(7L, store.fuel)
             assertEquals(7L, store.controller.fuel.value)
         }
@@ -55,7 +115,7 @@ class ExecutionMeterTest {
             fuelEnabled = true, initialFuel = 10, checkpointInterval = 3,
             listener = object : ExecutionListener {
                 override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
-                    if (instructionIndex == 1) throw CancellationException("before the third instruction")
+                    if (instructionIndex == 2) throw CancellationException("before the third instruction")
                 }
             },
         ))
@@ -74,7 +134,7 @@ class ExecutionMeterTest {
             fuelEnabled = true, initialFuel = 10, checkpointInterval = 8,
             listener = object : ExecutionListener {
                 override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
-                    if (instructionIndex == 1 && !pause.isCompleted) pause.complete(store.requestPause())
+                    if (instructionIndex == 2 && !pause.isCompleted) pause.complete(store.requestPause())
                 }
             },
         ))
