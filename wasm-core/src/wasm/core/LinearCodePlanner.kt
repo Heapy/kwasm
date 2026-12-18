@@ -18,6 +18,25 @@ public data class CodeCacheStats(
     public val i32ProgramAndScratchBytes: Int,
 )
 
+/** One store owns both the immutable code and the scratch space of its specializations. */
+internal class ExecutionCode {
+    private val planner = LinearCodePlanner()
+    val i32 = I32Specializer()
+    val expressionScratch = IntArray(MAX_LINEAR_I32_EXPRESSION_DEPTH)
+
+    fun planFor(body: List<Instr>): BodyPlan = planner.planFor(body)
+
+    fun stats(): CodeCacheStats = CodeCacheStats(
+        plannedBodies = planner.plannedBodies,
+        fusionBytes = planner.fusionBytes,
+        irBodies = planner.irBodies,
+        irBytes = planner.irInstructions * Long.SIZE_BYTES,
+        i32Candidates = i32.attempts,
+        i32Programs = i32.programs,
+        i32ProgramAndScratchBytes = i32.usedWords * Int.SIZE_BYTES,
+    )
+}
+
 /** Store-local decisions. Ineligible bodies need no extra cache entries. */
 internal class BodyPlan(val ir: ExecutableBody?) {
     var fusions: ByteArray? = null

@@ -49,7 +49,7 @@ class InterpreterHotPathInvariantTest {
         val instance = Instance(store, module, ResolvedImports())
         val storedBody = module.functions.single().body
 
-        val hotCode = store.bodyPlan(storedBody)
+        val hotCode = store.code.planFor(storedBody)
         val ir = assertNotNull(hotCode.ir)
         assertEquals(Int.MIN_VALUE, ir[0].immediate)
         assertEquals(listOf(Value.I32(Int.MIN_VALUE)), instance.invoke("value"))
@@ -63,10 +63,10 @@ class InterpreterHotPathInvariantTest {
         assertTrue(body !== equalBody)
 
         val store = Store()
-        val first = store.bodyPlan(body)
-        val cached = store.bodyPlan(body)
-        val equalButDistinct = store.bodyPlan(equalBody)
-        val firstAfterOtherBody = store.bodyPlan(body)
+        val first = store.code.planFor(body)
+        val cached = store.code.planFor(body)
+        val equalButDistinct = store.code.planFor(equalBody)
+        val firstAfterOtherBody = store.code.planFor(body)
 
         assertTrue(first === cached)
         assertTrue(first !== equalButDistinct)
@@ -87,15 +87,15 @@ class InterpreterHotPathInvariantTest {
         assertTrue(first is FrozenInstructions)
 
         val store = Store()
-        val firstCode = store.bodyPlan(first)
-        val secondCode = store.bodyPlan(second)
+        val firstCode = store.code.planFor(first)
+        val secondCode = store.code.planFor(second)
 
-        assertSame(firstCode, store.bodyPlan(first))
-        assertSame(secondCode, store.bodyPlan(second))
+        assertSame(firstCode, store.code.planFor(first))
+        assertSame(secondCode, store.code.planFor(second))
 
         val other = Store()
-        assertTrue(other.bodyPlan(first) !== firstCode)
-        assertSame(firstCode, store.bodyPlan(first))
+        assertTrue(other.code.planFor(first) !== firstCode)
+        assertSame(firstCode, store.code.planFor(first))
     }
 
     @Test
@@ -138,8 +138,8 @@ class InterpreterHotPathInvariantTest {
         for (mode in CheckpointMode.entries) {
             val store = Store(StoreConfig(checkpointMode = mode, checkpointInterval = 1))
             val bodies = FrozenInstructions.Builder()
-            repeat(MAX_PLANNED_BODIES_PER_STORE) { store.bodyPlan(bodies.freeze(listOf(Instr.Nop))) }
-            assertSame(EMPTY_BODY_PLAN, store.bodyPlan(module.functions.single().body))
+            repeat(MAX_PLANNED_BODIES_PER_STORE) { store.code.planFor(bodies.freeze(listOf(Instr.Nop))) }
+            assertSame(EMPTY_BODY_PLAN, store.code.planFor(module.functions.single().body))
             val guest = Instance(store, module, ResolvedImports())
             assertEquals(listOf(Value.I32(42)), guest.invoke("value"))
         }
@@ -152,10 +152,10 @@ class InterpreterHotPathInvariantTest {
         val plans = List(4) {
             async(Dispatchers.Default) {
                 val guest = Instance(module)
-                val plan = guest.store.bodyPlan(body)
+                val plan = guest.store.code.planFor(body)
                 repeat(100) {
                     assertEquals(listOf(Value.I32(42)), guest.invoke("value"))
-                    assertSame(plan, guest.store.bodyPlan(body))
+                    assertSame(plan, guest.store.code.planFor(body))
                 }
                 plan
             }
@@ -184,11 +184,11 @@ class InterpreterHotPathInvariantTest {
         val store = Store()
         repeat(MAX_IR_INSTRUCTIONS_PER_STORE / MAX_IR_BODY_INSTRUCTIONS) {
             val body = List<Instr>(MAX_IR_BODY_INSTRUCTIONS) { I32Const(it) }
-            assertNotNull(store.bodyPlan(freezeInstructions(body)).ir)
+            assertNotNull(store.code.planFor(freezeInstructions(body)).ir)
         }
         val overflowBody = List<Instr>(MAX_IR_BODY_INSTRUCTIONS) { I32Const(it) }
 
-        assertNull(store.bodyPlan(freezeInstructions(overflowBody)).ir)
+        assertNull(store.code.planFor(freezeInstructions(overflowBody)).ir)
     }
 
     @Test
@@ -205,7 +205,7 @@ class InterpreterHotPathInvariantTest {
 
         for (mode in CheckpointMode.entries) {
             val store = Store(StoreConfig(checkpointMode = mode))
-            assertNull(store.bodyPlan(storedBody).ir)
+            assertNull(store.code.planFor(storedBody).ir)
             assertEquals(
                 listOf(Value.I32(7)),
                 Instance(store, module, ResolvedImports()).invoke("value"),
@@ -224,7 +224,7 @@ class InterpreterHotPathInvariantTest {
 
         for (mode in CheckpointMode.entries) {
             val store = Store(StoreConfig(checkpointMode = mode))
-            assertNull(store.bodyPlan(body).ir)
+            assertNull(store.code.planFor(body).ir)
             assertEquals(
                 listOf(Value.I32(7)),
                 Instance(store, module, ResolvedImports()).invoke("value"),
@@ -241,8 +241,8 @@ class InterpreterHotPathInvariantTest {
             if (index < 2) I32Const(index) else Instr.Nop
         }
 
-        assertNotNull(Store().bodyPlan(freezeInstructions(atBoundary)).ir)
-        assertNull(Store().bodyPlan(freezeInstructions(belowBoundary)).ir)
+        assertNotNull(Store().code.planFor(freezeInstructions(atBoundary)).ir)
+        assertNull(Store().code.planFor(freezeInstructions(belowBoundary)).ir)
     }
 
     @Test
@@ -268,15 +268,15 @@ class InterpreterHotPathInvariantTest {
 
         assertEquals(
             LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
-            Store().bodyPlan(freezeInstructions(fibShape)).fusions!!.first(),
+            Store().code.planFor(freezeInstructions(fibShape)).fusions!!.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
-            Store().bodyPlan(freezeInstructions(loopLimitShape)).fusions!!.first(),
+            Store().code.planFor(freezeInstructions(loopLimitShape)).fusions!!.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY,
-            Store().bodyPlan(freezeInstructions(arithmeticShape)).fusions!!.first(),
+            Store().code.planFor(freezeInstructions(arithmeticShape)).fusions!!.first(),
         )
     }
 
@@ -293,11 +293,11 @@ class InterpreterHotPathInvariantTest {
 
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY_SET_BR,
-            Store().bodyPlan(freezeInstructions(updateAndBackedge)).fusions!!.first(),
+            Store().code.planFor(freezeInstructions(updateAndBackedge)).fusions!!.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY_SET,
-            Store().bodyPlan(freezeInstructions(updateWithoutBackedge)).fusions!!.first(),
+            Store().code.planFor(freezeInstructions(updateWithoutBackedge)).fusions!!.first(),
         )
     }
 
@@ -413,7 +413,7 @@ class InterpreterHotPathInvariantTest {
                 val store = Store(StoreConfig(checkpointMode = mode))
                 assertEquals(
                     LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
-                    store.bodyPlan(module.functions.single().body).fusions!!.first(),
+                    store.code.planFor(module.functions.single().body).fusions!!.first(),
                 )
 
                 val trap = assertFailsWith<ExecutionTrap> {
@@ -436,7 +436,7 @@ class InterpreterHotPathInvariantTest {
         val firstBody = freezeInstructions(listOf(I32Const(1)))
         val secondBody = freezeInstructions(plannedExpressionBody())
         val store = Store()
-        val firstControl = store.acquireGuestControl(
+        val firstControl = store.stack.acquireControl(
             kind = ControlKind.Function,
             body = firstBody,
             pc = 0,
@@ -446,7 +446,7 @@ class InterpreterHotPathInvariantTest {
             labelArity = 1,
         )
         val instance = Instance(store, moduleReturning(firstBody), ResolvedImports())
-        val frame = store.acquireGuestFrame(
+        val frame = store.stack.acquireFrame(
             instance = instance,
             functionIndex = 0,
             functionName = "value",
@@ -456,9 +456,9 @@ class InterpreterHotPathInvariantTest {
             stackBase = 0,
             root = firstControl,
         )
-        store.releaseLastGuestControl(frame)
+        store.stack.releaseLastControl(frame)
 
-        val reused = store.acquireGuestControl(
+        val reused = store.stack.acquireControl(
             kind = ControlKind.Block,
             body = secondBody,
             pc = 2,
@@ -470,7 +470,7 @@ class InterpreterHotPathInvariantTest {
 
         assertTrue(reused === firstControl)
         assertTrue(reused.body === secondBody)
-        assertTrue(reused.bodyPlan === store.bodyPlan(secondBody))
+        assertTrue(reused.bodyPlan === store.code.planFor(secondBody))
         assertEquals(ControlKind.Block, reused.kind)
         assertEquals(2, reused.pc)
         assertEquals(3, reused.stackBase)
@@ -824,7 +824,7 @@ class InterpreterHotPathInvariantTest {
         val functionBody = module.functions.single().body
         val blockBody = (functionBody[2] as Block).body
         val loopBody = (blockBody.single() as Loop).body
-        val plan = checkNotNull(store.bodyPlan(loopBody).fusions)
+        val plan = checkNotNull(store.code.planFor(loopBody).fusions)
         assertEquals(LINEAR_PLAN_PRODUCERS_BINARY_SET_BR, plan[4])
         if (!fused) plan[4] = LINEAR_PLAN_PRODUCERS_BINARY_SET
     }
@@ -866,7 +866,7 @@ class InterpreterHotPathInvariantTest {
                 },
             ),
         )
-        val plan = checkNotNull(store.bodyPlan(module.functions.single().body).fusions)
+        val plan = checkNotNull(store.code.planFor(module.functions.single().body).fusions)
         for (pc in listOf(0, 4, 8)) {
             assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[pc])
         }
@@ -912,7 +912,7 @@ class InterpreterHotPathInvariantTest {
         )
         val functionBody = module.functions.single().body
         val loopBody = (functionBody[2] as Loop).body
-        val plan = checkNotNull(store.bodyPlan(loopBody).fusions)
+        val plan = checkNotNull(store.code.planFor(loopBody).fusions)
         assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[4])
         if (!fused) plan[4] = LINEAR_PLAN_PRODUCERS_BINARY
 
@@ -948,7 +948,7 @@ class InterpreterHotPathInvariantTest {
             ),
         )
         val compareBranchBody = (module.functions.single().body[1] as Block).body
-        val plan = checkNotNull(store.bodyPlan(compareBranchBody).fusions)
+        val plan = checkNotNull(store.code.planFor(compareBranchBody).fusions)
         assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[1])
         if (!fused) plan[1] = LINEAR_PLAN_PRODUCERS_BINARY
         val instance = Instance(
@@ -989,7 +989,7 @@ class InterpreterHotPathInvariantTest {
     ) {
         val functionBody = module.functions.single().body
         val compareBranchBody = (functionBody.first() as Block).body
-        val plan = checkNotNull(store.bodyPlan(compareBranchBody).fusions)
+        val plan = checkNotNull(store.code.planFor(compareBranchBody).fusions)
         assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[1])
         if (!fused) plan[1] = LINEAR_PLAN_PRODUCERS_BINARY
     }

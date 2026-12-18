@@ -14,6 +14,8 @@ internal class RuntimeObjectStack<T : Any>(initialCapacity: Int = 8) {
     var size: Int = 0
         private set
 
+    val capacity: Int get() = elements.size
+
     val lastIndex: Int
         get() = size - 1
 

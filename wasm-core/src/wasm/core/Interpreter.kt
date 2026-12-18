@@ -50,15 +50,15 @@ internal object Interpreter {
      * the frame and control again if the exit reconstructed a nested scope.
      */
     private fun runI32Entry(store: Store, frame: GuestCallFrame, control: GuestControlFrame): Boolean {
-        if (store.config.fuelEnabled || store.config.listener != null || store.valueStack.size != control.stackBase) {
+        if (store.config.fuelEnabled || store.config.listener != null || store.stack.values.size != control.stackBase) {
             return false
         }
-        val program = store.i32Plans.plan(frame, control) ?: return false
+        val program = store.code.i32.plan(frame, control) ?: return false
         if (program.execute(store, frame)) {
             finishControl(store, frame, control)
             return true
         }
-        return store.frames.last() !== frame || frame.controls.last() !== control
+        return store.stack.frames.last() !== frame || frame.controls.last() !== control
     }
 
     /**
@@ -68,8 +68,8 @@ internal object Interpreter {
      * measurement, not a different execution implementation.
      */
     private suspend fun runWithoutCheckpoints(store: Store) {
-        while (store.frames.isNotEmpty()) {
-            val frame = store.frames.last()
+        while (store.stack.frames.isNotEmpty()) {
+            val frame = store.stack.frames.last()
             val control = frame.controls.lastOrNull()
                 ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
             if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
@@ -89,7 +89,7 @@ internal object Interpreter {
                 }
             }
             if (
-                store.frames.lastOrNull() !== frame ||
+                store.stack.frames.lastOrNull() !== frame ||
                 frame.controls.lastOrNull() !== control
             ) {
                 continue
@@ -106,8 +106,8 @@ internal object Interpreter {
     }
 
     private suspend fun runUnmetered(store: Store) {
-        while (store.frames.isNotEmpty()) {
-            val frame = store.frames.last()
+        while (store.stack.frames.isNotEmpty()) {
+            val frame = store.stack.frames.last()
             val control = frame.controls.lastOrNull()
                 ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
             if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
@@ -148,7 +148,7 @@ internal object Interpreter {
                 checkpointCompletedForFirstInstruction = beforeInstruction
             }
             if (
-                store.frames.lastOrNull() !== frame ||
+                store.stack.frames.lastOrNull() !== frame ||
                 frame.controls.lastOrNull() !== control
             ) {
                 continue
@@ -188,14 +188,14 @@ internal object Interpreter {
                 throw UncaughtWasmException(thrown.exception)
             }
         }
-        if (store.config.canonicalizeNaNs) store.valueStack.canonicalizeTopNaN()
-        store.ensureValueStackLimit()
+        if (store.config.canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
+        store.stack.ensureValueLimit()
     }
 
     /** Custom costs require the full source instruction. Unit fuel uses the checkpoint countdown. */
     private suspend fun runMetered(store: Store) {
-        while (store.frames.isNotEmpty()) {
-            val frame = store.frames.last()
+        while (store.stack.frames.isNotEmpty()) {
+            val frame = store.stack.frames.last()
             val control = frame.controls.lastOrNull()
                 ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
 
@@ -231,9 +231,9 @@ internal object Interpreter {
         val bodyPlan = control.bodyPlan
         val fusions = bodyPlan.fusions
         val ir = bodyPlan.ir
-        val stack = store.valueStack
-        val locals = store.localStack
-        val i32ExpressionScratch = store.i32ExpressionScratch
+        val stack = store.stack.values
+        val locals = store.stack.locals
+        val i32ExpressionScratch = store.code.expressionScratch
         val localsBase = frame.localsBase
         val instance = frame.instance
         var pc = control.pc
@@ -295,7 +295,7 @@ internal object Interpreter {
                         pc += plannedInstructionCount
                         if (stack.size > maxValueStackSlots) {
                             control.pc = pc
-                            store.ensureValueStackLimit()
+                            store.stack.ensureValueLimit()
                         }
                         if (
                             superInstruction ==
@@ -306,7 +306,7 @@ internal object Interpreter {
                                 "checkpoint-free planned branch requested a checkpoint"
                             }
                             if (
-                                store.frames.lastOrNull() !== frame ||
+                                store.stack.frames.lastOrNull() !== frame ||
                                 frame.controls.lastOrNull() !== control
                             ) {
                                 return
@@ -322,7 +322,7 @@ internal object Interpreter {
                 control.pc = nextPc
                 executeIrControl(store, frame, op, body, pc)
                 if (
-                    store.frames.lastOrNull() !== frame ||
+                    store.stack.frames.lastOrNull() !== frame ||
                     frame.controls.lastOrNull() !== control
                 ) {
                     return
@@ -344,7 +344,7 @@ internal object Interpreter {
             if (canonicalizeNaNs) stack.canonicalizeTopNaN()
             if (stack.size > maxValueStackSlots) {
                 control.pc = pc
-                store.ensureValueStackLimit()
+                store.stack.ensureValueLimit()
             }
         }
         control.pc = pc
@@ -369,9 +369,9 @@ internal object Interpreter {
         val bodyPlan = control.bodyPlan
         val fusions = bodyPlan.fusions
         val ir = bodyPlan.ir
-        val stack = store.valueStack
-        val locals = store.localStack
-        val i32ExpressionScratch = store.i32ExpressionScratch
+        val stack = store.stack.values
+        val locals = store.stack.locals
+        val i32ExpressionScratch = store.code.expressionScratch
         val localsBase = frame.localsBase
         val instance = frame.instance
         var pc = control.pc
@@ -444,7 +444,7 @@ internal object Interpreter {
                         if (stack.size > maxValueStackSlots) {
                             control.pc = pc
                             store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                            store.ensureValueStackLimit()
+                            store.stack.ensureValueLimit()
                         }
                         if (
                             superInstruction ==
@@ -456,7 +456,7 @@ internal object Interpreter {
                                 return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
                             }
                             if (
-                                store.frames.lastOrNull() !== frame ||
+                                store.stack.frames.lastOrNull() !== frame ||
                                 frame.controls.lastOrNull() !== control
                             ) {
                                 return LinearHotLoopResult.Complete
@@ -491,7 +491,7 @@ internal object Interpreter {
                     return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
                 }
                 if (
-                    store.frames.lastOrNull() !== frame ||
+                    store.stack.frames.lastOrNull() !== frame ||
                     frame.controls.lastOrNull() !== control
                 ) {
                     return LinearHotLoopResult.Complete
@@ -518,7 +518,7 @@ internal object Interpreter {
             if (stack.size > maxValueStackSlots) {
                 control.pc = pc
                 store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                store.ensureValueStackLimit()
+                store.stack.ensureValueLimit()
             }
         }
         control.pc = pc
@@ -597,7 +597,7 @@ internal object Interpreter {
             val superInstruction = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
             if (
                 superInstruction != 0 &&
-                store.valueStack.size + plannedValueStackDepth(superInstruction) <=
+                store.stack.values.size + plannedValueStackDepth(superInstruction) <=
                     store.config.limits.maxValueStackSlots
             ) {
                 if (
@@ -611,9 +611,9 @@ internal object Interpreter {
                         meterCheckpoint = false,
                     )
                 ) {
-                    store.ensureValueStackLimit()
+                    store.stack.ensureValueLimit()
                     if (
-                        store.frames.lastOrNull() !== frame ||
+                        store.stack.frames.lastOrNull() !== frame ||
                         frame.controls.lastOrNull() !== control
                     ) {
                         return
@@ -631,7 +631,7 @@ internal object Interpreter {
                     )
                 ) {
                     control.pc += plannedInstructionCount(superInstruction)
-                    store.ensureValueStackLimit()
+                    store.stack.ensureValueLimit()
                     if (
                         superInstruction ==
                         LINEAR_PLAN_PRODUCERS_BINARY_SET_BR.toInt()
@@ -646,7 +646,7 @@ internal object Interpreter {
                             "checkpoint-free planned branch requested a checkpoint"
                         }
                         if (
-                            store.frames.lastOrNull() !== frame ||
+                            store.stack.frames.lastOrNull() !== frame ||
                             frame.controls.lastOrNull() !== control
                         ) {
                             return
@@ -659,7 +659,7 @@ internal object Interpreter {
             if (op.changesControl) {
                 executeIrControl(store, frame, op, body, pc)
                 if (
-                    store.frames.lastOrNull() !== frame ||
+                    store.stack.frames.lastOrNull() !== frame ||
                     frame.controls.lastOrNull() !== control
                 ) {
                     return
@@ -673,8 +673,8 @@ internal object Interpreter {
                     pc,
                 )
             }
-            if (canonicalizeNaNs) store.valueStack.canonicalizeTopNaN()
-            store.ensureValueStackLimit()
+            if (canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
+            store.stack.ensureValueLimit()
         }
     }
 
@@ -708,7 +708,7 @@ internal object Interpreter {
                 !checkpointCompleted &&
                 superInstruction != 0 &&
                 store.instructionsUntilCheckpoint > plannedInstructionCount &&
-                store.valueStack.size + plannedValueStackDepth(superInstruction) <=
+                store.stack.values.size + plannedValueStackDepth(superInstruction) <=
                     store.config.limits.maxValueStackSlots
             if (superInstruction == LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF.toInt()) {
                 if (
@@ -722,9 +722,9 @@ internal object Interpreter {
                         meterCheckpoint = true,
                     )
                 ) {
-                    store.ensureValueStackLimit()
+                    store.stack.ensureValueLimit()
                     if (
-                        store.frames.lastOrNull() !== frame ||
+                        store.stack.frames.lastOrNull() !== frame ||
                         frame.controls.lastOrNull() !== control
                     ) {
                         return LinearHotLoopResult.Complete
@@ -744,7 +744,7 @@ internal object Interpreter {
             ) {
                 store.instructionsUntilCheckpoint -= plannedInstructionCount
                 control.pc += plannedInstructionCount
-                store.ensureValueStackLimit()
+                store.stack.ensureValueLimit()
                 if (
                     superInstruction ==
                     LINEAR_PLAN_PRODUCERS_BINARY_SET_BR.toInt()
@@ -759,7 +759,7 @@ internal object Interpreter {
                         return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
                     }
                     if (
-                        store.frames.lastOrNull() !== frame ||
+                        store.stack.frames.lastOrNull() !== frame ||
                         frame.controls.lastOrNull() !== control
                     ) {
                         return LinearHotLoopResult.Complete
@@ -784,7 +784,7 @@ internal object Interpreter {
                     return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
                 }
                 if (
-                    store.frames.lastOrNull() !== frame ||
+                    store.stack.frames.lastOrNull() !== frame ||
                     frame.controls.lastOrNull() !== control
                 ) {
                     return LinearHotLoopResult.Complete
@@ -798,8 +798,8 @@ internal object Interpreter {
                     pc,
                 )
             }
-            if (canonicalizeNaNs) store.valueStack.canonicalizeTopNaN()
-            store.ensureValueStackLimit()
+            if (canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
+            store.stack.ensureValueLimit()
         }
         return LinearHotLoopResult.Complete
     }
@@ -831,7 +831,7 @@ internal object Interpreter {
         val second = body[pc + 1]
         val operation = body[pc + 2] as Simple
         val branchInstruction = body[pc + 3] as BrIf
-        val locals = store.localStack
+        val locals = store.stack.locals
         val left = locals.getI32(frame.localsBase + first.index)
         val right = if (second is I32Const) {
             second.value
@@ -871,10 +871,10 @@ internal object Interpreter {
     ): Boolean = executePlannedSuperInstruction(
         frame.instance,
         control,
-        store.valueStack,
-        store.localStack,
+        store.stack.values,
+        store.stack.locals,
         frame.localsBase,
-        store.i32ExpressionScratch,
+        store.code.expressionScratch,
         body,
         pc,
         plan,
@@ -1225,7 +1225,7 @@ internal object Interpreter {
             store.invocationJob?.ensureActive()
         }
         store.config.listener?.let { listener ->
-            val frame = store.frames.lastOrNull()
+            val frame = store.stack.frames.lastOrNull()
             listener.onCheckpoint(
                 store,
                 frame?.functionIndex,
@@ -1295,8 +1295,8 @@ internal object Interpreter {
         body: List<Instr>,
         pc: Int,
     ): Unit = executeLinearHotInstruction(
-        store.valueStack,
-        store.localStack,
+        store.stack.values,
+        store.stack.locals,
         frame.localsBase,
         frame.instance,
         op,
@@ -1488,7 +1488,7 @@ internal object Interpreter {
         body: List<Instr>,
         pc: Int,
     ): Boolean {
-        val stack = store.valueStack
+        val stack = store.stack.values
         when (op.opcode) {
             in 0x02..0x04 -> enterBlock(frame, stack, body[pc])
             0x0C -> return branch(store, frame, op.immediate)
@@ -1536,7 +1536,7 @@ internal object Interpreter {
         instruction: Instr,
     ) {
         val instance = frame.instance
-        val stack = store.valueStack
+        val stack = store.stack.values
         when (instruction) {
             is Block, is Loop, is If -> enterBlock(frame, stack, instruction)
             is TryTable -> pushControl(
@@ -1751,9 +1751,9 @@ internal object Interpreter {
 
         if (instance.isImportedFunction(functionIndex)) {
             if (tail) {
-                val replaced = store.removeLastGuestFrame()
-                truncate(store.valueStack, replaced.stackBase)
-                store.releaseGuestFrame(replaced)
+                val replaced = store.stack.popFrame()
+                truncate(store.stack.values, replaced.stackBase)
+                store.stack.recycleFrame(replaced)
             }
             // Freeze the validated arguments before any checkpoint. A host or
             // observer can edit its own vectors without changing a replay.
@@ -1783,10 +1783,10 @@ internal object Interpreter {
             // function or tail call might never reach another guest checkpoint.
             store.checkPendingCancellation()
             requireResults(instance, type, results, functionIndex)
-            store.ensureHostResultCapacity(results.size)
+            store.stack.ensureHostResultCapacity(results.size)
             store.gcHeap.checkBoundary(results)
             for (result in results) {
-                store.valueStack.addLast(result.canonicalizeNaN(store.config.canonicalizeNaNs))
+                store.stack.values.addLast(result.canonicalizeNaN(store.config.canonicalizeNaNs))
             }
             store.config.listener?.onCallFinished(instance, functionIndex, results.map { it.copyVector() })
             return
@@ -1821,19 +1821,19 @@ internal object Interpreter {
         val type = instance.functionType(functionIndex)
         val inheritedBase =
             if (tail) {
-                val replaced = store.removeLastGuestFrame()
-                truncate(store.valueStack, replaced.stackBase)
+                val replaced = store.stack.popFrame()
+                truncate(store.stack.values, replaced.stackBase)
                 replaced.stackBase.also {
-                    store.releaseGuestFrame(replaced)
+                    store.stack.recycleFrame(replaced)
                 }
             } else {
-                store.valueStack.size
+                store.stack.values.size
             }
         val function = instance.module.functions[functionIndex - instance.imports.functions.size]
-        store.ensureGuestCallCapacity(arguments.size, function.locals.size)
-        val localsBase = store.localStack.size
-        arguments.forEach(store.localStack::addLast)
-        store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
+        store.stack.ensureCallCapacity(arguments.size, function.locals.size)
+        val localsBase = store.stack.locals.size
+        arguments.forEach(store.stack.locals::addLast)
+        store.stack.locals.appendZeroLocals(functionIndex, function.locals, instance.module)
         pushGuestCallFrame(
             instance = instance,
             functionIndex = functionIndex,
@@ -1853,11 +1853,11 @@ internal object Interpreter {
         val store = instance.store
         val type = instance.functionType(functionIndex)
         val function = instance.module.functions[functionIndex - instance.imports.functions.size]
-        val inheritedBase = store.valueStack.size - parameterCount
-        store.ensureGuestCallCapacity(parameterCount, function.locals.size)
-        val localsBase = store.localStack.size
-        store.valueStack.moveTopTo(store.localStack, parameterCount)
-        store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
+        val inheritedBase = store.stack.values.size - parameterCount
+        store.stack.ensureCallCapacity(parameterCount, function.locals.size)
+        val localsBase = store.stack.locals.size
+        store.stack.values.moveTopTo(store.stack.locals, parameterCount)
+        store.stack.locals.appendZeroLocals(functionIndex, function.locals, instance.module)
         pushGuestCallFrame(
             instance = instance,
             functionIndex = functionIndex,
@@ -1879,13 +1879,13 @@ internal object Interpreter {
         val function = directCalls.functions[localIndex]
         val type = directCalls.types[localIndex]
         val parameterCount = directCalls.parameterCounts[localIndex]
-        val inheritedBase = store.valueStack.size - parameterCount
-        store.ensureGuestCallCapacity(parameterCount, function.locals.size)
-        val localsBase = store.localStack.size
-        store.valueStack.moveTopTo(store.localStack, parameterCount)
-        store.localStack.appendZeroLocals(functionIndex, function.locals, instance.module)
+        val inheritedBase = store.stack.values.size - parameterCount
+        store.stack.ensureCallCapacity(parameterCount, function.locals.size)
+        val localsBase = store.stack.locals.size
+        store.stack.values.moveTopTo(store.stack.locals, parameterCount)
+        store.stack.locals.appendZeroLocals(functionIndex, function.locals, instance.module)
         val listener = store.config.listener
-        val root = store.acquireGuestControl(
+        val root = store.stack.acquireControl(
             kind = ControlKind.Function,
             body = function.body,
             pc = 0,
@@ -1894,7 +1894,7 @@ internal object Interpreter {
             resultCount = type.results.size,
             labelArity = type.results.size,
         )
-        val frame = store.acquireGuestFrame(
+        val frame = store.stack.acquireFrame(
             instance = instance,
             functionIndex = functionIndex,
             functionName = directCalls.functionNames[localIndex],
@@ -1904,12 +1904,12 @@ internal object Interpreter {
             stackBase = inheritedBase,
             root = root,
         )
-        store.frames.addLast(frame)
+        store.stack.frames.addLast(frame)
         if (listener != null) {
             listener.onCallStarted(
                 instance,
                 functionIndex,
-                store.localStack.toList(localsBase, parameterCount),
+                store.stack.locals.toList(localsBase, parameterCount),
             )
         }
     }
@@ -1924,7 +1924,7 @@ internal object Interpreter {
         inheritedBase: Int,
     ) {
         val store = instance.store
-        val root = store.acquireGuestControl(
+        val root = store.stack.acquireControl(
             kind = ControlKind.Function,
             body = function.body,
             pc = 0,
@@ -1933,7 +1933,7 @@ internal object Interpreter {
             resultCount = type.results.size,
             labelArity = type.results.size,
         )
-        val frame = store.acquireGuestFrame(
+        val frame = store.stack.acquireFrame(
             instance = instance,
             functionIndex = functionIndex,
             functionName = instance.module.nameSection?.functionNames?.get(functionIndex),
@@ -1943,11 +1943,11 @@ internal object Interpreter {
             stackBase = inheritedBase,
             root = root,
         )
-        store.frames.addLast(frame)
+        store.stack.frames.addLast(frame)
         store.config.listener?.onCallStarted(
             instance,
             functionIndex,
-            store.localStack.toList(localsBase, type.params.size),
+            store.stack.locals.toList(localsBase, type.params.size),
         )
     }
 
@@ -1972,7 +1972,7 @@ internal object Interpreter {
             throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "value stack underflow entering $kind")
         }
         frame.controls.addLast(
-            frame.instance.store.acquireGuestControl(
+            frame.instance.store.stack.acquireControl(
                 kind = kind,
                 body = body,
                 pc = 0,
@@ -1997,9 +1997,9 @@ internal object Interpreter {
         val targetIndex = frame.controls.lastIndex - depth
         val target = frame.controls[targetIndex]
         while (frame.controls.lastIndex > targetIndex) {
-            store.releaseLastGuestControl(frame)
+            store.stack.releaseLastControl(frame)
         }
-        store.valueStack.retainTopAt(target.stackBase, target.labelArity)
+        store.stack.values.retainTopAt(target.stackBase, target.labelArity)
 
         when (target.kind) {
             ControlKind.Loop -> {
@@ -2013,7 +2013,7 @@ internal object Interpreter {
             ControlKind.If,
             ControlKind.TryTable,
             ControlKind.LegacyTry,
-            -> store.releaseLastGuestControl(frame)
+            -> store.stack.releaseLastControl(frame)
         }
         return false
     }
@@ -2022,8 +2022,8 @@ internal object Interpreter {
         store: Store,
         exception: GuestException,
     ): Boolean {
-        for (frameIndex in store.frames.lastIndex downTo 0) {
-            val frame = store.frames[frameIndex]
+        for (frameIndex in store.stack.frames.lastIndex downTo 0) {
+            val frame = store.stack.frames[frameIndex]
             var maximumControlIndex = frame.controls.lastIndex
             var controlIndex = maximumControlIndex
             while (controlIndex >= 0) {
@@ -2042,12 +2042,12 @@ internal object Interpreter {
                         }
                         if (clause != null) {
                             unwindToHandler(store, frameIndex, controlIndex)
-                            truncate(store.valueStack, control.stackBase)
+                            truncate(store.stack.values, control.stackBase)
                             when (clause) {
                                 is CatchClause.Tagged -> {
-                                    exception.arguments.forEach(store.valueStack::addLast)
+                                    exception.arguments.forEach(store.stack.values::addLast)
                                     if (clause.withReference) {
-                                        store.valueStack.addLast(Value.Ref.Exn(exception))
+                                        store.stack.values.addLast(Value.Ref.Exn(exception))
                                     }
                                     // Catch label indices are relative to the
                                     // context outside try_table. The handler
@@ -2062,7 +2062,7 @@ internal object Interpreter {
                                 }
                                 is CatchClause.All -> {
                                     if (clause.withReference) {
-                                        store.valueStack.addLast(Value.Ref.Exn(exception))
+                                        store.stack.values.addLast(Value.Ref.Exn(exception))
                                     }
                                     if (branch(store, frame, clause.depth + 1)) {
                                         store.checkpoint(
@@ -2082,12 +2082,12 @@ internal object Interpreter {
                         val body = matching?.body ?: handler.catchAll
                         if (body != null) {
                             unwindToHandler(store, frameIndex, controlIndex)
-                            truncate(store.valueStack, control.stackBase)
+                            truncate(store.stack.values, control.stackBase)
                             if (matching != null) {
-                                exception.arguments.forEach(store.valueStack::addLast)
+                                exception.arguments.forEach(store.stack.values::addLast)
                             }
                             control.body = body
-                            control.bodyPlan = store.bodyPlan(body)
+                            control.bodyPlan = store.code.planFor(body)
                             control.pc = 0
                             control.exceptionHandler = null
                             control.caughtException = exception
@@ -2111,13 +2111,13 @@ internal object Interpreter {
         frameIndex: Int,
         controlIndex: Int,
     ) {
-        while (store.frames.lastIndex > frameIndex) {
-            val removed = store.removeLastGuestFrame()
-            store.releaseGuestFrame(removed)
+        while (store.stack.frames.lastIndex > frameIndex) {
+            val removed = store.stack.popFrame()
+            store.stack.recycleFrame(removed)
         }
-        val frame = store.frames.last()
+        val frame = store.stack.frames.last()
         while (frame.controls.lastIndex > controlIndex) {
-            store.releaseLastGuestControl(frame)
+            store.stack.releaseLastControl(frame)
         }
     }
 
@@ -2125,8 +2125,8 @@ internal object Interpreter {
         if (control.kind == ControlKind.Function) {
             finishFunction(store, frame)
         } else {
-            store.releaseLastGuestControl(frame)
-            store.valueStack.retainTopAt(control.stackBase, control.resultCount)
+            store.stack.values.retainTopAt(control.stackBase, control.resultCount)
+            store.stack.releaseLastControl(frame)
         }
     }
 
@@ -2135,19 +2135,19 @@ internal object Interpreter {
         frame: GuestCallFrame,
     ) {
         val resultCount = frame.type.results.size
-        store.valueStack.retainTopAt(frame.stackBase, resultCount)
-        val removed = store.frames.lastOrNull() === frame
+        store.stack.values.retainTopAt(frame.stackBase, resultCount)
+        val removed = store.stack.frames.lastOrNull() === frame
         if (removed) {
-            store.removeLastGuestFrame()
+            store.stack.popFrame()
         }
         store.config.listener?.let { listener ->
             listener.onCallFinished(
                 frame.instance,
                 frame.functionIndex,
-                store.valueStack.toList(frame.stackBase, resultCount),
+                store.stack.values.toList(frame.stackBase, resultCount),
             )
         }
-        if (removed) store.releaseGuestFrame(frame)
+        if (removed) store.stack.recycleFrame(frame)
     }
 
     private fun resolveIndirect(
@@ -2302,7 +2302,7 @@ internal object Interpreter {
         ins: FcIndex,
         stack: RuntimeValueStack,
     ) {
-        val locals = instance.store.localStack
+        val locals = instance.store.stack.locals
         val localIndex = frame.localsBase + ins.index
         when (ins.opcode) {
             0x20 -> locals.copyTo(localIndex, stack)                            // local.get

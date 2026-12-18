@@ -1,14 +1,7 @@
 package io.heapy.kwasm
 
-import io.heapy.kwasm.binary.ArrayType
-import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.StructType
-import kotlin.concurrent.atomics.AtomicLong
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.concurrent.atomics.minusAssign
-import kotlin.concurrent.atomics.plusAssign
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -23,104 +16,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
-
-/** Policy used when an enabled fuel counter cannot pay for the next instruction. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public enum class FuelExhaustionPolicy {
-    Trap,
-    Suspend,
-}
-
-/**
- * Optional instruction-cost override. The default cost is one for every
- * instruction.
- *
- * A cost table cannot be expressed by the checkpoint countdown, so supplying
- * one selects the per-instruction metered interpreter loop. Leaving it unset
- * keeps fuel on the checkpoint-budget path.
- */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public fun interface InstructionCostTable {
-    public fun cost(instruction: Instr): Long
-}
-
-/**
- * Selects whether cooperative checkpoint code participates in execution.
- *
- * [CompiledOutEquivalent] exists only to measure the `SUSP-5` cost. It
- * selects a separate interpreter loop without the per-instruction checkpoint
- * countdown and suppresses call-entry and loop-back-edge checkpoints. It
- * therefore disables cancellation observation, pausing, snapshots, and fuel;
- * embedders must never use it for untrusted or production guests.
- */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public enum class CheckpointMode {
-    Enabled,
-
-    @io.heapy.kwasm.InternalKwasmApi
-    CompiledOutEquivalent,
-}
-
-/** Guest-owned execution ceilings. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public data class ExecutionLimits(
-    public val maxFrames: Int = 65_536,
-    public val maxValueStackSlots: Int = 1_048_576,
-    /** Maximum length of one guest GC array, measured in elements regardless of storage type. */
-    public val maxGcArrayElements: Int = 10_000_000,
-    /** Live parameters and declared locals across all guest frames, separate from the operand stack. */
-    public val maxLocalStackSlots: Int = 1_048_576,
-    /** Store-wide reachable WasmGC data and exception budget in logical bytes. */
-    public val maxGcHeapBytes: Long = Long.MAX_VALUE,
-    /** Store-wide count of 64 KiB linear memory pages, including imports. */
-    public val maxMemoryPages: Long = Long.MAX_VALUE,
-    /** Store-wide count of live table slots, including imports. */
-    public val maxTableElements: Long = Long.MAX_VALUE,
-) {
-    init {
-        require(maxFrames > 0) { "maxFrames must be positive" }
-        require(maxValueStackSlots > 0) { "maxValueStackSlots must be positive" }
-        require(maxLocalStackSlots >= 0) { "maxLocalStackSlots must be non-negative" }
-        require(maxMemoryPages >= 0) { "maxMemoryPages must be non-negative" }
-        require(maxTableElements >= 0) { "maxTableElements must be non-negative" }
-        require(maxGcHeapBytes >= 0) { "maxGcHeapBytes must be non-negative" }
-        require(maxGcArrayElements >= 0) { "maxGcArrayElements must be non-negative" }
-    }
-}
-
-/** Wasm lengths are unsigned even when the operand was an i32 with its high bit set. */
-internal fun ExecutionLimits.checkedArrayLength(length: Int): Int {
-    if (length.toUInt() > maxGcArrayElements.toUInt()) {
-        throw ExecutionTrap(
-            TrapKind.ARRAY_TOO_LARGE,
-            "array length ${length.toUInt()} exceeds the per-array limit $maxGcArrayElements",
-        )
-    }
-    return length
-}
-
-/** Store-level execution configuration. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public data class StoreConfig(
-    public val limits: ExecutionLimits = ExecutionLimits(),
-    public val checkpointInterval: Int = 16_384,
-    public val checkpointMode: CheckpointMode = CheckpointMode.Enabled,
-    public val canonicalizeNaNs: Boolean = false,
-    public val fuelEnabled: Boolean = false,
-    public val initialFuel: Long = 0,
-    public val fuelExhaustionPolicy: FuelExhaustionPolicy = FuelExhaustionPolicy.Trap,
-    public val instructionCosts: InstructionCostTable? = null,
-    public val listener: ExecutionListener? = null,
-) {
-    init {
-        require(checkpointInterval > 0) { "checkpointInterval must be positive" }
-        require(initialFuel >= 0) { "initialFuel must not be negative" }
-        require(checkpointMode == CheckpointMode.Enabled || !fuelEnabled) {
-            "fuel requires checkpointMode=Enabled"
-        }
-    }
-}
 
 /**
  * Coarse store state suitable for monitoring and snapshot coordination.
@@ -134,7 +29,7 @@ public data class StoreConfig(
  * [Store.awaitSnapshotCapturable] instead when the observation is meant to
  * precede a snapshot capture.
  */
-@io.heapy.kwasm.ExperimentalKwasmApi
+@ExperimentalKwasmApi
 public enum class StoreStatus {
     Idle,
     Running,
@@ -144,228 +39,8 @@ public enum class StoreStatus {
     Poisoned,
 }
 
-/** Optional low-overhead execution observer. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public interface ExecutionListener {
-    /** Includes constant initializers. Restores and references received from the host are excluded. */
-    public fun onArrayAllocated(type: ArrayType, length: Int) {}
-    public fun onStructAllocated(type: StructType) {}
-    public fun onCallStarted(instance: Instance, functionIndex: Int, arguments: List<Value>) {}
-    public fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {}
-    public fun onCallFinished(instance: Instance, functionIndex: Int, results: List<Value>) {}
-    public fun onTrap(instance: Instance, trap: WasmTrap) {}
-}
-
-/**
- * Calls and back-edges must observe all pending requests. Use one atomic load
- * on the hot path and modify individual bits only when a request changes.
- * In particular, resuming a pause must never erase a concurrent cancellation.
- */
-@OptIn(ExperimentalAtomicApi::class)
-internal class CheckpointSignals {
-    // The low two bits are independent cancellation flags. Count unresolved
-    // pauses above them so one resume cannot clear a concurrent request.
-    private val bits = AtomicLong(0L)
-
-    val pending: Boolean get() = bits.load() != 0L
-    val pause: Boolean get() = bits.load() ushr 2 != 0L
-    var invocationCancelled: Boolean
-        get() = bits.load() and INVOCATION != 0L
-        set(value) = setFlag(INVOCATION, value)
-    val storeCancelled: Boolean get() = bits.load() and STORE != 0L
-
-    fun cancelStore() = setFlag(STORE, true)
-
-    fun requestPause() {
-        bits += PAUSE
-    }
-
-    fun releasePauses(count: Long) {
-        bits -= count * PAUSE
-    }
-
-    private fun setFlag(mask: Long, value: Boolean) {
-        while (true) {
-            val current = bits.load()
-            val next = if (value) current or mask else current and mask.inv()
-            if (next == current || bits.compareAndSet(current, next)) return
-        }
-    }
-
-    private companion object {
-        const val INVOCATION = 1L
-        const val STORE = 2L
-        const val PAUSE = 4L
-    }
-}
-
-private data class PauseState(
-    val requested: Long = 0,
-    val resumed: Long = 0,
-    val parked: Boolean = false,
-    val closed: Boolean = false,
-)
-
-/**
- * Thread-safe control surface for a coroutine-confined [Store].
- *
- * Refuelling and pause requests may originate on another dispatcher. All guest
- * state remains confined to the coroutine currently executing the store.
- */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public class StoreController internal constructor(initialFuel: Long) {
-    private val fuelState = MutableStateFlow(initialFuel)
-    private val pauses = MutableStateFlow(PauseState())
-    internal val signals = CheckpointSignals()
-    internal val pausePending: Boolean get() = signals.pause
-
-    /**
-     * Fuel remaining as of the last settlement.
-     *
-     * Under the default cost table the interpreter reserves a slice of fuel per
-     * checkpoint and settles the burn when that slice ends, so this value is
-     * published at checkpoint granularity rather than per instruction. It is
-     * settled whenever execution parks or finishes. [Store.fuel] additionally
-     * subtracts the burn of a slice that is still in flight.
-     */
-    public val fuel: StateFlow<Long> = fuelState.asStateFlow()
-
-    public fun addFuel(amount: Long) {
-        require(amount > 0) { "fuel amount must be positive" }
-        fuelState.update { current ->
-            if (Long.MAX_VALUE - current < amount) Long.MAX_VALUE else current + amount
-        }
-    }
-
-    public fun requestPause(): PauseHandle {
-        // Publish the signal first. Once a handle is visible a concurrent
-        // resume can immediately release all generations through that handle.
-        signals.requestPause()
-        while (true) {
-            val current = pauses.value
-            if (current.closed) {
-                signals.releasePauses(1)
-                error("store lifetime has ended")
-            }
-            val generation = current.requested + 1
-            if (pauses.compareAndSet(current, current.copy(requested = generation))) {
-                return PauseHandle(generation, this)
-            }
-        }
-    }
-
-    internal fun tryConsumeFuel(cost: Long): Boolean {
-        require(cost >= 0) { "instruction fuel cost must not be negative" }
-        if (cost == 0L) return true
-        while (true) {
-            val current = fuelState.value
-            if (current < cost) return false
-            if (fuelState.compareAndSet(current, current - cost)) return true
-        }
-    }
-
-    internal fun canPayFuel(cost: Long): Boolean {
-        require(cost >= 0) { "instruction fuel cost must not be negative" }
-        return fuelState.value >= cost
-    }
-
-    internal fun fuelValue(): Long = fuelState.value
-
-    /** Settles a burn that was metered by the checkpoint countdown. */
-    internal fun consumeFuel(amount: Long) {
-        if (amount <= 0) return
-        while (true) {
-            val current = fuelState.value
-            val next = if (current <= amount) 0L else current - amount
-            if (fuelState.compareAndSet(current, next)) return
-        }
-    }
-
-    internal suspend fun awaitFuel(minimum: Long) {
-        fuelState.first { it >= minimum }
-    }
-
-    internal fun hasPauseRequest(): Boolean = pausePending
-
-    internal suspend fun awaitPaused(generation: Long) {
-        val state = pauses.first { it.parked || it.resumed >= generation }
-        check(!state.closed) { "store lifetime has ended" }
-        check(state.resumed < generation) { "pause $generation has already been resumed" }
-    }
-
-    internal suspend fun awaitResume() {
-        while (true) {
-            val current = pauses.value
-            if (current.requested == current.resumed) return
-            if (pauses.compareAndSet(current, current.copy(parked = true))) break
-        }
-        try {
-            // Leaving the checkpoint and observing the latest generation must
-            // be one transition. A request can still arrive after first wakes.
-            while (true) {
-                val ready = pauses.first { it.requested == it.resumed }
-                if (pauses.compareAndSet(ready, ready.copy(parked = false))) return
-            }
-        } finally {
-            // Cancellation also ends the parked interval.
-            pauses.update { if (it.parked) it.copy(parked = false) else it }
-        }
-    }
-
-    internal fun resumePause(generation: Long) {
-        while (true) {
-            val current = pauses.value
-            if (current.resumed >= generation) return
-            if (pauses.compareAndSet(current, current.copy(resumed = generation))) {
-                signals.releasePauses(generation - current.resumed)
-                return
-            }
-        }
-    }
-
-    internal fun endLifetime() {
-        signals.cancelStore()
-        while (true) {
-            val current = pauses.value
-            if (current.closed) return
-            val closed = current.copy(closed = true, resumed = current.requested)
-            if (pauses.compareAndSet(current, closed)) {
-                signals.releasePauses(current.requested - current.resumed)
-                return
-            }
-        }
-    }
-
-    /** Only controller operations can change these values outside the store owner. */
-    internal fun prepareRestoreGuard(): () -> Boolean {
-        val expectedFuel = fuelState.value
-        val expectedPauses = pauses.value
-        return { fuelState.value == expectedFuel && pauses.value === expectedPauses }
-    }
-
-    internal fun restoreFuel(expected: Long, value: Long) {
-        require(value >= 0) { "restored fuel must not be negative" }
-        if (!fuelState.compareAndSet(expected, value)) {
-            throw SnapshotStateException("fuel changed while restoring the snapshot")
-        }
-    }
-}
-
-/** Handle for one explicit pause request. */
-@io.heapy.kwasm.ExperimentalKwasmApi
-public class PauseHandle internal constructor(
-    private val generation: Long,
-    private val controller: StoreController,
-) {
-    /** Wait for an active pause. Throws if the request was released or the store lifetime ended. */
-    public suspend fun awaitPaused(): Unit = controller.awaitPaused(generation)
-
-    /** Release this request and all earlier generations. Newer requests remain active. */
-    public fun resume(): Unit = controller.resumePause(generation)
-}
-
 /** Description of a host call while its suspend function is parked. */
-@io.heapy.kwasm.ExperimentalKwasmApi
+@ExperimentalKwasmApi
 public data class PendingImport(
     public val functionIndex: Int,
     public val arguments: List<Value>,
@@ -377,7 +52,7 @@ public data class PendingImport(
  * A store is deliberately not re-entrant or thread-safe. Only [controller] is
  * safe to call externally while the owner coroutine is suspended.
  */
-@io.heapy.kwasm.ExperimentalKwasmApi
+@ExperimentalKwasmApi
 public class Store(
     public val config: StoreConfig = StoreConfig(),
     parentContext: CoroutineContext = EmptyCoroutineContext,
@@ -427,15 +102,8 @@ public class Store(
     private var snapshotCaptureActive: Boolean = false
     private var stateRevision: Long = 0
 
-    internal val valueStack: RuntimeValueStack = RuntimeValueStack()
-    internal val localStack: RuntimeValueStack = RuntimeValueStack()
-    internal val i32ExpressionScratch: IntArray =
-        IntArray(MAX_LINEAR_I32_EXPRESSION_DEPTH)
-    internal val frames: RuntimeObjectStack<GuestCallFrame> = RuntimeObjectStack()
-    private val reusableFrames: RuntimeObjectStack<GuestCallFrame> = RuntimeObjectStack()
-    private val reusableControls: RuntimeObjectStack<GuestControlFrame> = RuntimeObjectStack()
-    private val linearCodePlanner = LinearCodePlanner()
-    internal val i32Plans = I32Specializer()
+    internal val code = ExecutionCode()
+    internal val stack = ExecutionStack(config.limits, code)
     internal var instructionsUntilCheckpoint: Int = config.checkpointInterval
 
     /**
@@ -504,17 +172,7 @@ public class Store(
     }
 
     /** Dispatch plans and primitive payload sizes in this store, excluding object headers and maps. */
-    public fun codeCacheStats(): CodeCacheStats = inspectParked {
-        CodeCacheStats(
-            plannedBodies = linearCodePlanner.plannedBodies,
-            fusionBytes = linearCodePlanner.fusionBytes,
-            irBodies = linearCodePlanner.irBodies,
-            irBytes = linearCodePlanner.irInstructions * Long.SIZE_BYTES,
-            i32Candidates = i32Plans.attempts,
-            i32Programs = i32Plans.programs,
-            i32ProgramAndScratchBytes = i32Plans.usedWords * Int.SIZE_BYTES,
-        )
-    }
+    public fun codeCacheStats(): CodeCacheStats = inspectParked { code.stats() }
 
     private inline fun <T> inspectParked(block: () -> T): T {
         check(executionGate.tryAcquireCapture()) { "guest execution must be parked before inspection" }
@@ -530,12 +188,7 @@ public class Store(
             if (instance !== replacing) trace.instance(instance, replacing)
         }
         if (replacing != null) return
-        valueStack.visitReferences(trace)
-        localStack.visitReferences(trace)
-        for (i in 0 until frames.size) {
-            val controls = frames[i].controls
-            for (j in 0 until controls.size) trace.exception(controls[j].caughtException)
-        }
+        stack.visitReferences(trace)
         currentPendingImport?.let { trace.values(it.arguments()) }
     }
 
@@ -814,7 +467,7 @@ public class Store(
     internal fun beginInvocation(callerJob: Job?) {
         if (poisoned) throw PoisonedStoreException()
         requireNotRunning()
-        if (hasRestoredExecution && (frames.isNotEmpty() || currentPendingImport != null || hostCalls.restored != null)) {
+        if (hasRestoredExecution && (stack.frames.isNotEmpty() || currentPendingImport != null || hostCalls.restored != null)) {
             throw SnapshotStateException("resume the restored execution before starting a new invocation")
         }
         running = true
@@ -822,9 +475,7 @@ public class Store(
         restoredInstance = null
         statusState.value = StoreStatus.Running
         takePendingImport()
-        clearGuestFrames()
-        valueStack.clear()
-        localStack.clear()
+        stack.clear()
         fuelPendingCharge = false
         if (budgetFuelEnabled) {
             takeFuelSlice()
@@ -859,9 +510,7 @@ public class Store(
     internal fun finishInvocation() {
         if (budgetFuelEnabled) flushFuelBurn()
         takePendingImport()
-        clearGuestFrames()
-        valueStack.clear()
-        localStack.clear()
+        stack.clear()
         running = false
         clearInvocationCancellation()
         restoredInstance = null
@@ -874,9 +523,7 @@ public class Store(
         statusState.value = StoreStatus.Poisoned
         running = false
         takePendingImport()
-        clearGuestFrames()
-        valueStack.clear()
-        localStack.clear()
+        stack.clear()
         clearInvocationCancellation()
         restoredInstance = null
         stateRevision++
@@ -966,7 +613,7 @@ public class Store(
         if (storeCancellationPending) job.ensureActive()
         if (invocationCancellationPending) invocationJob?.ensureActive()
         config.listener?.let { listener ->
-            val frame = frames.lastOrNull()
+            val frame = stack.frames.lastOrNull()
             listener.onCheckpoint(
                 this,
                 frame?.functionIndex,
@@ -1062,7 +709,7 @@ public class Store(
         pendingInstruction: Boolean = false,
     ) {
         ensureInvocationActive()
-        val frame = frames.lastOrNull()
+        val frame = stack.frames.lastOrNull()
         if (!listenerAlreadyNotified) {
             config.listener?.onCheckpoint(
                 this,
@@ -1093,7 +740,7 @@ public class Store(
     internal suspend fun pauseBeforeImportReplay(instance: Instance, pending: RuntimePendingImportSnapshot) {
         if (config.checkpointMode != CheckpointMode.Enabled || !controller.hasPauseRequest()) return
         enterHostImport(instance, pending)
-        val frame = frames.lastOrNull()
+        val frame = stack.frames.lastOrNull()
         config.listener?.onCheckpoint(this, frame?.functionIndex, frame?.currentInstructionIndex)
         pauseIfRequested()
     }
@@ -1112,7 +759,7 @@ public class Store(
             FuelExhaustionPolicy.Trap -> throw OutOfFuel(
                 frame?.functionIndex,
                 frame?.functionName,
-                guestStack(),
+                stack.trace(),
             )
             FuelExhaustionPolicy.Suspend -> {
                 statusState.value = StoreStatus.WaitingForFuel
@@ -1122,164 +769,6 @@ public class Store(
                 statusState.value = StoreStatus.Running
             }
         }
-    }
-
-    internal fun ensureGuestCallCapacity(parameters: Int, declaredLocals: Int) {
-        val limits = config.limits
-        if (frames.size >= limits.maxFrames) {
-            throw ExecutionTrap(
-                TrapKind.CALL_STACK_EXHAUSTED,
-                "frame count ${frames.size.toLong() + 1} exceeds ${limits.maxFrames}",
-            )
-        }
-        val slots = localStack.size.toLong() + parameters + declaredLocals
-        if (slots > limits.maxLocalStackSlots) {
-            throw ExecutionTrap(
-                TrapKind.CALL_STACK_EXHAUSTED,
-                "local stack needs $slots slots; maximum is ${limits.maxLocalStackSlots}",
-            )
-        }
-    }
-
-    internal fun ensureValueStackLimit() {
-        if (valueStack.size > config.limits.maxValueStackSlots) {
-            stackExhausted(valueStack.size.toLong())
-        }
-    }
-
-    internal fun ensureHostResultCapacity(count: Int) {
-        if (count > config.limits.maxValueStackSlots - valueStack.size) {
-            stackExhausted(valueStack.size.toLong() + count)
-        }
-    }
-
-    private fun stackExhausted(size: Long): Nothing = throw ExecutionTrap(
-        TrapKind.STACK_EXHAUSTED,
-        "value stack has $size slots; maximum is ${config.limits.maxValueStackSlots}",
-    )
-
-    internal fun acquireGuestControl(
-        kind: ControlKind,
-        body: List<Instr>,
-        pc: Int,
-        stackBase: Int,
-        parameterCount: Int,
-        resultCount: Int,
-        labelArity: Int,
-        exceptionHandler: GuestExceptionHandler? = null,
-        caughtException: GuestException? = null,
-    ): GuestControlFrame {
-        val bodyPlan = bodyPlan(body)
-        val control = reusableControls.removeLastOrNull()
-            ?: return GuestControlFrame(
-                kind,
-                body,
-                pc,
-                stackBase,
-                parameterCount,
-                resultCount,
-                labelArity,
-                exceptionHandler,
-                caughtException,
-                bodyPlan,
-            )
-        control.kind = kind
-        control.body = body
-        control.pc = pc
-        control.stackBase = stackBase
-        control.parameterCount = parameterCount
-        control.resultCount = resultCount
-        control.labelArity = labelArity
-        control.exceptionHandler = exceptionHandler
-        control.caughtException = caughtException
-        control.bodyPlan = bodyPlan
-        return control
-    }
-
-    internal fun bodyPlan(body: List<Instr>): BodyPlan =
-        linearCodePlanner.planFor(body)
-
-    internal fun releaseLastGuestControl(frame: GuestCallFrame) {
-        releaseGuestControl(frame.controls.removeLast())
-    }
-
-    internal fun acquireGuestFrame(
-        instance: Instance,
-        functionIndex: Int,
-        functionName: String?,
-        type: FuncType,
-        localsBase: Int,
-        localCount: Int,
-        stackBase: Int,
-        root: GuestControlFrame,
-    ): GuestCallFrame {
-        val frame = reusableFrames.removeLastOrNull()
-            ?: GuestCallFrame(
-                instance,
-                functionIndex,
-                functionName,
-                type,
-                localsBase,
-                localCount,
-                stackBase,
-                RuntimeObjectStack(),
-            )
-        frame.instance = instance
-        frame.functionIndex = functionIndex
-        frame.functionName = functionName
-        frame.type = type
-        frame.localsBase = localsBase
-        frame.localCount = localCount
-        frame.stackBase = stackBase
-        frame.controls.clear()
-        frame.controls.addLast(root)
-        return frame
-    }
-
-    internal fun removeLastGuestFrame(): GuestCallFrame {
-        val frame = frames.removeLast()
-        localStack.truncate(frame.localsBase)
-        while (frame.controls.isNotEmpty()) {
-            releaseGuestControl(frame.controls.removeLast())
-        }
-        return frame
-    }
-
-    internal fun releaseGuestFrame(frame: GuestCallFrame) {
-        if (reusableFrames.size < MAX_REUSABLE_FRAMES) {
-            reusableFrames.addLast(frame)
-        }
-    }
-
-    private fun releaseGuestControl(control: GuestControlFrame) {
-        if (reusableControls.size < MAX_REUSABLE_CONTROLS) {
-            control.body = emptyList()
-            control.exceptionHandler = null
-            control.caughtException = null
-            control.bodyPlan = EMPTY_BODY_PLAN
-            reusableControls.addLast(control)
-        }
-    }
-
-    private fun clearGuestFrames() {
-        while (frames.isNotEmpty()) {
-            releaseGuestFrame(removeLastGuestFrame())
-        }
-    }
-
-    internal fun guestStack(): List<GuestStackFrame> {
-        val stack = ArrayList<GuestStackFrame>(frames.size)
-        for (index in frames.lastIndex downTo 0) {
-            val frame = frames[index]
-            stack.add(
-                GuestStackFrame(
-                    frame.functionIndex,
-                    frame.functionName,
-                    frame.currentInstructionIndex,
-                ),
-            )
-        }
-        return stack
     }
 
     /**
@@ -1421,8 +910,8 @@ public class Store(
     }
 
     private fun framesSpanOtherInstance(instance: Instance): Boolean {
-        for (index in 0 until frames.size) {
-            if (frames[index].instance !== instance) return true
+        for (index in 0 until stack.frames.size) {
+            if (stack.frames[index].instance !== instance) return true
         }
         return false
     }
@@ -1435,9 +924,9 @@ public class Store(
             )
         }
 
-        val frameSnapshots = ArrayList<RuntimeFrameSnapshot>(frames.size)
-        for (frameIndex in 0 until frames.size) {
-            val frame = frames[frameIndex]
+        val frameSnapshots = ArrayList<RuntimeFrameSnapshot>(stack.frames.size)
+        for (frameIndex in 0 until stack.frames.size) {
+            val frame = stack.frames[frameIndex]
             val function = instance.module.functions.getOrNull(
                 frame.functionIndex - instance.imports.functions.size,
             ) ?: throw SnapshotStateException(
@@ -1470,7 +959,7 @@ public class Store(
             frameSnapshots.add(
                 RuntimeFrameSnapshot(
                     functionIndex = frame.functionIndex,
-                    locals = localStack.toList(frame.localsBase, frame.localCount),
+                    locals = stack.locals.toList(frame.localsBase, frame.localCount),
                     stackBase = frame.stackBase,
                     controls = controlSnapshots,
                 ),
@@ -1478,7 +967,7 @@ public class Store(
         }
         return RuntimeStoreSnapshot(
             instance = instance.captureRuntimeSnapshot(copyMemories),
-            valueStack = valueStack.toList(),
+            valueStack = stack.values.toList(),
             frames = frameSnapshots,
             pendingImport = currentPendingImport,
             hostCall = hostCall,
@@ -1645,18 +1134,16 @@ public class Store(
         requireRestoreTarget()
         controller.restoreFuel(expectedFuel, snapshot.fuel)
         instance.restoreRuntimeSnapshot(snapshot.instance, freshInstance)
-        clearGuestFrames()
-        valueStack.clear()
-        snapshot.valueStack(instance).forEach(valueStack::addLast)
-        localStack.clear()
+        stack.clear()
+        snapshot.valueStack(instance).forEach(stack.values::addLast)
         snapshot.frames.forEachIndexed { index, frameSnapshot ->
             val type = instance.functionType(frameSnapshot.functionIndex)
             val scopes = controls[index]
-            for (depth in 0 until scopes.size) scopes[depth].bodyPlan = bodyPlan(scopes[depth].body)
+            for (depth in 0 until scopes.size) scopes[depth].bodyPlan = code.planFor(scopes[depth].body)
             val locals = frameSnapshot.locals(instance)
-            val localsBase = localStack.size
-            locals.forEach(localStack::addLast)
-            frames.addLast(
+            val localsBase = stack.locals.size
+            locals.forEach(stack.locals::addLast)
+            stack.frames.addLast(
                 GuestCallFrame(
                     instance = instance,
                     functionIndex = frameSnapshot.functionIndex,
@@ -1815,9 +1302,6 @@ private val StoreStatus.acceptsSnapshotCapture: Boolean
     get() = this == StoreStatus.Paused ||
         this == StoreStatus.WaitingForFuel ||
         this == StoreStatus.InHostImport
-
-private const val MAX_REUSABLE_FRAMES: Int = 256
-private const val MAX_REUSABLE_CONTROLS: Int = 1_024
 
 internal fun ControlKind.toRuntimeKind(): RuntimeControlKind = when (this) {
     ControlKind.Function -> RuntimeControlKind.Function

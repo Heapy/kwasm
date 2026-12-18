@@ -36,7 +36,7 @@ private suspend fun Instance.executeConfined(index: Int?, arguments: List<Value>
         null
     }
     try {
-        val expected = type?.results ?: store.frames.firstOrNull()?.type?.results
+        val expected = type?.results ?: store.stack.frames.firstOrNull()?.type?.results
             ?: replay?.let { functionType(it.functionIndex).results }.orEmpty()
         if (index == null) store.ensureInvocationActive()
         val inputs = replay?.arguments() ?: arguments
@@ -46,13 +46,13 @@ private suspend fun Instance.executeConfined(index: Int?, arguments: List<Value>
         if (entry != null) Interpreter.call(this, entry, inputs, tail = false, entryCheckpoint = index != null)
         Interpreter.run(store)
         store.checkPendingCancellation()
-        if (store.valueStack.size != expected.size) {
+        if (store.stack.values.size != expected.size) {
             throw ExecutionTrap(
                 TrapKind.UNREACHABLE_PARENT,
-                "function returned ${store.valueStack.size} values, expected ${expected.size}",
+                "function returned ${store.stack.values.size} values, expected ${expected.size}",
             )
         }
-        return store.valueStack.toList()
+        return store.stack.values.toList()
     } catch (cancelled: CancellationException) {
         store.poison()
         throw cancelled
@@ -88,13 +88,13 @@ internal fun requireArguments(
 
 private fun enrichTrap(store: Store, trap: WasmTrap): WasmTrap {
     if (trap.guestStack.isNotEmpty()) return trap
-    val frame = store.frames.lastOrNull()
+    val frame = store.stack.frames.lastOrNull()
     return ExecutionTrap(
         kind = trap.kind,
         detail = trap.detail,
         functionIndex = frame?.functionIndex,
         functionName = frame?.functionName,
-        guestStack = store.guestStack(),
+        guestStack = store.stack.trace(),
     )
 }
 

@@ -41,17 +41,17 @@ internal class I32Program(
         // The root's locals are already live. Every planned self-call must
         // fit in the remaining budget even when its frame stays in scratch.
         val localDepth = if (recursive && locals != 0) {
-            minOf(callers.size, 1 + (limits.maxLocalStackSlots - store.localStack.size) / locals)
+            minOf(callers.size, 1 + (limits.maxLocalStackSlots - store.stack.locals.size) / locals)
         } else callers.size
         val depthLimit = minOf(
             localDepth,
-            limits.maxFrames - store.frames.size + 1,
-            (limits.maxValueStackSlots - store.valueStack.size) / (stride - locals),
+            limits.maxFrames - store.stack.frames.size + 1,
+            (limits.maxValueStackSlots - store.stack.values.size) / (stride - locals),
         )
         if (depthLimit < 1) return false
         val enabled = store.config.checkpointMode == CheckpointMode.Enabled
         if (enabled && (checkedDepth == 0 || store.instructionsUntilCheckpoint <= frameCost)) return false
-        for (i in 0 until locals) slots[i] = store.localStack.getI32(frame.localsBase + i)
+        for (i in 0 until locals) slots[i] = store.stack.locals.getI32(frame.localsBase + i)
         val memory = if (usesMemory) frame.instance.memories[0].data() else null
         if (!recursive && !usesMemory) return runArithmetic(store, frame, enabled)
         if (USE_SEPARATE_I32_READ_LOOP && readOnlyFunction) return runReading(store, frame, memory, enabled)
@@ -137,7 +137,7 @@ internal class I32Program(
                         val origin = dest - 1
                         return publish(store, frame, depth, origin, interval - (charged + sites[origin].offset))
                     }
-                    for (i in 0 until locals) store.localStack.setI32(frame.localsBase + i, slots[i])
+                    for (i in 0 until locals) store.stack.locals.setI32(frame.localsBase + i, slots[i])
                     if (checkpoints) {
                         store.instructionsUntilCheckpoint = interval - (charged + (word shr I32Op.COST_SHIFT))
                     }
@@ -157,7 +157,7 @@ internal class I32Program(
                     } else slots[base + a]
                     if (checkpoints) charged += word shr I32Op.COST_SHIFT
                     if (!calls || depth == 0) {
-                        store.valueStack.addLastI32(result)
+                        store.stack.values.addLastI32(result)
                         if (checkpoints) store.instructionsUntilCheckpoint = interval - charged
                         return true
                     }
@@ -286,26 +286,26 @@ internal class I32Program(
             val site = sites[if (active) pc else callers[level]]
             val base = level * stride
             val frame = if (level == 0) root else {
-                val localsBase = store.localStack.size
-                val stackBase = store.valueStack.size
-                for (i in 0 until locals) store.localStack.addLastI32(slots[base + i])
-                val control = store.acquireGuestControl(
+                val localsBase = store.stack.locals.size
+                val stackBase = store.stack.values.size
+                for (i in 0 until locals) store.stack.locals.addLastI32(slots[base + i])
+                val control = store.stack.acquireControl(
                     ControlKind.Function, root.controls[0].body, 0, stackBase, 0, 1, 1,
                 )
-                store.acquireGuestFrame(
+                store.stack.acquireFrame(
                     root.instance, root.functionIndex, root.functionName, root.type,
                     localsBase, locals, stackBase, control,
-                ).also { store.frames.addLast(it) }
+                ).also { store.stack.frames.addLast(it) }
             }
             if (level == 0) {
-                for (i in 0 until locals) store.localStack.setI32(frame.localsBase + i, slots[i])
+                for (i in 0 until locals) store.stack.locals.setI32(frame.localsBase + i, slots[i])
             }
-            val operandBase = store.valueStack.size
+            val operandBase = store.stack.values.size
             val height = if (active) site.height else site.height - parameters
-            for (i in 0 until height) store.valueStack.addLastI32(slots[base + locals + i])
+            for (i in 0 until height) store.stack.values.addLastI32(slots[base + locals + i])
             val pos = pc * I32Op.WIDTH
             if (active && code[pos] and 255 == I32Op.IF_TRUE && code[pos + 1] != 0) {
-                store.valueStack.addLastI32(slots[base + code[pos + 2]])
+                store.stack.values.addLastI32(slots[base + code[pos + 2]])
             }
             restoreControls(store, frame, operandBase, site.scope, if (active) site.pc else site.pc + 1)
         }
@@ -320,7 +320,7 @@ internal class I32Program(
         }
         restoreControls(store, frame, operandBase, parent, scope.enteredAt + 1)
         frame.controls.addLast(
-            store.acquireGuestControl(
+            store.stack.acquireControl(
                 kind = scope.kind,
                 body = scope.body,
                 pc = pc,

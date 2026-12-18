@@ -75,8 +75,8 @@ class FunctionAliasTest {
         val reexport = Linker().defineInstance("m", alias).instantiate(caller(), other.store)
         assertEquals(listOf(Value.I32(42)), reexport.invoke("run"))
         assertEquals(listOf(Value.I32(42)), reexport.invoke("f"))
-        assertTrue(source.store.frames.isEmpty())
-        assertTrue(other.store.frames.isEmpty())
+        assertTrue(source.store.stack.frames.isEmpty())
+        assertTrue(other.store.stack.frames.isEmpty())
     }
 
     @Test
@@ -105,7 +105,7 @@ class FunctionAliasTest {
         val table = caller.tables.single()
         table.set(0, Value.Ref.Func(0, foreign))
         assertFailsWith<LinkException> { caller.invoke("run") }
-        assertTrue(foreign.store.frames.isEmpty())
+        assertTrue(foreign.store.stack.frames.isEmpty())
         assertEquals(listOf(Value.I32(42)), foreign.invoke("f"))
         table.set(0, Value.Ref.Func(Int.MAX_VALUE))
         assertFailsWith<LinkException> { caller.invoke("run") }

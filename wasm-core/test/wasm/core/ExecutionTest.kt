@@ -243,7 +243,7 @@ class ExecutionTest {
             val guest = Instance(Store(), module, ResolvedImports(functions = listOf(host)))
             repeat(2) {
                 assertEquals(listOf(Value.I32(if (tail) 17 else 42)), guest.invoke("wide"))
-                assertEquals(0, guest.store.valueStack.size)
+                assertEquals(0, guest.store.stack.values.size)
             }
         }
     }

@@ -22,7 +22,7 @@ class I32ExpressionPlanTest {
         val body = module.functions[0].body
         assertEquals(
             expectedTwoSlotPlan,
-            Store().bodyPlan(body).fusions!![2],
+            Store().code.planFor(body).fusions!![2],
         )
 
         for (interval in listOf(1, 6, 7, 17)) {
@@ -48,7 +48,7 @@ class I32ExpressionPlanTest {
 
         assertEquals(
             (LINEAR_PLAN_I32_EXPRESSION_OFFSET + 6).toByte(),
-            Store().bodyPlan(body).fusions!![2],
+            Store().code.planFor(body).fusions!![2],
         )
         for (mode in CheckpointMode.entries) {
             assertEquals(42, invoke(module, StoreConfig(checkpointMode = mode), "depth3"))
@@ -75,7 +75,7 @@ class I32ExpressionPlanTest {
                 },
             ),
         )
-        if (!fused) store.bodyPlan(module.functions[0].body).fusions!!.fill(0)
+        if (!fused) store.code.planFor(module.functions[0].body).fusions!!.fill(0)
         return ExecutionTrace(invoke(module, store = store), checkpoints)
     }
 

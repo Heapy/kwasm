@@ -59,9 +59,9 @@ class I32ProgramTest {
             try {
                 if (!cached) {
                     val bodies = FrozenInstructions.Builder()
-                    repeat(MAX_IR_BODIES_PER_STORE) { store.bodyPlan(bodies.freeze(listOf(I32Const(it)))) }
+                    repeat(MAX_IR_BODIES_PER_STORE) { store.code.planFor(bodies.freeze(listOf(I32Const(it)))) }
                 }
-                assertEquals(cached, store.bodyPlan(add.functions.single().body).ir != null)
+                assertEquals(cached, store.code.planFor(add.functions.single().body).ir != null)
                 assertEquals(listOf(Value.I32(42)), Instance(store, add, ResolvedImports()).run(34))
                 assertEquals(1, store.codeCacheStats().i32Programs)
                 assertEquals(listOf(Value.I32(34)), Instance(store, divide, ResolvedImports()).run(34))
@@ -101,9 +101,9 @@ class I32ProgramTest {
                     val b = operands[operands.lastIndex - i]
                     assertEquals(ordinary.run(a, b), fast.run(a, b), "op=$opcode a=$a b=$b mode=$mode")
                 }
-                assertTrue(fast.store.i32Plans.usedWords > 0)
+                assertTrue(fast.store.code.i32.usedWords > 0)
             }
-            assertEquals(0, ordinary.store.i32Plans.usedWords)
+            assertEquals(0, ordinary.store.code.i32.usedWords)
         }
     }
 
@@ -123,9 +123,9 @@ class I32ProgramTest {
             assertEquals(expected, right.run(5, 3, 4))
             // Both plans have the same instruction count. Only the original
             // peak of three operands instead of two needs one extra word.
-            val shorter = right.store.i32Plans.usedWords
+            val shorter = right.store.code.i32.usedWords
             assertTrue(shorter > 0)
-            assertEquals(shorter + 1, left.store.i32Plans.usedWords)
+            assertEquals(shorter + 1, left.store.code.i32.usedWords)
 
             val limits = ExecutionLimits(maxValueStackSlots = 2)
             val reference = instance(nested, observed.copy(limits = limits))
@@ -167,7 +167,7 @@ class I32ProgramTest {
                             assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                         }
                     }
-                    assertTrue(fast.store.i32Plans.usedWords > 0)
+                    assertTrue(fast.store.code.i32.usedWords > 0)
                 }
             }
 
@@ -182,7 +182,7 @@ class I32ProgramTest {
             val merged = instance(match(0, 1))
             val separate = instance(match(0, 3))
             assertEquals(merged.run(0, 0), separate.run(0, 0))
-            assertTrue(merged.store.i32Plans.usedWords in 1 until separate.store.i32Plans.usedWords)
+            assertTrue(merged.store.code.i32.usedWords in 1 until separate.store.code.i32.usedWords)
             val limits = ExecutionLimits(maxValueStackSlots = 2)
             val program = match(0, 1)
             val expected = assertFailsWith<ExecutionTrap> {
@@ -247,14 +247,14 @@ class I32ProgramTest {
                         assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                     }
                 }
-                assertTrue(fast.store.i32Plans.usedWords > 0)
+                assertTrue(fast.store.code.i32.usedWords > 0)
             }
         }
         val fast = instance(extract(1, -1))
         val separate = instance(extract(1, -1, operation = 0x72))
         assertEquals(listOf(Value.I32(Int.MAX_VALUE)), fast.run(-1))
         assertEquals(listOf(Value.I32(-1)), separate.run(-1))
-        val saved = separate.store.i32Plans.usedWords - fast.store.i32Plans.usedWords
+        val saved = separate.store.code.i32.usedWords - fast.store.code.i32.usedWords
         assertEquals(if (USE_I32_BIT_EXTRACTION) I32Op.WIDTH else 0, saved)
     }
 
@@ -281,7 +281,7 @@ class I32ProgramTest {
             assertEquals(listOf(Value.I32(expected)), reference.run(input))
             assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
         }
-        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertTrue(fast.store.code.i32.usedWords > 0)
     }
 
     @Test
@@ -296,7 +296,7 @@ class I32ProgramTest {
         val fast = instance(program)
         val reference = instance(program, observed)
         assertEquals(reference.run(19, -1), fast.run(19, -1))
-        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertTrue(fast.store.code.i32.usedWords > 0)
         assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
         val limits = ExecutionLimits(maxValueStackSlots = 2)
         val expected = assertFailsWith<ExecutionTrap> { instance(program, observed.copy(limits = limits)).run(19, -1) }
@@ -320,7 +320,7 @@ class I32ProgramTest {
                 assertEquals(reference.run(-91, argument), fast.run(-91, argument))
                 assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
             }
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
         }
     }
 
@@ -345,7 +345,7 @@ class I32ProgramTest {
                 assertEquals(reference.run(value), fast.run(value))
                 assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
             }
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
         }
     }
 
@@ -365,7 +365,7 @@ class I32ProgramTest {
             val fast = instance(program)
             val reference = instance(program, observed)
             assertEquals(reference.run(-91), fast.run(-91))
-            assertEquals(locals == 125, fast.store.i32Plans.usedWords > 0)
+            assertEquals(locals == 125, fast.store.code.i32.usedWords > 0)
         }
     }
 
@@ -390,7 +390,7 @@ class I32ProgramTest {
                         assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                     }
                 }
-                assertTrue(fast.store.i32Plans.usedWords > 0)
+                assertTrue(fast.store.code.i32.usedWords > 0)
             }
         }
     }
@@ -411,7 +411,7 @@ class I32ProgramTest {
             for (mode in CheckpointMode.entries) {
                 val fast = instance(module, StoreConfig(checkpointMode = mode))
                 assertEquals(reference.run(-19, 27), fast.run(-19, 27))
-                assertEquals(locals == 123, fast.store.i32Plans.usedWords > 0)
+                assertEquals(locals == 123, fast.store.code.i32.usedWords > 0)
             }
         }
     }
@@ -434,7 +434,7 @@ class I32ProgramTest {
                 assertEquals(reference.run(a, b), fast.run(a, b), "operations $first and $second on $a and $b")
                 assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
             }
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
         }
     }
 
@@ -469,21 +469,21 @@ class I32ProgramTest {
         val module = module(parameters = 2, body = listOf(Loop(BlockType.Empty, loop), get(0)))
         val guest = instance(module)
         val store = guest.store
-        val root = store.acquireGuestControl(
+        val root = store.stack.acquireControl(
             ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
         )
-        val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 2, 0, root)
-        store.frames.addLast(frame)
-        store.localStack.addLastI32(19)
-        store.localStack.addLastI32(27)
-        val program = checkNotNull(store.i32Plans.plan(frame, root))
+        val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 2, 0, root)
+        store.stack.frames.addLast(frame)
+        store.stack.locals.addLastI32(19)
+        store.stack.locals.addLastI32(27)
+        val program = checkNotNull(store.code.i32.plan(frame, root))
         val pause = store.requestPause()
         val before = store.instructionsUntilCheckpoint
         assertEquals(false, program.execute(store, frame))
         assertEquals(loop.lastIndex, frame.controls.last().pc)
-        assertEquals(19 xor 27.rotateRight(3), store.localStack.getI32(0))
-        assertEquals(26, store.localStack.getI32(1))
-        assertEquals(0, store.valueStack.size)
+        assertEquals(19 xor 27.rotateRight(3), store.stack.locals.getI32(0))
+        assertEquals(26, store.stack.locals.getI32(1))
+        assertEquals(0, store.stack.values.size)
         assertEquals(before - (1 + loop.lastIndex), store.instructionsUntilCheckpoint)
         pause.resume()
     }
@@ -508,7 +508,7 @@ class I32ProgramTest {
                     assertEquals(reference.run(71, condition, 12), fast.run(71, condition, 12))
                     assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                 }
-                assertTrue(fast.store.i32Plans.usedWords > 0)
+                assertTrue(fast.store.code.i32.usedWords > 0)
             }
         }
     }
@@ -524,16 +524,16 @@ class I32ProgramTest {
         )
         val guest = instance(module)
         val store = guest.store
-        val root = store.acquireGuestControl(
+        val root = store.stack.acquireControl(
             ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
         )
-        val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 2, 0, root)
-        store.frames.addLast(frame)
-        store.localStack.addLastI32(73)
-        store.localStack.addLastI32(-1)
-        val program = checkNotNull(store.i32Plans.plan(frame, root))
+        val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 2, 0, root)
+        store.stack.frames.addLast(frame)
+        store.stack.locals.addLastI32(73)
+        store.stack.locals.addLastI32(-1)
+        val program = checkNotNull(store.code.i32.plan(frame, root))
         assertEquals(false, program.execute(store, frame))
-        assertEquals(listOf(Value.I32(73)), store.valueStack.toList())
+        assertEquals(listOf(Value.I32(73)), store.stack.values.toList())
         assertEquals(1, frame.controls.last().pc)
     }
 
@@ -559,8 +559,8 @@ class I32ProgramTest {
             val implicit = instance(recursiveResult(calculation))
             val explicit = instance(module)
             assertEquals(implicit.run(7), explicit.run(7))
-            assertTrue(explicit.store.i32Plans.usedWords > 0)
-            assertEquals(implicit.store.i32Plans.usedWords, explicit.store.i32Plans.usedWords)
+            assertTrue(explicit.store.code.i32.usedWords > 0)
+            assertEquals(implicit.store.code.i32.usedWords, explicit.store.code.i32.usedWords)
             for (interval in listOf(1, 13, 37, 127, 16384)) {
                 val reference = instance(module, observed.copy(checkpointInterval = interval))
                 val fast = instance(module, StoreConfig(checkpointInterval = interval))
@@ -607,7 +607,7 @@ class I32ProgramTest {
                     assertEquals(expected, fast.run(n, 4, -7))
                     assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                 }
-                if (interval == 16384) assertTrue(fast.store.i32Plans.usedWords > 0)
+                if (interval == 16384) assertTrue(fast.store.code.i32.usedWords > 0)
             }
             val limits = ExecutionLimits(maxFrames = 5)
             val reference = instance(module, observed.copy(limits = limits))
@@ -631,7 +631,7 @@ class I32ProgramTest {
             val fast = instance(module, StoreConfig(checkpointInterval = interval))
             assertEquals(expected, fast.run(7, 5), "interval=$interval")
             assertEquals(listOf(Value.I32(42)), fast.run(0, 42))
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
         }
         // The plan uses bounded scratch space. Crossing its limit must still
         // allow a well-formed call deeper than that bounded chain.
@@ -658,18 +658,18 @@ class I32ProgramTest {
             )
             val guest = instance(module)
             val store = guest.store
-            val root = store.acquireGuestControl(
+            val root = store.stack.acquireControl(
                 ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
             )
-            val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
-            store.frames.addLast(frame)
-            store.localStack.addLastI32(7)
-            val program = checkNotNull(store.i32Plans.plan(frame, root))
+            val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            store.stack.frames.addLast(frame)
+            store.stack.locals.addLastI32(7)
+            val program = checkNotNull(store.code.i32.plan(frame, root))
             val pause = store.requestPause()
             val before = store.instructionsUntilCheckpoint
             assertEquals(false, program.execute(store, frame))
             assertEquals(4, root.pc)
-            assertEquals(listOf(Value.I32(6)), store.valueStack.toList())
+            assertEquals(listOf(Value.I32(6)), store.stack.values.toList())
             assertEquals(before - (1 + prefix.size + 3), store.instructionsUntilCheckpoint)
             pause.resume()
         }
@@ -712,7 +712,7 @@ class I32ProgramTest {
                 if (mode == CheckpointMode.Enabled) {
                     assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                 }
-                assertTrue(fast.store.i32Plans.usedWords > 0)
+                assertTrue(fast.store.code.i32.usedWords > 0)
             }
         }
     }
@@ -748,7 +748,7 @@ class I32ProgramTest {
         val trap = assertFailsWith<ExecutionTrap> { fast.run(4, -5) }
         assertEquals(expected.guestStack, trap.guestStack)
         assertEquals(expected.message, trap.message)
-        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertTrue(fast.store.code.i32.usedWords > 0)
         assertEquals(listOf(Value.I32(0)), fast.run(0, 0))
     }
 
@@ -789,7 +789,7 @@ class I32ProgramTest {
                 assertEquals(listOf(Value.I32(expected)), reference.run(input))
                 assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
             }
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
         }
     }
 
@@ -819,7 +819,7 @@ class I32ProgramTest {
                         assertEquals(reference.store.instructionsUntilCheckpoint, guest.store.instructionsUntilCheckpoint)
                     }
                 }
-                assertTrue(guest.store.i32Plans.usedWords > 0)
+                assertTrue(guest.store.code.i32.usedWords > 0)
                 for (address in listOf(last + 1, -1)) {
                     val expected = assertFailsWith<ExecutionTrap> { reference.run(address) }
                     val actual = assertFailsWith<ExecutionTrap> { guest.run(address) }
@@ -862,7 +862,7 @@ class I32ProgramTest {
             for (address in listOf(0, 2, 65_536 - width - 3)) {
                 assertEquals(ordinary.run(address, value), fast.run(address, value))
             }
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
             for (address in listOf(65_536 - width - 2, -1, Int.MAX_VALUE)) {
                 val expected = assertFailsWith<ExecutionTrap> { ordinary.run(address, 42) }
                 val actual = assertFailsWith<ExecutionTrap> { fast.run(address, 42) }
@@ -887,7 +887,7 @@ class I32ProgramTest {
         )
         val fast = instance(module)
         assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, assertFailsWith<ExecutionTrap> { fast.run() }.kind)
-        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertTrue(fast.store.code.i32.usedWords > 0)
     }
 
     @Test
@@ -918,7 +918,7 @@ class I32ProgramTest {
     fun fuelAndUnsupportedInstructionsKeepOrdinarySemantics(): Unit = runBlocking {
         val metered = instance(recursive(), StoreConfig(fuelEnabled = true, initialFuel = 3))
         assertEquals(TrapKind.OUT_OF_FUEL, assertFailsWith<OutOfFuel> { metered.run(3, 0) }.kind)
-        assertEquals(0, metered.store.i32Plans.usedWords)
+        assertEquals(0, metered.store.code.i32.usedWords)
         val division = instance(
             module(
                 parameters = 1,
@@ -927,7 +927,7 @@ class I32ProgramTest {
         )
         assertEquals(listOf(Value.I32(5)), division.run(2))
         assertEquals(TrapKind.INTEGER_DIVIDE_BY_ZERO, assertFailsWith<ExecutionTrap> { division.run(0) }.kind)
-        assertEquals(0, division.store.i32Plans.usedWords)
+        assertEquals(0, division.store.code.i32.usedWords)
     }
 
     @Test
@@ -983,7 +983,7 @@ class I32ProgramTest {
             assertTrue(iterations > 0)
             val expected = listOf(Value.I32(10 + iterations + 1))
             assertEquals(expected, invocation.await())
-            assertTrue(store.i32Plans.usedWords > 0)
+            assertTrue(store.code.i32.usedWords > 0)
             val restored = instance(module)
             restored.store.restoreSnapshotState(restored, snapshot)
             restored.memories.single().storeByte(0, 1)
@@ -997,7 +997,7 @@ class I32ProgramTest {
         assertFailsWith<TimeoutCancellationException> {
             withTimeout(100) { fast.run() }
         }
-        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertTrue(fast.store.code.i32.usedWords > 0)
         assertTrue(fast.store.poisoned)
         assertFailsWith<PoisonedStoreException> { fast.run() }
     }
@@ -1024,7 +1024,7 @@ class I32ProgramTest {
         }.build(HEADER).also(ModuleValidator::validate)
         val fast = instance(module)
         assertEquals(listOf(Value.I32(117)), fast.run(17))
-        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertTrue(fast.store.code.i32.usedWords > 0)
         for (limit in listOf(ExecutionLimits(maxFrames = 5), ExecutionLimits(maxValueStackSlots = 7))) {
             val ordinary = instance(module, observed.copy(limits = limit))
             val restricted = instance(module, StoreConfig(limits = limit))
@@ -1053,7 +1053,7 @@ class I32ProgramTest {
                     assertEquals(listOf(Value.I32(n - 99)), reference.run(n))
                     assertEquals(reference.run(n), candidate.run(n))
                 }
-                assertEquals(locals == 125, candidate.store.i32Plans.usedWords > 0)
+                assertEquals(locals == 125, candidate.store.code.i32.usedWords > 0)
             }
         }
     }
@@ -1098,8 +1098,8 @@ class I32ProgramTest {
                 val actual = assertFailsWith<ExecutionTrap> { fast.run(3, 1) }
                 assertEquals(expected.kind, actual.kind)
                 assertEquals(expected.guestStack, actual.guestStack)
-                assertTrue(fast.store.i32Plans.usedWords > 0)
-                assertEquals(0, fast.store.localStack.size)
+                assertTrue(fast.store.code.i32.usedWords > 0)
+                assertEquals(0, fast.store.stack.locals.size)
                 assertEquals(listOf(Value.I32(6)), fast.run(2, 1))
             }
         }
@@ -1124,7 +1124,7 @@ class I32ProgramTest {
         )
         val tooSmall = guest(2, Call(0))
         assertEquals(TrapKind.CALL_STACK_EXHAUSTED, assertFailsWith<ExecutionTrap> { tooSmall.run(0) }.kind)
-        assertEquals(0, tooSmall.store.localStack.size)
+        assertEquals(0, tooSmall.store.stack.locals.size)
         val ordinary = guest(5, Call(0))
         assertEquals(TrapKind.CALL_STACK_EXHAUSTED, assertFailsWith<ExecutionTrap> { ordinary.run(1) }.kind)
         assertEquals(listOf(Value.I32(0)), guest(6, Call(0)).run(1))
@@ -1195,10 +1195,10 @@ class I32ProgramTest {
         repeat(2) { pass ->
             for ((n, guest) in guests.withIndex()) assertEquals(listOf(Value.I32(n + pass)), guest.run(pass))
         }
-        val used = store.i32Plans.usedWords
+        val used = store.code.i32.usedWords
         assertTrue(used in 1..MAX_I32_PLAN_WORDS_PER_STORE)
         for (n in guests.indices.reversed()) assertEquals(listOf(Value.I32(n)), guests[n].run(0))
-        assertEquals(used, store.i32Plans.usedWords)
+        assertEquals(used, store.code.i32.usedWords)
     }
 
     @Test
@@ -1216,15 +1216,15 @@ class I32ProgramTest {
         val short = guest(2, eligible = false)
         val last = guest(3, eligible = true)
         assertEquals(listOf(Value.I32(10)), first.run(2))
-        val words = store.i32Plans.usedWords
+        val words = store.code.i32.usedWords
         assertTrue(words > 0)
         assertEquals(listOf(Value.I32(4)), short.run(2))
-        assertEquals(words, store.i32Plans.usedWords)
+        assertEquals(words, store.code.i32.usedWords)
         repeat(3) {
             assertEquals(listOf(Value.I32(26)), last.run(2))
             assertEquals(listOf(Value.I32(4)), short.run(2))
             assertEquals(listOf(Value.I32(10)), first.run(2))
-            assertEquals(2 * words, store.i32Plans.usedWords)
+            assertEquals(2 * words, store.code.i32.usedWords)
         }
     }
 
@@ -1249,7 +1249,7 @@ class I32ProgramTest {
         for (value in listOf(0, -1, Int.MAX_VALUE)) {
             assertEquals(ordinary.run(value), fast.run(value))
         }
-        assertTrue(fast.store.i32Plans.usedWords in 1..MAX_I32_PLAN_WORDS_PER_STORE)
+        assertTrue(fast.store.code.i32.usedWords in 1..MAX_I32_PLAN_WORDS_PER_STORE)
     }
 
     @Test
@@ -1285,7 +1285,7 @@ class I32ProgramTest {
             for (bound in listOf(3, 5, 42)) {
                 assertEquals(instance(module, observed).run(bound), fast.run(bound))
             }
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
         }
     }
 
@@ -1317,7 +1317,7 @@ class I32ProgramTest {
         assertEquals(expected.kind, actual.kind)
         assertEquals(expected.guestStack, actual.guestStack)
         assertEquals(42, fast.memories.single().loadByte(0))
-        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertTrue(fast.store.code.i32.usedWords > 0)
         assertEquals(listOf(Value.I32(0)), fast.run(0))
     }
 
@@ -1345,7 +1345,7 @@ class I32ProgramTest {
                         assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                     }
                     // Eight rows, two locals, three operands and a return address.
-                    if (interval == 16_384) assertEquals(8 * I32Op.WIDTH + 6, fast.store.i32Plans.usedWords)
+                    if (interval == 16_384) assertEquals(8 * I32Op.WIDTH + 6, fast.store.code.i32.usedWords)
                 }
                 val limit = StoreConfig(limits = ExecutionLimits(maxValueStackSlots = 2))
                 val trap = assertFailsWith<ExecutionTrap> { instance(module, limit).run(3, 5) }
@@ -1366,7 +1366,7 @@ class I32ProgramTest {
                 assertEquals(ordinary.run(a, b), fast.run(a, b))
                 assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
             }
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
         }
     }
 
@@ -1383,7 +1383,7 @@ class I32ProgramTest {
         val direct = countdown(listOf(set(0), get(0), BrIf(0)))
         val inverted = countdown(listOf(set(0), get(0), Simple(0x45), BrIf(0)))
         assertEquals(listOf(Value.I32(0)), tee.run(7))
-        assertTrue(tee.store.i32Plans.usedWords > 0)
+        assertTrue(tee.store.code.i32.usedWords > 0)
         for ((module, inputs) in listOf(direct to listOf(1, 7, 400), inverted to listOf(1, 7, -1))) {
             for (interval in listOf(1, 7, 12, 31, 16384)) {
                 val ordinary = instance(module, observed.copy(checkpointInterval = interval))
@@ -1392,7 +1392,7 @@ class I32ProgramTest {
                     assertEquals(ordinary.run(n), fast.run(n))
                     assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                 }
-                if (interval == 16384) assertEquals(tee.store.i32Plans.usedWords, fast.store.i32Plans.usedWords)
+                if (interval == 16384) assertEquals(tee.store.code.i32.usedWords, fast.store.code.i32.usedWords)
             }
         }
     }
@@ -1411,19 +1411,19 @@ class I32ProgramTest {
 
             val guest = instance(module)
             val store = guest.store
-            val root = store.acquireGuestControl(
+            val root = store.stack.acquireControl(
                 ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
             )
-            val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
-            store.frames.addLast(frame)
-            store.localStack.addLastI32(input)
-            val program = checkNotNull(store.i32Plans.plan(frame, root))
+            val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            store.stack.frames.addLast(frame)
+            store.stack.locals.addLastI32(input)
+            val program = checkNotNull(store.code.i32.plan(frame, root))
             val pause = store.requestPause()
             val before = store.instructionsUntilCheckpoint
             assertEquals(false, program.execute(store, frame))
             assertEquals(ControlKind.Loop, frame.controls.last().kind)
             assertEquals(0, frame.controls.last().pc)
-            assertEquals(listOf(Value.I32(42)), store.valueStack.toList())
+            assertEquals(listOf(Value.I32(42)), store.stack.values.toList())
             assertEquals(before - 2, store.instructionsUntilCheckpoint)
             pause.resume()
         }
@@ -1448,27 +1448,27 @@ class I32ProgramTest {
             val guest = instance(module)
             guest.memories.single().storeByte(12, 91)
             val store = guest.store
-            val root = store.acquireGuestControl(
+            val root = store.stack.acquireControl(
                 ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
             )
-            val frame = store.acquireGuestFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
-            store.frames.addLast(frame)
-            store.localStack.addLastI32(12)
-            val program = checkNotNull(store.i32Plans.plan(frame, root))
+            val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            store.stack.frames.addLast(frame)
+            store.stack.locals.addLastI32(12)
+            val program = checkNotNull(store.code.i32.plan(frame, root))
             val pause = store.requestPause()
             val before = store.instructionsUntilCheckpoint
             assertEquals(false, program.execute(store, frame))
             assertEquals(ControlKind.Loop, frame.controls.last().kind)
             assertEquals(loop.lastIndex, frame.controls.last().pc)
             assertEquals(1, frame.controls.last().stackBase)
-            assertEquals(listOf(Value.I32(expected)), store.localStack.toList())
-            assertEquals(listOf(Value.I32(7), Value.I32(expected)), store.valueStack.toList())
+            assertEquals(listOf(Value.I32(expected)), store.stack.locals.toList())
+            assertEquals(listOf(Value.I32(7), Value.I32(expected)), store.stack.values.toList())
             assertEquals(before - (2 + loop.lastIndex), store.instructionsUntilCheckpoint)
             val active = frame.controls.last()
             val site = sourcePosition(frame.functionIndex, active.body, active.pc)
             module.visitStackMaps(listOf(site)) { _, map ->
-                assertEquals(store.valueStack.toList().map { it.valueType() }, map.operands)
-                assertEquals(store.localStack.toList().map { it.valueType() }, map.locals)
+                assertEquals(store.stack.values.toList().map { it.valueType() }, map.operands)
+                assertEquals(store.stack.locals.toList().map { it.valueType() }, map.locals)
                 assertEquals(active.stackBase, map.branchTarget(0).stackBase)
                 assertEquals(site.copy(pc = 0), map.branchTarget(0).continuation)
             }
@@ -1529,7 +1529,7 @@ class I32ProgramTest {
                         assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                     }
                 }
-                assertTrue(fast.store.i32Plans.usedWords > 0)
+                assertTrue(fast.store.code.i32.usedWords > 0)
             }
         }
     }
@@ -1556,7 +1556,7 @@ class I32ProgramTest {
             val fast = instance(module, StoreConfig(checkpointInterval = interval))
             assertEquals(ordinary.run(31), fast.run(31))
             assertEquals(ordinary.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
-            assertTrue(fast.store.i32Plans.usedWords > 0)
+            assertTrue(fast.store.code.i32.usedWords > 0)
         }
     }
 
@@ -1574,7 +1574,7 @@ class I32ProgramTest {
             )
             val guest = instance(module)
             assertEquals(listOf(Value.I32(42)), guest.run(41))
-            assertEquals(0, guest.store.i32Plans.usedWords)
+            assertEquals(0, guest.store.code.i32.usedWords)
         }
     }
 
@@ -1599,7 +1599,7 @@ class I32ProgramTest {
         val guest = instance(module)
         assertEquals(listOf(Value.I32(1)), guest.run(1))
         assertEquals(listOf(Value.I32(0)), guest.run(2))
-        assertTrue(guest.store.i32Plans.usedWords > 0)
+        assertTrue(guest.store.code.i32.usedWords > 0)
     }
 
     @Test
@@ -1658,7 +1658,7 @@ class I32ProgramTest {
                         "countdown for case $case, $config",
                     )
                 }
-                assertTrue(guest.store.i32Plans.usedWords > 0)
+                assertTrue(guest.store.code.i32.usedWords > 0)
             }
         }
     }

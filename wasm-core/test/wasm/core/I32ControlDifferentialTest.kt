@@ -68,18 +68,18 @@ internal suspend fun checkI32Programs(seeds: IntRange) {
         )
         val scalar = Instance(Store(scalarConfig), module, ResolvedImports())
         val expected = scalar.outcome(depth)
-        assertEquals(0, scalar.store.i32Plans.usedWords, context)
+        assertEquals(0, scalar.store.code.i32.usedWords, context)
         val memory = scalar.memories.single().load(0, 64)
         // The listener disables the integer plan without changing fuel accounting.
         val observed = Instance(Store(config.copy(listener = object : ExecutionListener {})), module, ResolvedImports())
         assertEquals(expected, observed.outcome(depth), context)
         assertContentEquals(memory, observed.memories.single().load(0, 64), context)
-        assertEquals(0, observed.store.i32Plans.usedWords, context)
+        assertEquals(0, observed.store.code.i32.usedWords, context)
         for (mode in CheckpointMode.entries) {
             val guest = Instance(Store(config.copy(checkpointMode = mode)), module, ResolvedImports())
             assertEquals(expected, guest.outcome(depth), "$context mode=$mode")
             assertContentEquals(memory, guest.memories.single().load(0, 64), "$context mode=$mode")
-            assertTrue(guest.store.i32Plans.usedWords > 0, "missing plan for $context")
+            assertTrue(guest.store.code.i32.usedWords > 0, "missing plan for $context")
             if (mode == CheckpointMode.Enabled) {
                 assertEquals(observed.store.instructionsUntilCheckpoint, guest.store.instructionsUntilCheckpoint, context)
             }

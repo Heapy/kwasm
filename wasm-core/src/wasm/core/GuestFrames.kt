@@ -37,15 +37,31 @@ internal class GuestControlFrame(
 )
 
 internal class GuestCallFrame(
-    var instance: Instance,
+    instance: Instance,
     var functionIndex: Int,
     var functionName: String?,
-    var type: FuncType,
+    type: FuncType,
     var localsBase: Int,
     var localCount: Int,
     var stackBase: Int,
     val controls: RuntimeObjectStack<GuestControlFrame>,
 ) {
+    private var owner: Instance? = instance
+    private var signature: FuncType? = type
+    val instance: Instance get() = checkNotNull(owner)
+    val type: FuncType get() = checkNotNull(signature)
+
+    fun bind(instance: Instance, type: FuncType) {
+        owner = instance
+        signature = type
+    }
+
+    fun unbind() {
+        owner = null
+        signature = null
+        functionName = null
+    }
+
     val currentInstructionIndex: Int
         get() = (controls.lastOrNull()?.pc ?: 1) - 1
 }
