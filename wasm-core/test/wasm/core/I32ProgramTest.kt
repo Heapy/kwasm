@@ -191,12 +191,158 @@ class I32ProgramTest {
     }
 
     @Test
+    fun unsignedShiftAndConstantMaskKeepTheSourceBitsAndInstructionCost(): Unit = runBlocking {
+        fun extract(shift: Int, mask: Int, operation: Int = 0x71) = module(
+            parameters = 1,
+            body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
+                get(0), I32Const(shift), Simple(0x76), I32Const(mask), Simple(operation),
+            ))),
+        )
+
+        val inputs = listOf(Int.MIN_VALUE, -1, 0, 1, 0x76543210, Int.MAX_VALUE)
+        for (shift in (0..31).toList() + listOf(-33, -1, 32, 63, Int.MIN_VALUE, Int.MAX_VALUE)) {
+            val mask = 0x55555555.rotateLeft(shift) xor Int.MIN_VALUE
+            val program = extract(shift, mask)
+            for (mode in CheckpointMode.entries) {
+                val reference = instance(program, observed)
+                val fast = instance(program, StoreConfig(checkpointMode = mode))
+                for (value in inputs) {
+                    val expected = listOf(Value.I32((value ushr (shift and 31)) and mask))
+                    assertEquals(expected, reference.run(value))
+                    assertEquals(expected, fast.run(value))
+                    if (mode == CheckpointMode.Enabled) {
+                        assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+                    }
+                }
+                assertTrue(fast.store.i32Plans.usedWords > 0)
+            }
+        }
+        val fast = instance(extract(1, -1))
+        val separate = instance(extract(1, -1, operation = 0x72))
+        assertEquals(listOf(Value.I32(Int.MAX_VALUE)), fast.run(-1))
+        assertEquals(listOf(Value.I32(-1)), separate.run(-1))
+        val saved = separate.store.i32Plans.usedWords - fast.store.i32Plans.usedWords
+        assertEquals(if (USE_I32_BIT_EXTRACTION) I32Op.WIDTH else 0, saved)
+    }
+
+    @Test
+    fun extractionUsesTheCurrentRecursiveFrameAndSkipsOnlyTheMask(): Unit = runBlocking {
+        val program = module(
+            parameters = 1,
+            body = listOf(
+                get(0), I32Const(8), Simple(0x76), I32Const(255), Simple(0x71),
+                get(0), I32Const(256), Simple(0x4f),
+                If(
+                    BlockType.Single(ValType.I32),
+                    listOf(get(0), I32Const(8), Simple(0x76), Call(0)),
+                    listOf(I32Const(0)),
+                ),
+                Simple(0x6a),
+            ),
+        )
+        val reference = instance(program, observed)
+        val fast = instance(program)
+        for (input in listOf(0, 0x12, 0x1234, 0x12345678, Int.MIN_VALUE, -1)) {
+            val expected = (input ushr 24) + ((input ushr 16) and 255) + ((input ushr 8) and 255)
+            assertEquals(listOf(Value.I32(expected)), fast.run(input))
+            assertEquals(listOf(Value.I32(expected)), reference.run(input))
+            assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+        }
+        assertTrue(fast.store.i32Plans.usedWords > 0)
+    }
+
+    @Test
+    fun maskedShiftOfATemporaryPreservesAnEarlierOperandAndTheOriginalStackPeak(): Unit = runBlocking {
+        val program = module(
+            parameters = 2,
+            body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
+                get(0), get(1), I32Const(7), Simple(0x73),
+                I32Const(-3), Simple(0x76), I32Const(5), Simple(0x71), Simple(0x6b),
+            ))),
+        )
+        val fast = instance(program)
+        val reference = instance(program, observed)
+        assertEquals(reference.run(19, -1), fast.run(19, -1))
+        assertTrue(fast.store.i32Plans.usedWords > 0)
+        assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+        val limits = ExecutionLimits(maxValueStackSlots = 2)
+        val expected = assertFailsWith<ExecutionTrap> { instance(program, observed.copy(limits = limits)).run(19, -1) }
+        val trapped = assertFailsWith<ExecutionTrap> { instance(program, StoreConfig(limits = limits)).run(19, -1) }
+        assertEquals(expected.kind, trapped.kind)
+        assertEquals(expected.guestStack, trapped.guestStack)
+    }
+
+    @Test
+    fun signedShiftsAndDynamicOperandsKeepTheirOwnSemantics(): Unit = runBlocking {
+        val bodies = listOf(
+            listOf(get(0), I32Const(8), Simple(0x75), I32Const(-1), Simple(0x71)),
+            listOf(get(0), get(1), Simple(0x76), I32Const(-1), Simple(0x71)),
+            listOf(get(0), I32Const(8), Simple(0x76), get(1), Simple(0x71)),
+        )
+        for (body in bodies) {
+            val program = module(parameters = 2, body = listOf(Loop(BlockType.Single(ValType.I32), body)))
+            val reference = instance(program, observed)
+            val fast = instance(program)
+            for (argument in listOf(0, -1, 8, 31, 32, 0x55555555)) {
+                assertEquals(reference.run(-91, argument), fast.run(-91, argument))
+                assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+            }
+            assertTrue(fast.store.i32Plans.usedWords > 0)
+        }
+    }
+
+    @Test
+    fun extractedBitsCanBeStoredWithoutLosingAnIntermediateTee(): Unit = runBlocking {
+        fun shifted(tee: Boolean) = module(
+            parameters = 1,
+            locals = 1,
+            body = listOf(Loop(
+                BlockType.Single(ValType.I32),
+                listOf(get(0), I32Const(8), Simple(0x76)) +
+                    (if (tee) listOf(FcIndex(0x22, 1)) else emptyList()) +
+                    listOf(I32Const(0x7f), Simple(0x71)) +
+                    (if (tee) listOf(get(1), Simple(0x6b)) else listOf(set(1), get(1))),
+            )),
+        )
+        for (tee in listOf(false, true)) {
+            val program = shifted(tee)
+            val reference = instance(program, observed)
+            val fast = instance(program)
+            for (value in listOf(0, -1, 0x12345678, Int.MIN_VALUE)) {
+                assertEquals(reference.run(value), fast.run(value))
+                assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+            }
+            assertTrue(fast.store.i32Plans.usedWords > 0)
+        }
+    }
+
+    @Test
+    fun extractingBitsFromHighLocalSlotsRetainsTheOriginalPlanLimit(): Unit = runBlocking {
+        for (locals in 125..126) {
+            val program = module(
+                parameters = 1,
+                locals = locals,
+                body = listOf(
+                    get(0), set(125),
+                    Loop(BlockType.Single(ValType.I32), listOf(
+                        get(125), I32Const(35), Simple(0x76), I32Const(0x55555555), Simple(0x71),
+                    )),
+                ),
+            )
+            val fast = instance(program)
+            val reference = instance(program, observed)
+            assertEquals(reference.run(-91), fast.run(-91))
+            assertEquals(locals == 125, fast.store.i32Plans.usedWords > 0)
+        }
+    }
+
+    @Test
     fun twoBinaryOperationsKeepTheirOrderStackPeakAndCheckpointCost(): Unit = runBlocking {
         val opcodes = (0x46..0x4f) + (0x6a..0x6c) + (0x71..0x78)
         val inputs = listOf(Int.MIN_VALUE, -33, -1, 0, 1, 31, 32, Int.MAX_VALUE)
-        for ((i, op) in opcodes.withIndex()) {
-            val outer = opcodes[opcodes.lastIndex - i]
-            val body = listOf(get(0), get(1), I32Const(inputs[i % inputs.size]), Simple(op), Simple(outer))
+        for (inner in opcodes) for (outer in opcodes) {
+            val immediate = inputs[(inner + outer) % inputs.size]
+            val body = listOf(get(0), get(1), I32Const(immediate), Simple(inner), Simple(outer))
             val module = module(
                 parameters = 2,
                 body = listOf(Loop(BlockType.Single(ValType.I32), body)),
@@ -206,7 +352,7 @@ class I32ProgramTest {
                 val fast = instance(module, StoreConfig(checkpointMode = mode))
                 for ((j, x) in inputs.withIndex()) {
                     val y = inputs[inputs.lastIndex - j]
-                    assertEquals(reference.run(x, y), fast.run(x, y), "inner=$op outer=$outer")
+                    assertEquals(reference.run(x, y), fast.run(x, y), "inner=$inner outer=$outer mode=$mode")
                     if (mode == CheckpointMode.Enabled) {
                         assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
                     }
@@ -234,6 +380,28 @@ class I32ProgramTest {
                 assertEquals(reference.run(-19, 27), fast.run(-19, 27))
                 assertEquals(locals == 123, fast.store.i32Plans.usedWords > 0)
             }
+        }
+    }
+
+    @Test
+    fun trailingImmediatesRespectAssociativityAndWrappingArithmetic(): Unit = runBlocking {
+        val operations = listOf(0x6a, 0x6b, 0x6c, 0x71, 0x72, 0x73, 0x74, 0x76, 0x78)
+        val inputs = listOf(Int.MAX_VALUE to 5, Int.MIN_VALUE to -7, -1 to 31, 0x1234 to 0x4321)
+        for (first in operations) for (second in operations) {
+            val program = module(
+                parameters = 2,
+                body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
+                    get(0), get(1), Simple(first), I32Const(0x40000003), Simple(second),
+                    set(0), get(0),
+                ))),
+            )
+            val reference = instance(program, observed)
+            val fast = instance(program)
+            for ((a, b) in inputs) {
+                assertEquals(reference.run(a, b), fast.run(a, b), "operations $first and $second on $a and $b")
+                assertEquals(reference.store.instructionsUntilCheckpoint, fast.store.instructionsUntilCheckpoint)
+            }
+            assertTrue(fast.store.i32Plans.usedWords > 0)
         }
     }
 

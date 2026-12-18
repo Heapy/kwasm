@@ -10,6 +10,23 @@ import kotlinx.coroutines.runBlocking
 
 class BenchmarkFixturesTest {
     @Test
+    fun packedFieldsMatchTheHostCalculation() {
+        val workloads = I32ExpressionPlanBenchmark()
+        workloads.prepare()
+        try {
+            var input = 0x13579BDF
+            var expected = 0
+            repeat(250_000) {
+                input = input * 1_664_525 + 1_013_904_223
+                expected += (input ushr 24) + ((input ushr 16) and 255) + ((input ushr 8) and 255)
+            }
+            assertEquals(expected, workloads.fields())
+        } finally {
+            workloads.cleanup()
+        }
+    }
+
+    @Test
     fun coreMarkContractUsesFixedWorkAndDeterministicGuestTime() {
         var iterations = 0
         CoreMarkFixture.configureIterations(

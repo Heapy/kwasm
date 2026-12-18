@@ -11,6 +11,12 @@ and preserves the raw and normalized evidence.
 
 ## Workloads
 
+The `i32ExpressionPlan` profile also measures extraction of three byte
+fields from each of 250,000 changing words. Setup checks the sum against
+95,641,848. Run `./gradlew :benchmarks:jvmI32ExpressionPlanBenchmark`
+or substitute a host Native target for `jvm`. The `optimizationStudy`
+profile covers the recursive, rotate/xor and JSON workloads separately.
+
 The default profile contains:
 
 - recursive `fib(35)` inside a decoded kwasm guest;
@@ -60,6 +66,21 @@ original instruction count and the peak of three operands. A pending
 pause at the next loop back edge must expose the original branch and
 the updated locals. See [the execution tests](../wasm-core/test/wasm/core/I32ProgramTest.kt)
 for comparisons against the ordinary interpreter.
+
+The outer XOR still uses the normal binary instruction. Its first
+operand also encodes the rotation and second input slot. After the
+interpreter computes the combined result, it skips the next row. That
+row is still available to a branch that enters it directly. Both
+checkpoint modes share the arithmetic loop, with polling conditional
+on the mode at control transfers.
+
+For wrapping addition, multiplication, AND, OR and XOR, the planner can
+also use that instruction for `(a op b) op constant`. Associativity lets
+it compute the right side first. Subtraction, shifts and mixed operators
+retain their original grouping. On JVM and Native a constant unsigned
+shift followed by a constant AND mask can use one row. The original slot
+number and the low five bits of the shift share an operand, leaving room
+for an arbitrary 32-bit mask.
 
 The workloads exercise different parts of this path:
 

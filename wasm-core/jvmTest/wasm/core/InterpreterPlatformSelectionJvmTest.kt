@@ -7,6 +7,11 @@ import kotlin.test.assertTrue
 
 class InterpreterPlatformSelectionJvmTest {
     @Test
+    fun jvmFoldsUnsignedShiftsWithConstantMasks() {
+        assertTrue(USE_I32_BIT_EXTRACTION)
+    }
+
+    @Test
     fun onlyArm64UsesTheSeparateReadLoop() {
         assertTrue(preferSeparateReadLoop("arm64"))
         assertTrue(preferSeparateReadLoop("aarch64"))

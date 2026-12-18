@@ -36,8 +36,10 @@ internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int) {
  * On END_LOOP it holds the one-based index of an escaping branch.
  * On RETURN it holds a fused binary opcode, or zero to return a slot.
  * A conditional RETURN also records the slot read by the taken branch.
- * BINARY_PAIR packs outer and inner opcodes, then inner and outer slots,
- * from high to low byte. Its last word holds the inner constant.
+ * A binary immediate normally has one input slot. For a pair its upper
+ * bytes encode the inner slot and opcode. The last word is the constant.
+ * EXTRACT packs a five-bit unsigned shift above the input slot and keeps
+ * the full 32-bit mask in the last word.
  * Loads pack the address slot above their one-byte Wasm opcode. A call may
  * pack a nontrapping argument operation above its left operand slot.
  */
@@ -56,7 +58,7 @@ internal object I32Op {
     const val EQZ = 11
     const val TABLE = 12
     const val END_LOOP = 13
-    const val BINARY_PAIR = 14
+    const val EXTRACT = 14
 
     // Arithmetic rows retain their one-byte Wasm opcode.
     const val IMMEDIATE = 0x100
@@ -247,9 +249,7 @@ private class I32Planner(
             code[pos + 1] = if (branch) checkNotNull(target) else row.destination
             code[pos + 2] = row.left
             code[pos + 3] = if (branch) row.right else target ?: row.right
-            if (pairs && row.operation and I32Op.IMMEDIATE != 0 && row.destination >= locals &&
-                row.target == null && i < rows.lastIndex
-            ) {
+            if (pairs && row.destination >= locals && row.target == null && i < rows.lastIndex) {
                 joinArithmetic(code, pos, row, rows[i + 1])
             }
         }
@@ -265,16 +265,43 @@ private class I32Planner(
     private fun joinArithmetic(code: IntArray, pos: Int, first: Row, second: Row) {
         val inner = first.operation and 255
         val outer = second.operation and 255
-        if (!inner.isPureBinary() || !outer.isPureBinary() ||
-            first.site.scope !== second.site.scope || second.target != null ||
-            second.operation and I32Op.IMMEDIATE != 0 ||
-            second.right != first.destination || second.left == first.destination
+        if (first.site.scope !== second.site.scope || second.target != null ||
+            !inner.isPureBinary() || !outer.isPureBinary()
         ) return
-        val operands = (first.left shl 8) or second.left
-        val operators = (outer shl 24) or (inner shl 16)
-        code[pos] = I32Op.BINARY_PAIR
+        val operands = if (first.operation and I32Op.IMMEDIATE != 0) {
+            if (second.operation and I32Op.IMMEDIATE != 0 ||
+                second.right != first.destination || second.left == first.destination
+            ) return
+            (first.left shl 8) or second.left
+        } else {
+            // (a op b) op constant can use the same a op (b op constant)
+            // row for associative i32 operators, including wrapping add/mul.
+            if (second.operation and I32Op.IMMEDIATE == 0 || second.left != first.destination ||
+                inner != outer || !inner.isAssociative()
+            ) return
+            code[pos + 3] = second.right
+            (first.right shl 8) or first.left
+        }
+        // Keep the outer operation on the regular binary path. Slots fit
+        // in one byte, so an inner opcode cannot alias an ordinary input.
+        code[pos] = outer or I32Op.IMMEDIATE
         code[pos + 1] = second.destination
-        code[pos + 2] = operators or operands
+        code[pos + 2] = (inner shl 16) or operands
+    }
+
+    // Consume a shift only if the two operators are adjacent in the
+    // same input block, with no intermediate local write or branch.
+    private fun joinExtraction(scope: I32Scope, pc: Int, dest: Int, left: Int, mask: Int, cost: Int): Boolean {
+        val shift = rows.lastOrNull() ?: return false
+        val length = shift.operation ushr I32Op.COST_SHIFT
+        if (shift.site.scope !== scope || shift.site.pc + length != pc ||
+            shift.operation != (0x76 or I32Op.IMMEDIATE or (length shl I32Op.COST_SHIFT)) ||
+            left < locals || shift.destination != left
+        ) return false
+        val input = ((shift.right and 31) shl 8) or shift.left
+        val operation = I32Op.EXTRACT or ((length + cost) shl I32Op.COST_SHIFT)
+        rows[rows.lastIndex] = Row(shift.site, operation, dest, input, mask, null)
+        return true
     }
 
     private fun emit(
@@ -287,6 +314,9 @@ private class I32Planner(
         target: Label? = null,
         cost: Int = 1,
     ) {
+        if (USE_I32_BIT_EXTRACTION && op == (0x71 or I32Op.IMMEDIATE) &&
+            joinExtraction(scope, pc, dest, left, right, cost)
+        ) return
         // A block has no entry edge other than fallthrough. Charge its entry
         // with its first row. Keep loop headers and parked calls distinct.
         val mergeEntry = pc == 0 && scope.kind == ControlKind.Block &&
@@ -503,6 +533,9 @@ private class I32Planner(
 
     private fun Int.isPureBinary(): Boolean =
         this in 0x46..0x4f || this in 0x6a..0x6c || this in 0x71..0x78
+
+    private fun Int.isAssociative(): Boolean =
+        this == 0x6a || this == 0x6c || this in 0x71..0x73
 
     private fun Instr?.isBinary(): Boolean = this is Instr.Simple && opcode.isPureBinary()
 

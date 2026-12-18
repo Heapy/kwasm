@@ -10,6 +10,7 @@ import kotlinx.benchmark.Benchmark
 import kotlinx.benchmark.Scope
 import kotlinx.benchmark.Setup
 import kotlinx.benchmark.State
+import kotlinx.benchmark.TearDown
 import kotlinx.coroutines.runBlocking
 
 @State(Scope.Benchmark)
@@ -22,8 +23,20 @@ public open class I32ExpressionPlanBenchmark {
         runBlocking {
             check(invokeI32("depth2") == EXPECTED_RESULT)
             check(invokeI32("depth3") == EXPECTED_RESULT)
+            check(extractFields() == 95_641_848)
         }
     }
+
+    @TearDown
+    public fun cleanup() {
+        instance.store.cancel()
+    }
+
+    @Benchmark
+    public open fun fields(): Int = runBlocking { extractFields() }
+
+    private suspend fun extractFields(): Int =
+        BenchmarkFixtures.invokeI32(instance, "fields", 250_000, 0x13579BDF)
 
     @Benchmark
     public open fun depth2(): Int = runBlocking {
@@ -96,7 +109,19 @@ public open class I32ExpressionPlanBenchmark {
                         i32.add
                         local.set 0
                         br 0))
-                    local.get 1))
+                    local.get 1)
+
+                  (func (export "fields") (param i32 i32) (result i32) (local i32)
+                    (loop
+                      local.get 1 i32.const 1664525 i32.mul i32.const 1013904223 i32.add local.set 1
+                      local.get 1 i32.const 24 i32.shr_u i32.const 255 i32.and
+                      local.get 1 i32.const 16 i32.shr_u i32.const 255 i32.and
+                      i32.add
+                      local.get 1 i32.const 8 i32.shr_u i32.const 255 i32.and
+                      i32.add
+                      local.get 2 i32.add local.set 2
+                      local.get 0 i32.const 1 i32.sub local.tee 0 br_if 0)
+                    local.get 2))
                 """.trimIndent(),
             )
         }
