@@ -39,6 +39,14 @@ checking the guest's output are outside the timer.
 quota. Trace counters include initialization and the test suite. Compare
 the number of graph visits, since this row has only one timing sample.
 
+After timing, three runs use a fixed clock and seeded random input. The
+single-step reference counts every source instruction and function entry.
+Both unit-cost and unmetered runs must match its output, memory bytes, table
+sizes and WasmGC statistics. The two metered runs must also agree on fuel.
+`KWASM_GUEST_PARITY` reports the ten most frequent opcodes and function indices.
+Prefixed opcodes use the IR encoding with the prefix in the low byte.
+Entry counts include imports. Profile hot functions separately for time spent.
+
 For interpreter changes run `./gradlew :benchmarks:jvmDispatchBenchmark
 :benchmarks:macosArm64DispatchBenchmark --no-parallel` on an idle Apple
 silicon host. The profile covers mixed numeric types, local transfers, WasmGC

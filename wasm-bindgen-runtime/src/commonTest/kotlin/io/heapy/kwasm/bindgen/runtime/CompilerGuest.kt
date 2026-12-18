@@ -19,9 +19,12 @@ import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeRequestCodec
 import io.heapy.kwasm.bindgen.WasmImportBinding
 import io.heapy.kwasm.wasi.BufferWasiOutput
+import io.heapy.kwasm.wasi.FixedWasiClock
+import io.heapy.kwasm.wasi.KotlinWasiRandom
 import io.heapy.kwasm.wasi.WASI_SNAPSHOT_PREVIEW1
 import io.heapy.kwasm.wasi.WasiConfig
 import io.heapy.kwasm.wasi.WasiPreview1
+import kotlin.random.Random
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -64,7 +67,7 @@ internal object CompilerGuest {
         }
         var bindgenCalls = 0
         val profile = if (profileHeap) GuestHeapProfile() else null
-        val guest = link(module, version, name, profile) { bindgenCalls++ }
+        val guest = link(module, version, name, StoreConfig(listener = profile)) { bindgenCalls++ }
         val instance = guest.instance
         try {
             guest.runSuite()
@@ -92,18 +95,20 @@ internal object CompilerGuest {
         module: Module,
         version: String,
         name: String,
-        profile: GuestHeapProfile? = null,
-        limits: ExecutionLimits = ExecutionLimits(),
+        config: StoreConfig = StoreConfig(),
+        deterministic: Boolean = false,
         onBindgen: () -> Unit = {},
     ): LinkedGuest {
         val standardOutput = BufferWasiOutput()
         val standardError = BufferWasiOutput()
+        val wasiConfig = WasiConfig(
+            arguments = listOf(name),
+            standardOutput = standardOutput,
+            standardError = standardError,
+        )
         val wasi = WasiPreview1(
-            WasiConfig(
-                arguments = listOf(name),
-                standardOutput = standardOutput,
-                standardError = standardError,
-            ),
+            if (deterministic) wasiConfig.copy(clock = FixedWasiClock(), random = KotlinWasiRandom(Random(0)))
+            else wasiConfig,
         )
         val bindgen = KwasmBindgenHostImportRegistry(
             listOf(
@@ -149,7 +154,7 @@ internal object CompilerGuest {
             "Kotlin $version output introduced an unsupported import module",
         )
 
-        val instance = linker.instantiate(module, Store(StoreConfig(listener = profile, limits = limits)))
+        val instance = linker.instantiate(module, Store(config))
         wasi.attach(instance)
         instance.runStart()
         return LinkedGuest(instance, version, standardOutput, standardError)
@@ -218,13 +223,48 @@ internal object CompilerGuest {
             second.instance.store.cancel()
         }
         val limits = ExecutionLimits(maxGcHeapBytes = 256L * 1024 * 1024)
-        val limited = link(module, version, name, limits = limits)
+        val limited = link(module, version, name, StoreConfig(limits = limits))
         try {
             val elapsed = limited.runSuite()
             val store = limited.instance.store
             println("KWASM_GUEST_LIMIT coldUs=$elapsed ${store.gcTraceStats()} ${store.gcHeapStats()}")
         } finally {
             limited.instance.store.cancel()
+        }
+        checkDispatchParity(module, version, name)
+    }
+
+    /** Compare execution modes on identical WASI inputs after all timing samples. */
+    private suspend fun checkDispatchParity(module: Module, version: String, name: String) {
+        val profile = GuestExecutionProfile(module)
+        val metered = StoreConfig(fuelEnabled = true, initialFuel = Long.MAX_VALUE)
+        val scalar = metered.copy(instructionCosts = profile, listener = profile)
+        val expected = link(module, version, name, scalar, deterministic = true)
+        try {
+            expected.runSuite()
+            for (config in listOf(metered, StoreConfig())) {
+                val actual = link(module, version, name, config, deterministic = true)
+                try {
+                    actual.runSuite()
+                    val store = actual.instance.store
+                    if (config.fuelEnabled) assertEquals(expected.instance.store.fuel, store.fuel)
+                    assertContentEquals(expected.standardOutput.bytes(), actual.standardOutput.bytes())
+                    assertContentEquals(expected.standardError.bytes(), actual.standardError.bytes())
+                    assertEquals(expected.instance.store.gcHeapStats(), store.gcHeapStats())
+                    assertEquals(expected.instance.tables.map { it.size }, actual.instance.tables.map { it.size })
+                    expected.instance.memories.forEachIndexed { index, memory ->
+                        val bytes = memory.borrowBytes()
+                        val other = actual.instance.memories[index].borrowBytes()
+                        assertEquals(bytes.size, other.size)
+                        assertTrue(bytes.contentEquals(other), "linear memory $index differs after execution")
+                    }
+                } finally {
+                    actual.instance.store.cancel()
+                }
+            }
+            profile.report(scalar.initialFuel - expected.instance.store.fuel)
+        } finally {
+            expected.instance.store.cancel()
         }
     }
 
