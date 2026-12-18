@@ -2,25 +2,22 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.CatchClause
-import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.IrInstruction
 import io.heapy.kwasm.ir.operation
 import io.heapy.kwasm.ir.requiresCallCheckpoint
-import kotlinx.coroutines.CancellationException
 
 /**
  * Suspendable interpreter whose value stack, call frames, and control frames
  * are heap data owned by [Store]. Guest calls never recurse on the host stack.
  */
 internal object Interpreter {
-    private enum class DispatchExit { Redispatch, Source, BeforeInstruction, AfterInstruction }
+    private enum class DispatchExit { Redispatch, Source, HostImport, BeforeInstruction, AfterInstruction }
 
-    /** The only suspension points in the dispatch loop are checkpoints and source instructions. */
+    /** Suspension stays outside the IR loop, including for dynamically resolved host calls. */
     suspend fun run(store: Store) {
         val customCosts = store.config.fuelEnabled && !store.budgetFuelEnabled
         val checkpoints = store.config.checkpointMode == CheckpointMode.Enabled
@@ -44,6 +41,10 @@ internal object Interpreter {
                         runUnchecked(store, frame, control)
                     }
                     if (exit == DispatchExit.Redispatch) continue@dispatch
+                    if (exit == DispatchExit.HostImport) {
+                        store.invokePendingImport()
+                        continue@dispatch
+                    }
                     if (exit == DispatchExit.Source) break
                     paid = exit == DispatchExit.BeforeInstruction
                     store.checkpoint(handleFuel = false, listenerAlreadyNotified = true, pendingInstruction = paid)
@@ -127,7 +128,7 @@ internal object Interpreter {
         val size = body.size
         while (pc < size) {
             val op = ir.operation(body, pc)
-            if (op.needsRuntime || op.callCheckpoint && instance.isImportedFunction(op.immediate)) {
+            if (op.needsRuntime) {
                 control.pc = pc
                 if (checkpoints) store.instructionsUntilCheckpoint = remaining
                 return DispatchExit.Source
@@ -190,6 +191,10 @@ internal object Interpreter {
                 if (checkpoints) store.instructionsUntilCheckpoint = remaining
             }
             if (op.changesControl) {
+                if (op.callCheckpoint) {
+                    // A tail call can immediately reuse both the frame and the control.
+                    return if (instance.prepareCall(op)) DispatchExit.HostImport else DispatchExit.Redispatch
+                }
                 if (executeIrControl(store, frame, op, body, pc)) return DispatchExit.AfterInstruction
                 if (store.stack.left(frame, control)) return DispatchExit.Redispatch
                 pc = control.pc
@@ -274,7 +279,6 @@ internal object Interpreter {
             0x0D -> return stack.removeLastI32() != 0 && branch(store, frame, op.immediate)
             0x0E -> return branch(store, frame, (body[pc] as BrTable).depthFor(stack.removeLastI32()))
             0x0F -> finishFunction(store, frame)
-            0x10 -> frame.instance.pushGuestCall(op.immediate)
             else -> error("invalid control transfer")
         }
         return false
@@ -360,56 +364,15 @@ internal object Interpreter {
                     )
                 }
             }
-            is Call -> {
-                val index = instruction.funcIndex
-                if (!instance.isImportedFunction(index)) {
-                    instance.pushGuestCall(index)
-                } else {
-                    val target = resolveGuestTarget(instance, index)
-                    if (target != null) {
-                        target.instance.pushGuestCall(target.functionIndex)
-                    } else {
-                        val arguments = popArguments(stack, instance.functionType(index).params.size)
-                        call(instance, index, arguments, tail = false)
-                    }
+            is CallSite -> {
+                val host = when (instruction) {
+                    is Call -> instance.prepareCall(instruction.funcIndex, instruction.tail)
+                    is CallRef -> instance.prepareReferenceCall(instruction.typeIndex, instruction.tail)
+                    is CallIndirect -> instance.prepareTableCall(
+                        instruction.typeIndex, instruction.tableIndex, instruction.tail,
+                    )
                 }
-            }
-            is CallIndirect -> {
-                val reference = resolveIndirect(instance, instruction.tableIndex, instruction.typeIndex, stack)
-                val target = reference.owner ?: instance
-                val expected = instance.module.functionTypeByTypeIndex(instruction.typeIndex)
-                val arguments = popArguments(stack, expected.params.size)
-                call(target, reference.index, arguments, tail = false)
-            }
-            is ReturnCall -> {
-                val type = instance.functionType(instruction.funcIndex)
-                val arguments = popArguments(stack, type.params.size)
-                call(instance, instruction.funcIndex, arguments, tail = true)
-            }
-            is ReturnCallIndirect -> {
-                val reference = resolveIndirect(instance, instruction.tableIndex, instruction.typeIndex, stack)
-                val target = reference.owner ?: instance
-                val expected = instance.module.functionTypeByTypeIndex(instruction.typeIndex)
-                val arguments = popArguments(stack, expected.params.size)
-                call(target, reference.index, arguments, tail = true)
-            }
-            is CallRef -> {
-                val reference = stack.removeLast() as Value.Ref.Func
-                if (reference.isNullRef()) throw ExecutionTrap.nullFunctionReference()
-                val target = reference.owner ?: instance
-                checkFunctionType(instance, target, reference.index, instruction.typeIndex)
-                val expected = instance.module.functionTypeByTypeIndex(instruction.typeIndex)
-                val arguments = popArguments(stack, expected.params.size)
-                call(target, reference.index, arguments, tail = false)
-            }
-            is ReturnCallRef -> {
-                val reference = stack.removeLast() as Value.Ref.Func
-                if (reference.isNullRef()) throw ExecutionTrap.nullFunctionReference()
-                val target = reference.owner ?: instance
-                checkFunctionType(instance, target, reference.index, instruction.typeIndex)
-                val expected = instance.module.functionTypeByTypeIndex(instruction.typeIndex)
-                val arguments = popArguments(stack, expected.params.size)
-                call(target, reference.index, arguments, tail = true)
+                if (host) store.invokePendingImport()
             }
             is Drop -> stack.dropLast(instruction.n)
             Select -> select(stack)
@@ -453,7 +416,7 @@ internal object Interpreter {
             is Throw -> {
                 val tag = instance.tags[instruction.tagIndex]
                 store.gcHeap.reserve(GcHeapCost.exception(tag.type.params.size), instance)
-                val arguments = takeTop(stack, tag.type.params.size)
+                val arguments = stack.takeTop(tag.type.params.size)
                 throw GuestThrown(GuestException(tag, arguments, instruction.tagIndex))
             }
             ThrowRef -> {
@@ -499,83 +462,6 @@ internal object Interpreter {
                 "unsupported deferred feature opcode 0x${instruction.opcode.toString(16)}",
             )
         }
-    }
-
-    suspend fun call(
-        requestedInstance: Instance,
-        requestedFunctionIndex: Int,
-        arguments: List<Value>,
-        tail: Boolean,
-        entryCheckpoint: Boolean = false,
-    ) {
-        val target = if (requestedInstance.isImportedFunction(requestedFunctionIndex)) {
-            requestedInstance.guestTarget(requestedFunctionIndex)
-        } else null
-        val instance = target?.instance ?: requestedInstance
-        val functionIndex = target?.functionIndex ?: requestedFunctionIndex
-
-        val store = instance.store
-        val type = instance.functionType(functionIndex)
-        requireArguments(instance, type, arguments, functionIndex)
-
-        if (instance.isImportedFunction(functionIndex)) {
-            if (tail) {
-                truncate(store.stack.values, store.stack.releaseLastFrame())
-            }
-            // Freeze the validated arguments before any checkpoint. A host or
-            // observer can edit its own vectors without changing a replay.
-            val pending = RuntimePendingImportSnapshot(functionIndex, arguments)
-            store.enterHostImport(instance, pending)
-            if (entryCheckpoint && store.config.checkpointMode == CheckpointMode.Enabled) {
-                store.entryCheckpoint()
-                // A completed checkpoint reports Running; the pending import
-                // must remain externally visible until its host call returns.
-                store.enterHostImport(instance, pending)
-            }
-            store.config.listener?.onCallStarted(instance, functionIndex, pending.arguments())
-            store.checkPendingCancellation()
-            val results =
-                try {
-                    instance.callHost(functionIndex, pending.arguments())
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (trap: WasmTrap) {
-                    throw trap
-                } catch (failure: Throwable) {
-                    throw HostImportFailure(failure, Unit)
-                } finally {
-                    store.leaveHostImport()
-                }
-            // A host can cancel and return synchronously. An exported host
-            // function or tail call might never reach another guest checkpoint.
-            store.checkPendingCancellation()
-            requireResults(instance, type, results, functionIndex)
-            store.stack.ensureHostResultCapacity(results.size)
-            store.gcHeap.checkBoundary(results)
-            for (result in results) {
-                store.stack.values.addLast(result.canonicalizeNaN(store.config.canonicalizeNaNs))
-            }
-            store.config.listener?.onCallFinished(instance, functionIndex, results.map { it.copyVector() })
-            return
-        }
-
-        instance.pushGuestCall(functionIndex, arguments, tail)
-        if (entryCheckpoint && store.config.checkpointMode == CheckpointMode.Enabled) {
-            store.entryCheckpoint()
-        }
-    }
-
-    /**
-     * Resolves an imported guest function without touching runtime
-     * stacks. A null result means the call ultimately targets a host import
-     * and must use the suspending path.
-     */
-    private fun resolveGuestTarget(
-        requestedInstance: Instance,
-        requestedFunctionIndex: Int,
-    ): GuestFunctionAddress? {
-        val target = requestedInstance.guestTarget(requestedFunctionIndex) ?: return null
-        return target.takeUnless { it.instance.isImportedFunction(it.functionIndex) }
     }
 
     private fun pushControl(
@@ -776,68 +662,6 @@ internal object Interpreter {
         if (removed) store.stack.recycleFrame(frame)
     }
 
-    private fun resolveIndirect(
-        instance: Instance,
-        tableIndex: Int,
-        typeIndex: Int,
-        stack: RuntimeValueStack,
-    ): Value.Ref.Func {
-        val table = instance.tables[tableIndex]
-        val rawIndex = popIndex(stack, table.indexType)
-        if (rawIndex >= table.size.toULong()) {
-            throw ExecutionTrap.undefinedElement(rawIndex.saturatedInt(), table.size)
-        }
-        val elementIndex = rawIndex.toInt()
-        val reference = table.get(elementIndex)
-        if (reference.isNullRef()) throw ExecutionTrap.indirectNull()
-        val function = reference as Value.Ref.Func
-        val target = function.owner ?: instance
-        checkFunctionType(instance, target, function.index, typeIndex)
-        return function
-    }
-
-    private fun checkFunctionType(
-        callingInstance: Instance,
-        targetInstance: Instance,
-        functionIndex: Int,
-        expectedTypeIndex: Int,
-    ) {
-        if (targetInstance.store !== callingInstance.store) {
-            throw LinkException("cross-instance guest call requires both instances to share a Store")
-        }
-        if (functionIndex !in 0 until targetInstance.functionCount) {
-            throw LinkException("unknown guest function $functionIndex")
-        }
-        val expected = callingInstance.module.functionTypeByTypeIndex(expectedTypeIndex)
-        val actual = targetInstance.functionType(functionIndex)
-        val actualModule = targetInstance.functionTypeContext(functionIndex)
-        if (!functionTypeMatches(actualModule, actual, callingInstance.module, expected)) {
-            throw ExecutionTrap.indirectTypeMismatch(
-                expectedTypeIndex,
-                targetInstance.module.functionTypeIndex(functionIndex),
-            )
-        }
-    }
-
-    private fun popArguments(stack: RuntimeValueStack, count: Int): List<Value> =
-        takeTop(stack, count)
-
-    private fun takeTop(stack: RuntimeValueStack, count: Int): List<Value> {
-        if (count < 0 || stack.size < count) {
-            throw ExecutionTrap(
-                TrapKind.UNREACHABLE_PARENT,
-                "value stack underflow: need $count values, have ${stack.size}",
-            )
-        }
-        if (count == 0) return emptyList()
-        // Materialize the suffix in order. Repeated front insertion shifts
-        // all earlier arguments on every pop for wide host calls and throws.
-        val base = stack.size - count
-        val values = stack.toList(base, count)
-        stack.truncate(base)
-        return values
-    }
-
     private fun truncate(stack: RuntimeValueStack, size: Int) {
         if (size < 0 || size > stack.size) {
             throw ExecutionTrap(
@@ -851,27 +675,6 @@ internal object Interpreter {
     private fun select(stack: RuntimeValueStack) {
         val condition = stack.removeLastI32()
         stack.selectLast(keepFirst = condition != 0)
-    }
-
-    private fun requireResults(
-        instance: Instance,
-        type: FuncType,
-        results: List<Value>,
-        functionIndex: Int,
-    ) {
-        if (results.size != type.results.size) {
-            throw LinkException(
-                "host function $functionIndex returned ${results.size} values, expected ${type.results.size}",
-            )
-        }
-        val typeContext = instance.functionTypeContext(functionIndex)
-        results.forEachIndexed { index, value ->
-            if (!value.matches(type.results[index], typeContext)) {
-                throw LinkException(
-                    "host function $functionIndex result $index has ${value.describeType()}, expected ${type.results[index]}",
-                )
-            }
-        }
     }
 
     private fun execGlobalOrTable(instance: Instance, opcode: Int, slot: Int, stack: RuntimeValueStack) {

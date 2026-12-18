@@ -485,3 +485,19 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         const val I31: Byte = 6
     }
 }
+
+internal fun RuntimeValueStack.takeTop(count: Int): List<Value> {
+    if (count < 0 || size < count) {
+        throw ExecutionTrap(
+            TrapKind.UNREACHABLE_PARENT,
+            "value stack underflow: need $count values, have $size",
+        )
+    }
+    if (count == 0) return emptyList()
+    // Materialize the suffix in order. Repeated front insertion shifts
+    // all earlier arguments on every pop for wide host calls and throws.
+    val base = size - count
+    val values = toList(base, count)
+    truncate(base)
+    return values
+}

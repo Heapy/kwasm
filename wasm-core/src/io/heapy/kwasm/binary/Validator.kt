@@ -804,13 +804,13 @@ private class Validator(
     }
 
     private fun instructionEstimatedSize(instruction: Instr): Long = when (instruction) {
-        is I32Const, is F32Const, is RefNull, is RefFunc, is Br, is BrIf, is Call, is ReturnCall -> 2L
+        is I32Const, is F32Const, is RefNull, is RefFunc, is Br, is BrIf, is Call -> 2L
         is I64Const, is F64Const -> 3L
         is Block, is Loop -> 3L
         is If -> 4L
         is BrTable -> 3L + instruction.rawTargets.size
-        is CallIndirect, is ReturnCallIndirect -> 3L
-        is CallRef, is ReturnCallRef -> 2L
+        is CallIndirect -> 3L
+        is CallRef -> 2L
         is SelectT -> 2L + instruction.types.size
         is Indexed -> 3L
         is Load, is StoreInstruction -> 3L
@@ -987,12 +987,7 @@ private class Validator(
                 }
                 is BrTable -> validateBrTable(instruction, instructionIndex)
 
-                is Call -> applyCall(owner.functionType(instruction.funcIndex, instructionLocation(instructionIndex)))
-                is CallIndirect -> validateCallIndirect(instruction.typeIndex, instruction.tableIndex, tail = false, ref = false, instructionIndex)
-                is ReturnCall -> validateReturnCall(owner.functionType(instruction.funcIndex, instructionLocation(instructionIndex)), instructionIndex)
-                is ReturnCallIndirect -> validateCallIndirect(instruction.typeIndex, instruction.tableIndex, tail = true, ref = false, instructionIndex)
-                is CallRef -> validateCallRef(instruction.typeIndex, tail = false, instructionIndex)
-                is ReturnCallRef -> validateCallRef(instruction.typeIndex, tail = true, instructionIndex)
+                is CallSite -> validateCall(instruction, instructionIndex)
 
                 is Load -> validateLoad(instruction, instructionIndex)
                 is StoreInstruction -> validateStore(instruction, instructionIndex)
@@ -1579,39 +1574,30 @@ private class Validator(
             markUnreachable()
         }
 
-        private fun validateCallIndirect(
-            typeIndex: Int,
-            tableIndex: Int,
-            tail: Boolean,
-            ref: Boolean,
-            instructionIndex: Int,
-        ) {
-            val type = owner.requireTypeIndex(typeIndex, instructionLocation(instructionIndex))
-            val table = owner.tableType(tableIndex, instructionLocation(instructionIndex))
-            if (!isFunctionReference(table.element)) {
-                invalidInstruction("call_indirect table $tableIndex does not contain function references", instructionIndex)
+        private fun validateCall(call: CallSite, instructionIndex: Int) {
+            val location = instructionLocation(instructionIndex)
+            val type = when (call) {
+                is Call -> owner.functionType(call.funcIndex, location)
+                is CallIndirect -> {
+                    val signature = owner.requireTypeIndex(call.typeIndex, location)
+                    val table = owner.tableType(call.tableIndex, location)
+                    if (!isFunctionReference(table.element)) {
+                        invalidInstruction("call_indirect table ${call.tableIndex} does not contain function references", instructionIndex)
+                    }
+                    pop(owner.indexValueType(table.limits.indexType))
+                    signature
+                }
+                is CallRef -> {
+                    val signature = owner.requireTypeIndex(call.typeIndex, location)
+                    pop(RefType(HeapType.Index(call.typeIndex), nullable = true))
+                    signature
+                }
             }
-            if (!ref) pop(owner.indexValueType(table.limits.indexType))
-            if (tail) validateReturnCall(type, instructionIndex) else applyCall(type)
-        }
-
-        private fun validateCallRef(typeIndex: Int, tail: Boolean, instructionIndex: Int) {
-            val type = owner.requireTypeIndex(typeIndex, instructionLocation(instructionIndex))
-            pop(RefType(HeapType.Index(typeIndex), nullable = true))
-            if (tail) validateReturnCall(type, instructionIndex) else applyCall(type)
-        }
-
-        private fun applyCall(type: FuncType) {
-            popAll(type.params)
-            pushAll(type.results)
-        }
-
-        private fun validateReturnCall(type: FuncType, instructionIndex: Int) {
-            if (!resultTypesSubtype(type.results, functionType.results)) {
+            if (call.tail && !resultTypesSubtype(type.results, functionType.results)) {
                 invalidInstruction("tail call results ${type.results} do not match function results ${functionType.results}", instructionIndex)
             }
             popAll(type.params)
-            markUnreachable()
+            if (call.tail) markUnreachable() else pushAll(type.results)
         }
 
         private fun validateLoad(instruction: Load, instructionIndex: Int) {

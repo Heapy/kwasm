@@ -220,7 +220,7 @@ class ExecutionTest {
                     add(I32Const(25))
                     repeat(width) { add(I32Const(it - 7)) }
                     if (tail) {
-                        add(ReturnCall(0))
+                        add(Call(0, tail = true))
                     } else {
                         add(Call(0))
                         add(Numeric(0x6a))
@@ -940,7 +940,7 @@ class ExecutionTest {
             functions += Function(
                 0,
                 emptyList(),
-                listOf(RefNull(HeapType.Index(0)), ReturnCallRef(0)),
+                listOf(RefNull(HeapType.Index(0)), CallRef(0, tail = true)),
             )
             exports += Export("call", ExportDesc.Function(0))
             exports += Export("return_call", ExportDesc.Function(1))
@@ -1071,7 +1071,7 @@ class ExecutionTest {
     private fun recursiveCountdownModule(tail: Boolean): Module = validatedModule {
         types += FuncType(listOf(ValType.I32), listOf(ValType.I32))
         val recurse: Instr =
-            if (tail) ReturnCall(0) else Call(0)
+            Call(0, tail)
         functions += Function(
             typeIndex = 0,
             locals = emptyList(),

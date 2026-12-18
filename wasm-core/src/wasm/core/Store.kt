@@ -400,6 +400,10 @@ public class Store(
         statusState.value = StoreStatus.InHostImport
     }
 
+    internal suspend fun invokePendingImport(entryCheckpoint: Boolean = false) {
+        invokeHostImport(checkNotNull(pendingImportOwner), checkNotNull(currentPendingImport), entryCheckpoint)
+    }
+
     internal fun leaveHostImport() {
         takePendingImport()
         if (!poisoned) statusState.value = StoreStatus.Running

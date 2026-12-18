@@ -69,18 +69,25 @@ public sealed class Instr {
             31 * targetValues.contentHashCode() + defaultTarget
     }
 
-    public data class Call(public val funcIndex: Int) : Instr() { override val opcode: Int = 0x10 }
+    public sealed class CallSite : Instr() {
+        public abstract val tail: Boolean
+    }
+
+    public data class Call(public val funcIndex: Int, override val tail: Boolean = false) : CallSite() {
+        override val opcode: Int get() = if (tail) 0x12 else 0x10
+    }
+
     public data class CallIndirect(
         public val typeIndex: Int,
         public val tableIndex: Int,
-    ) : Instr() { override val opcode: Int = 0x11 }
-    public data class ReturnCall(public val funcIndex: Int) : Instr() { override val opcode: Int = 0x12 }
-    public data class ReturnCallIndirect(
-        public val typeIndex: Int,
-        public val tableIndex: Int,
-    ) : Instr() { override val opcode: Int = 0x13 }
-    public data class CallRef(public val typeIndex: Int) : Instr() { override val opcode: Int = 0x14 }
-    public data class ReturnCallRef(public val typeIndex: Int) : Instr() { override val opcode: Int = 0x15 }
+        override val tail: Boolean = false,
+    ) : CallSite() {
+        override val opcode: Int get() = if (tail) 0x13 else 0x11
+    }
+
+    public data class CallRef(public val typeIndex: Int, override val tail: Boolean = false) : CallSite() {
+        override val opcode: Int get() = if (tail) 0x15 else 0x14
+    }
 
     // --- Standardized exception handling ---
     public data class Throw(public val tagIndex: Int) : Instr() { override val opcode: Int = 0x08 }

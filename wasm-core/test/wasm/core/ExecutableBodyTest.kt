@@ -61,17 +61,24 @@ class ExecutableBodyTest {
     }
 
     @Test
-    fun onlyDirectCallsCanStayInTheIrLoopAndAllCallsCheckpoint() {
+    fun allCallFormsCheckpointAndKeepTheirOperands() {
         val calls = listOf(
-            Instr.Call(21), Instr.CallIndirect(2, 1), Instr.ReturnCall(21),
-            Instr.ReturnCallIndirect(2, 1), Instr.CallRef(2), Instr.ReturnCallRef(2),
+            Instr.Call(21), Instr.CallIndirect(2, 1), Instr.Call(21, tail = true),
+            Instr.CallIndirect(2, 1, tail = true), Instr.CallRef(2), Instr.CallRef(2, tail = true),
         )
         for (call in calls) {
             val op = lower(call)
             assertTrue(op.callCheckpoint && call.requiresCallCheckpoint())
             assertTrue(op.changesControl)
-            assertEquals(call !is Instr.Call, op.needsRuntime)
+            assertFalse(op.needsRuntime)
+            assertEquals(if (call is Instr.Call) 21 else 2, op.immediate)
+            if (call is Instr.CallIndirect) assertEquals(1, op.tableIndex)
         }
+        val wide = lower(Instr.CallIndirect(2, 4096, tail = true))
+        assertTrue(wide.needsRuntime && wide.callCheckpoint && wide.changesControl)
+        val packed = lower(Instr.CallIndirect(128, 4095))
+        assertEquals(4095, packed.tableIndex)
+        assertEquals(128, packed.immediate)
         assertFalse(lower(Instr.Br(0)).callCheckpoint)
     }
 

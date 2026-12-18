@@ -94,7 +94,11 @@ private fun Instance.checkReturnTypes(
     callee: Int,
     pendingHost: Boolean,
 ): Int {
-    val expected = when (val call = control.body.getOrNull(control.pc - 1)) {
+    val call = control.body.getOrNull(control.pc - 1)
+    if (call !is Instr.CallSite || call.tail) {
+        throw SnapshotStateException("frame $index is not waiting at a returning call")
+    }
+    val expected = when (call) {
         is Instr.Call -> {
             if (isImportedFunction(call.funcIndex) && guestTarget(call.funcIndex) == null &&
                 (!pendingHost || callee != call.funcIndex)
@@ -105,7 +109,6 @@ private fun Instance.checkReturnTypes(
         }
         is Instr.CallIndirect -> module.functionTypeByTypeIndex(call.typeIndex)
         is Instr.CallRef -> module.functionTypeByTypeIndex(call.typeIndex)
-        else -> throw SnapshotStateException("frame $index is waiting for a call at a non-call instruction")
     }.results
     // A tail call can replace the original callee with a different signature.
     val actual = functionType(callee).results

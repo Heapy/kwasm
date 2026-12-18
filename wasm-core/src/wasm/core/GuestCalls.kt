@@ -1,10 +1,54 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.functionTypeMatches
+import io.heapy.kwasm.ir.IrInstruction
+
+/** True leaves a frozen pending import for the suspendable dispatcher. */
+internal fun Instance.prepareCall(op: IrInstruction): Boolean = when (op.opcode) {
+    0x10, 0x12 -> prepareCall(op.immediate, tail = op.opcode == 0x12)
+    0x11, 0x13 -> prepareTableCall(op.immediate, op.tableIndex, tail = op.opcode == 0x13)
+    0x14, 0x15 -> prepareReferenceCall(op.immediate, tail = op.opcode == 0x15)
+    else -> error("invalid call opcode")
+}
+
+internal fun Instance.prepareTableCall(typeIndex: Int, tableIndex: Int, tail: Boolean): Boolean {
+    val reference = resolveIndirect(this, tableIndex, store.stack.values)
+    return prepareDynamicCall(reference, typeIndex, tail)
+}
+
+internal fun Instance.prepareReferenceCall(typeIndex: Int, tail: Boolean): Boolean {
+    val reference = store.stack.values.removeLast() as Value.Ref.Func
+    if (reference.isNullRef()) throw ExecutionTrap.nullFunctionReference()
+    return prepareDynamicCall(reference, typeIndex, tail)
+}
+
+private fun Instance.prepareDynamicCall(reference: Value.Ref.Func, typeIndex: Int, tail: Boolean): Boolean {
+    val target = reference.owner ?: this
+    checkFunctionType(this, target, reference.index, typeIndex)
+    return target.prepareCall(reference.index, tail)
+}
+
+internal fun Instance.prepareCall(index: Int, tail: Boolean, arguments: List<Value>? = null): Boolean {
+    if (!isImportedFunction(index)) {
+        pushGuestCall(index, arguments, tail)
+        return false
+    }
+    val address = guestTarget(index)
+    val target = address?.instance ?: this
+    val function = address?.functionIndex ?: index
+    if (!target.isImportedFunction(function)) {
+        target.pushGuestCall(function, arguments, tail)
+        return false
+    }
+    target.prepareHostImport(function, arguments, tail)
+    return true
+}
+
 /** A null argument list transfers the validated suffix of the guest stack into locals. */
-internal fun Instance.pushGuestCall(
+private fun Instance.pushGuestCall(
     functionIndex: Int,
-    arguments: List<Value>? = null,
-    tail: Boolean = false,
+    arguments: List<Value>?,
+    tail: Boolean,
 ) {
     val index = functionIndex - module.importedFunctionCount
     val function = module.localFunctions[index]
@@ -49,4 +93,43 @@ internal fun Instance.pushGuestCall(
     )
     stack.frames.addLast(frame)
     store.config.listener?.onCallStarted(this, functionIndex, stack.locals.toList(localsBase, parameters))
+}
+
+private fun resolveIndirect(
+    instance: Instance,
+    tableIndex: Int,
+    stack: RuntimeValueStack,
+): Value.Ref.Func {
+    val table = instance.tables[tableIndex]
+    val rawIndex = popIndex(stack, table.indexType)
+    if (rawIndex >= table.size.toULong()) {
+        throw ExecutionTrap.undefinedElement(rawIndex.saturatedInt(), table.size)
+    }
+    val elementIndex = rawIndex.toInt()
+    val reference = table.get(elementIndex)
+    if (reference.isNullRef()) throw ExecutionTrap.indirectNull()
+    return reference as Value.Ref.Func
+}
+
+private fun checkFunctionType(
+    callingInstance: Instance,
+    targetInstance: Instance,
+    functionIndex: Int,
+    expectedTypeIndex: Int,
+) {
+    if (targetInstance.store !== callingInstance.store) {
+        throw LinkException("cross-instance guest call requires both instances to share a Store")
+    }
+    if (functionIndex !in 0 until targetInstance.functionCount) {
+        throw LinkException("unknown guest function $functionIndex")
+    }
+    val expected = callingInstance.module.functionTypeByTypeIndex(expectedTypeIndex)
+    val actual = targetInstance.functionType(functionIndex)
+    val actualModule = targetInstance.functionTypeContext(functionIndex)
+    if (!functionTypeMatches(actualModule, actual, callingInstance.module, expected)) {
+        throw ExecutionTrap.indirectTypeMismatch(
+            expectedTypeIndex,
+            targetInstance.module.functionTypeIndex(functionIndex),
+        )
+    }
 }

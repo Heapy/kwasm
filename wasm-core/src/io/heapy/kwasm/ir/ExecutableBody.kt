@@ -25,10 +25,10 @@ private const val RUNTIME = 1 shl 16
 private const val CONTROL = 1 shl 17
 private const val CALL = 1 shl 18
 private const val TRAP = 1 shl 19
-private const val MEMORY_SHIFT = 20
+private const val INDEX_SHIFT = 20
 
 /**
- * The low half holds a 16-bit operation, effects and a 12-bit memory index.
+ * The low half holds a 16-bit operation, effects and a 12-bit memory or table index.
  * The high half is a signed literal, raw float bits, an index or an unsigned offset.
  * A runtime exit always precedes the source instruction, including its fuel charge.
  */
@@ -40,7 +40,8 @@ internal value class IrInstruction(val bits: Long) {
     val callCheckpoint: Boolean get() = bits.toInt() and CALL != 0
     val mayTrap: Boolean get() = bits.toInt() and TRAP != 0
     val immediate: Int get() = (bits shr 32).toInt()
-    val memoryIndex: Int get() = bits.toInt() ushr MEMORY_SHIFT
+    val memoryIndex: Int get() = bits.toInt() ushr INDEX_SHIFT
+    val tableIndex: Int get() = bits.toInt() ushr INDEX_SHIFT
     val offset: ULong get() = (bits ushr 32).toULong()
 
     companion object {
@@ -52,8 +53,7 @@ internal value class IrInstruction(val bits: Long) {
 private val scalarEffects = IntArray(256) { opcode ->
     when (opcode) {
         in 0x02..0x04, in 0x0C..0x0F -> CONTROL
-        0x10 -> CONTROL or CALL or TRAP
-        in 0x11..0x15 -> RUNTIME or CONTROL or CALL or TRAP
+        in 0x10..0x15 -> CONTROL or CALL or TRAP
         in 0x1A..0x1C, in 0x20..0x24, in 0x41..0x44, in 0xD0..0xD3, 0xFC -> 0
         in 0x25..0x26, in 0x28..0x40, 0xD4 -> TRAP
         in 0x45..0xC4 -> if (numericOperator(opcode)!!.mayTrap) TRAP else 0
@@ -85,6 +85,12 @@ internal fun lower(instruction: Instr): IrInstruction {
         is Instr.I32Const -> instruction.value
         is Instr.F32Const -> instruction.value.toRawBits()
         is Instr.Call -> instruction.funcIndex
+        is Instr.CallRef -> instruction.typeIndex
+        is Instr.CallIndirect -> {
+            if (instruction.tableIndex !in 0..0xFFF) return IrInstruction((effects or RUNTIME).toLong())
+            val descriptor = opcode or effects or (instruction.tableIndex shl INDEX_SHIFT)
+            return IrInstruction((instruction.typeIndex.toLong() shl 32) or descriptor.toUInt().toLong())
+        }
         is Instr.Br -> instruction.depth
         is Instr.BrIf -> instruction.depth
         is Instr.Drop -> instruction.n
@@ -102,6 +108,6 @@ private fun memoryWord(opcode: Int, memory: Int, offset: ULong): IrInstruction {
     if (memory !in 0..0xFFF || offset > UInt.MAX_VALUE.toULong()) {
         return IrInstruction.Exit
     }
-    val descriptor = opcode or TRAP or (memory shl MEMORY_SHIFT)
+    val descriptor = opcode or TRAP or (memory shl INDEX_SHIFT)
     return IrInstruction((offset.toLong() shl 32) or descriptor.toUInt().toLong())
 }

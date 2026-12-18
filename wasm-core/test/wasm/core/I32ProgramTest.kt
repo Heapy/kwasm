@@ -1155,7 +1155,7 @@ class I32ProgramTest {
         val ordinary = guest(5, Call(0))
         assertEquals(TrapKind.CALL_STACK_EXHAUSTED, assertFailsWith<ExecutionTrap> { ordinary.run(1) }.kind)
         assertEquals(listOf(Value.I32(0)), guest(6, Call(0)).run(1))
-        assertEquals(listOf(Value.I32(0)), guest(3, Instr.ReturnCall(0)).run(500))
+        assertEquals(listOf(Value.I32(0)), guest(3, Instr.Call(0, tail = true)).run(500))
         val none = instance(
             module(body = listOf(I32Const(42))),
             StoreConfig(limits = ExecutionLimits(maxLocalStackSlots = 0)),

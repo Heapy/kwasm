@@ -652,10 +652,10 @@ public class ModuleDecoder(
             0x0F -> Return
             0x10 -> Call(readIndex(r, "function"))
             0x11 -> CallIndirect(readSignatureIndex(r), readIndex(r, "table"))
-            0x12 -> ReturnCall(readIndex(r, "function"))
-            0x13 -> ReturnCallIndirect(readSignatureIndex(r), readIndex(r, "table"))
+            0x12 -> Call(readIndex(r, "function"), tail = true)
+            0x13 -> CallIndirect(readSignatureIndex(r), readIndex(r, "table"), tail = true)
             0x14 -> CallRef(readSignatureIndex(r))
-            0x15 -> ReturnCallRef(readSignatureIndex(r))
+            0x15 -> CallRef(readSignatureIndex(r), tail = true)
 
             0x1A -> Drop()
             0x1B -> Select

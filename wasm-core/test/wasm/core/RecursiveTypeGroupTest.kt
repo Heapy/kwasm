@@ -174,9 +174,9 @@ class RecursiveTypeGroupTest {
             functions += Function(3, emptyList(), emptyList())
             for ((name, instructions) in listOf(
                 "indirect" to listOf(Instr.I32Const(0), Instr.CallIndirect(0, 0)),
-                "tail_indirect" to listOf(Instr.I32Const(0), Instr.ReturnCallIndirect(0, 0)),
+                "tail_indirect" to listOf(Instr.I32Const(0), Instr.CallIndirect(0, 0, tail = true)),
                 "ref" to listOf(Instr.RefFunc(0), Instr.CallRef(0)),
-                "tail_ref" to listOf(Instr.RefFunc(0), Instr.ReturnCallRef(0)),
+                "tail_ref" to listOf(Instr.RefFunc(0), Instr.CallRef(0, tail = true)),
             )) {
                 exports += Export(name, ExportDesc.Function(functions.size))
                 functions += Function(3, emptyList(), instructions)

@@ -1,5 +1,6 @@
 package io.heapy.kwasm.snapshot
 
+import io.heapy.kwasm.FuelExhaustionPolicy
 import io.heapy.kwasm.HostImport
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.ResolvedImports
@@ -26,6 +27,48 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
 class SnapshotContinuationTest {
+    @Test
+    fun anUnpaidCallResolvesTheTableOnlyAfterResumption(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose("""
+            (module
+              (type (func (result i32)))
+              (table 1 funcref)
+              (elem (i32.const 0) func 0)
+              (func (type 0) i32.const 1)
+              (func (type 0) i32.const 42)
+              (func (export "run") (type 0) i32.const 0 call_indirect (type 0)))
+        """.trimIndent()))
+        val config = StoreConfig(
+            canonicalizeNaNs = true,
+            fuelEnabled = true,
+            initialFuel = 1,
+            fuelExhaustionPolicy = FuelExhaustionPolicy.Suspend,
+        )
+        val source = Instance(Store(config), module, ResolvedImports())
+        val restored = Instance(Store(config), module, ResolvedImports())
+        val invocation = async { source.invoke("run") }
+        try {
+            withTimeout(30_000) {
+                source.store.awaitSnapshotCapturable()
+                assertEquals(StoreStatus.WaitingForFuel, source.store.status.value)
+                KwasmSnapshot.restore(KwasmSnapshot.capture(source), restored)
+                for (guest in listOf(source, restored)) {
+                    assertEquals(0L, guest.store.fuel)
+                    guest.tables.single().set(0, Value.Ref.Func(1, guest))
+                    guest.store.addFuel(2)
+                }
+                assertEquals(listOf(Value.I32(42)), invocation.await())
+                assertEquals(listOf(Value.I32(42)), restored.resume())
+                assertEquals(0L, source.store.fuel)
+                assertEquals(0L, restored.store.fuel)
+            }
+        } finally {
+            invocation.cancelAndJoin()
+            source.store.cancel()
+            restored.store.cancel()
+        }
+    }
+
     @Test
     fun aLocalAwaitingItsFirstAssignmentCanBeRestored(): Unit = runBlocking {
         val module = module("""
@@ -111,13 +154,23 @@ class SnapshotContinuationTest {
 
     @Test
     fun aTailCallCanReplaceAFunctionWhileItsCallerWaits(): Unit = runBlocking {
-        val module = module("""
-            (func (export "run") (result i32) i32.const 5 call 3 i32.add)
-            (func (result i32) return_call 0)
-        """)
-        val restored = instance(module)
-        KwasmSnapshot.restore(capture(module), restored)
-        assertEquals(listOf(Value.I32(42)), restored.resume())
+        for (call in listOf(
+            "return_call 0",
+            "i32.const 0 return_call_indirect (type 0)",
+            "ref.func 0 return_call_ref 0",
+        )) {
+            val module = module("""
+                (table 1 funcref)
+                (elem (i32.const 0) func 0)
+                (func (export "run") (result i32) i32.const 5 call 3 i32.add)
+                (func (result i32) i64.const -1 $call)
+            """)
+            val bytes = capture(module)
+            val restored = instance(module)
+            KwasmSnapshot.restore(bytes, restored)
+            assertContentEquals(bytes, KwasmSnapshot.capture(restored))
+            assertEquals(listOf(Value.I32(42)), restored.resume())
+        }
     }
 
     @Test

@@ -41,9 +41,17 @@ private suspend fun Instance.executeConfined(index: Int?, arguments: List<Value>
         if (index == null) store.ensureInvocationActive()
         val inputs = replay?.arguments() ?: arguments
         store.gcHeap.checkBoundary(inputs)
-        if (replay != null) store.pauseBeforeImportReplay(this, replay)
-        val entry = index ?: replay?.functionIndex
-        if (entry != null) Interpreter.call(this, entry, inputs, tail = false, entryCheckpoint = index != null)
+        if (replay != null) {
+            store.pauseBeforeImportReplay(this, replay)
+            store.enterHostImport(this, replay)
+            store.invokePendingImport()
+        } else if (index != null) {
+            if (prepareCall(index, tail = false, arguments = inputs)) {
+                store.invokePendingImport(entryCheckpoint = true)
+            } else if (store.config.checkpointMode == CheckpointMode.Enabled) {
+                store.entryCheckpoint()
+            }
+        }
         Interpreter.run(store)
         store.checkPendingCancellation()
         if (store.stack.values.size != expected.size) {

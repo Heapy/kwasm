@@ -128,7 +128,7 @@ private fun planI32Body(frame: GuestCallFrame, control: GuestControlFrame): I32P
 }
 
 private fun Instr.mayContainLoopOrCall(): Boolean =
-    this is Instr.Block || this is Instr.Loop || this is Instr.If || this is Instr.Call
+    this is Instr.Block || this is Instr.Loop || this is Instr.If || this is Instr.Call && !tail
 
 private class I32Planner(
     val function: Int,

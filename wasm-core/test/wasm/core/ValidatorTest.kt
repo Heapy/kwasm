@@ -989,7 +989,7 @@ class ValidatorTest {
             types += FuncType(emptyList(), listOf(FuncRefType))
             functions += Function(0, emptyList(), emptyList())
             functions += Function(1, emptyList(), listOf(RefFunc(0)))
-            functions += Function(2, emptyList(), listOf(ReturnCall(1)))
+            functions += Function(2, emptyList(), listOf(Call(1, tail = true)))
             exports += Export("referenced", ExportDesc.Function(0))
         }
         ModuleValidator.validate(tailCallModule)
