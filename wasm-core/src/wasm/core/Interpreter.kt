@@ -3,7 +3,6 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.CatchClause
 import io.heapy.kwasm.binary.FuncType
-import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.ValType
@@ -275,7 +274,7 @@ internal object Interpreter {
             0x0D -> return stack.removeLastI32() != 0 && branch(store, frame, op.immediate)
             0x0E -> return branch(store, frame, (body[pc] as BrTable).depthFor(stack.removeLastI32()))
             0x0F -> finishFunction(store, frame)
-            0x10 -> pushLocalCall(frame.instance, op.immediate)
+            0x10 -> frame.instance.pushGuestCall(op.immediate)
             else -> error("invalid control transfer")
         }
         return false
@@ -292,15 +291,6 @@ internal object Interpreter {
                 if (stack.removeLastI32() != 0) instruction.thenBody else instruction.elseBody,
             )
             else -> error("invalid block")
-        }
-    }
-
-    private fun pushLocalCall(instance: Instance, index: Int) {
-        val direct = if (USE_FLAT_DIRECT_CALL_METADATA) instance.flatDirectCalls else null
-        if (direct != null) {
-            pushLocalGuestCallDirect(instance, index, direct)
-        } else {
-            pushGuestCallFromStack(instance, index, instance.functionType(index).params.size)
         }
     }
 
@@ -373,11 +363,11 @@ internal object Interpreter {
             is Call -> {
                 val index = instruction.funcIndex
                 if (!instance.isImportedFunction(index)) {
-                    pushLocalCall(instance, index)
+                    instance.pushGuestCall(index)
                 } else {
                     val target = resolveGuestTarget(instance, index)
                     if (target != null) {
-                        pushLocalCall(target.instance, target.functionIndex)
+                        target.instance.pushGuestCall(target.functionIndex)
                     } else {
                         val arguments = popArguments(stack, instance.functionType(index).params.size)
                         call(instance, index, arguments, tail = false)
@@ -530,9 +520,7 @@ internal object Interpreter {
 
         if (instance.isImportedFunction(functionIndex)) {
             if (tail) {
-                val replaced = store.stack.popFrame()
-                truncate(store.stack.values, replaced.stackBase)
-                store.stack.recycleFrame(replaced)
+                truncate(store.stack.values, store.stack.releaseLastFrame())
             }
             // Freeze the validated arguments before any checkpoint. A host or
             // observer can edit its own vectors without changing a replay.
@@ -571,7 +559,7 @@ internal object Interpreter {
             return
         }
 
-        pushGuestCall(instance, functionIndex, arguments, tail)
+        instance.pushGuestCall(functionIndex, arguments, tail)
         if (entryCheckpoint && store.config.checkpointMode == CheckpointMode.Enabled) {
             store.entryCheckpoint()
         }
@@ -588,146 +576,6 @@ internal object Interpreter {
     ): GuestFunctionAddress? {
         val target = requestedInstance.guestTarget(requestedFunctionIndex) ?: return null
         return target.takeUnless { it.instance.isImportedFunction(it.functionIndex) }
-    }
-
-    private fun pushGuestCall(
-        instance: Instance,
-        functionIndex: Int,
-        arguments: List<Value>,
-        tail: Boolean,
-    ) {
-        val store = instance.store
-        val type = instance.functionType(functionIndex)
-        val inheritedBase =
-            if (tail) {
-                val replaced = store.stack.popFrame()
-                truncate(store.stack.values, replaced.stackBase)
-                replaced.stackBase.also {
-                    store.stack.recycleFrame(replaced)
-                }
-            } else {
-                store.stack.values.size
-            }
-        val function = instance.module.functions[functionIndex - instance.imports.functions.size]
-        store.stack.ensureCallCapacity(arguments.size, function.locals.size)
-        val localsBase = store.stack.locals.size
-        arguments.forEach(store.stack.locals::addLast)
-        store.stack.locals.appendZeroLocals(functionIndex, function.locals, instance.module)
-        pushGuestCallFrame(
-            instance = instance,
-            functionIndex = functionIndex,
-            type = type,
-            function = function,
-            localsBase = localsBase,
-            localCount = arguments.size + function.locals.size,
-            inheritedBase = inheritedBase,
-        )
-    }
-
-    private fun pushGuestCallFromStack(
-        instance: Instance,
-        functionIndex: Int,
-        parameterCount: Int,
-    ) {
-        val store = instance.store
-        val type = instance.functionType(functionIndex)
-        val function = instance.module.functions[functionIndex - instance.imports.functions.size]
-        val inheritedBase = store.stack.values.size - parameterCount
-        store.stack.ensureCallCapacity(parameterCount, function.locals.size)
-        val localsBase = store.stack.locals.size
-        store.stack.values.moveTopTo(store.stack.locals, parameterCount)
-        store.stack.locals.appendZeroLocals(functionIndex, function.locals, instance.module)
-        pushGuestCallFrame(
-            instance = instance,
-            functionIndex = functionIndex,
-            type = type,
-            function = function,
-            localsBase = localsBase,
-            localCount = parameterCount + function.locals.size,
-            inheritedBase = inheritedBase,
-        )
-    }
-
-    private fun pushLocalGuestCallDirect(
-        instance: Instance,
-        functionIndex: Int,
-        directCalls: FlatDirectCallTable,
-    ) {
-        val store = instance.store
-        val localIndex = functionIndex - directCalls.importedFunctionCount
-        val function = directCalls.functions[localIndex]
-        val type = directCalls.types[localIndex]
-        val parameterCount = directCalls.parameterCounts[localIndex]
-        val inheritedBase = store.stack.values.size - parameterCount
-        store.stack.ensureCallCapacity(parameterCount, function.locals.size)
-        val localsBase = store.stack.locals.size
-        store.stack.values.moveTopTo(store.stack.locals, parameterCount)
-        store.stack.locals.appendZeroLocals(functionIndex, function.locals, instance.module)
-        val listener = store.config.listener
-        val root = store.stack.acquireControl(
-            kind = ControlKind.Function,
-            body = function.body,
-            pc = 0,
-            stackBase = inheritedBase,
-            parameterCount = 0,
-            resultCount = type.results.size,
-            labelArity = type.results.size,
-        )
-        val frame = store.stack.acquireFrame(
-            instance = instance,
-            functionIndex = functionIndex,
-            functionName = directCalls.functionNames[localIndex],
-            type = type,
-            localsBase = localsBase,
-            localCount = parameterCount + function.locals.size,
-            stackBase = inheritedBase,
-            root = root,
-        )
-        store.stack.frames.addLast(frame)
-        if (listener != null) {
-            listener.onCallStarted(
-                instance,
-                functionIndex,
-                store.stack.locals.toList(localsBase, parameterCount),
-            )
-        }
-    }
-
-    private fun pushGuestCallFrame(
-        instance: Instance,
-        functionIndex: Int,
-        type: FuncType,
-        function: Function,
-        localsBase: Int,
-        localCount: Int,
-        inheritedBase: Int,
-    ) {
-        val store = instance.store
-        val root = store.stack.acquireControl(
-            kind = ControlKind.Function,
-            body = function.body,
-            pc = 0,
-            stackBase = inheritedBase,
-            parameterCount = 0,
-            resultCount = type.results.size,
-            labelArity = type.results.size,
-        )
-        val frame = store.stack.acquireFrame(
-            instance = instance,
-            functionIndex = functionIndex,
-            functionName = instance.module.nameSection?.functionNames?.get(functionIndex),
-            type = type,
-            localsBase = localsBase,
-            localCount = localCount,
-            stackBase = inheritedBase,
-            root = root,
-        )
-        store.stack.frames.addLast(frame)
-        store.config.listener?.onCallStarted(
-            instance,
-            functionIndex,
-            store.stack.locals.toList(localsBase, type.params.size),
-        )
     }
 
     private fun pushControl(
@@ -891,8 +739,7 @@ internal object Interpreter {
         controlIndex: Int,
     ) {
         while (store.stack.frames.lastIndex > frameIndex) {
-            val removed = store.stack.popFrame()
-            store.stack.recycleFrame(removed)
+            store.stack.releaseLastFrame()
         }
         val frame = store.stack.frames.last()
         while (frame.controls.lastIndex > controlIndex) {

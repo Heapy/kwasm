@@ -1,5 +1,26 @@
 package io.heapy.kwasm.binary
 
+/** Frozen declarations and their signatures share the same local index on every host. */
+internal class LocalFunctions(
+    source: List<Function>,
+    types: List<DefinedType>,
+) : AbstractList<Function>() {
+    private val declarations = run {
+        val bodies = FrozenInstructions.Builder()
+        Array(source.size) { i ->
+            val function = source[i]
+            function.copy(locals = function.locals.frozen(), body = bodies.freeze(function.body))
+        }
+    }
+
+    // Module validation diagnoses invalid type indices before execution can use this column.
+    private val signatures = Array(declarations.size) { types.getOrNull(declarations[it].typeIndex) as? FuncType }
+
+    override val size: Int get() = declarations.size
+    override fun get(index: Int): Function = declarations[index]
+    fun type(index: Int): FuncType = checkNotNull(signatures[index])
+}
+
 /**
  * A list implementation that cannot be recovered as a [MutableList] by a
  * caller. Kotlin's ordinary `toList()` may return an ArrayList whose mutation

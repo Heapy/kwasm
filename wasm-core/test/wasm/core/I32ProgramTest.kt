@@ -474,7 +474,7 @@ class I32ProgramTest {
         val root = store.stack.acquireControl(
             ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
         )
-        val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 2, 0, root)
+        val frame = store.stack.acquireFrame(guest, 0, module.functionType(0), 0, 2, 0, root)
         store.stack.frames.addLast(frame)
         store.stack.locals.addLastI32(19)
         store.stack.locals.addLastI32(27)
@@ -529,7 +529,7 @@ class I32ProgramTest {
         val root = store.stack.acquireControl(
             ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
         )
-        val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 2, 0, root)
+        val frame = store.stack.acquireFrame(guest, 0, module.functionType(0), 0, 2, 0, root)
         store.stack.frames.addLast(frame)
         store.stack.locals.addLastI32(73)
         store.stack.locals.addLastI32(-1)
@@ -663,7 +663,7 @@ class I32ProgramTest {
             val root = store.stack.acquireControl(
                 ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
             )
-            val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            val frame = store.stack.acquireFrame(guest, 0, module.functionType(0), 0, 1, 0, root)
             store.stack.frames.addLast(frame)
             store.stack.locals.addLastI32(7)
             val program = checkNotNull(store.code.i32.plan(frame, root))
@@ -1441,7 +1441,7 @@ class I32ProgramTest {
             val root = store.stack.acquireControl(
                 ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
             )
-            val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            val frame = store.stack.acquireFrame(guest, 0, module.functionType(0), 0, 1, 0, root)
             store.stack.frames.addLast(frame)
             store.stack.locals.addLastI32(input)
             val program = checkNotNull(store.code.i32.plan(frame, root))
@@ -1478,7 +1478,7 @@ class I32ProgramTest {
             val root = store.stack.acquireControl(
                 ControlKind.Function, module.functions.single().body, 0, 0, 0, 1, 1,
             )
-            val frame = store.stack.acquireFrame(guest, 0, null, module.functionType(0), 0, 1, 0, root)
+            val frame = store.stack.acquireFrame(guest, 0, module.functionType(0), 0, 1, 0, root)
             store.stack.frames.addLast(frame)
             store.stack.locals.addLastI32(12)
             val program = checkNotNull(store.code.i32.plan(frame, root))

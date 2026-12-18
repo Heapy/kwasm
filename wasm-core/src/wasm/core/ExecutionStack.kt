@@ -80,7 +80,6 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
     fun acquireFrame(
         instance: Instance,
         functionIndex: Int,
-        functionName: String?,
         type: FuncType,
         localsBase: Int,
         localCount: Int,
@@ -91,7 +90,6 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
             ?: return GuestCallFrame(
                 instance,
                 functionIndex,
-                functionName,
                 type,
                 localsBase,
                 localCount,
@@ -100,7 +98,6 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
             )
         frame.bind(instance, type)
         frame.functionIndex = functionIndex
-        frame.functionName = functionName
         frame.localsBase = localsBase
         frame.localCount = localCount
         frame.stackBase = stackBase
@@ -115,6 +112,13 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
             recycleControl(frame.controls.removeLast())
         }
         return frame
+    }
+
+    fun releaseLastFrame(): Int {
+        val frame = popFrame()
+        val base = frame.stackBase
+        recycleFrame(frame)
+        return base
     }
 
     fun recycleFrame(frame: GuestCallFrame) {

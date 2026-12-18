@@ -7,20 +7,11 @@ import io.heapy.kwasm.binary.ElementSegment
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
-import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.functionTypeMatches
 import io.heapy.kwasm.binary.functionTypesEquivalent
-
-internal class FlatDirectCallTable(
-    val importedFunctionCount: Int,
-    val functions: Array<Function>,
-    val types: Array<FuncType>,
-    val parameterCounts: IntArray,
-    val functionNames: Array<String?>,
-)
 
 /**
  * A resolved module instance: holds runtime state (memories, tables, globals)
@@ -44,9 +35,6 @@ public class Instance private constructor(
         store.preflight(module, imports)
     }
 
-    internal val flatDirectCalls: FlatDirectCallTable? =
-        if (USE_FLAT_DIRECT_CALL_METADATA) buildFlatDirectCallTable() else null
-
     internal val gcOwner = GcOwner(module.typeSpace, store.gcHeap.guard)
 
     public val memories: List<MemoryInstance> =
@@ -67,7 +55,7 @@ public class Instance private constructor(
     public val functionCount: Int
         get() = imports.functions.size + module.functions.size
 
-    public fun isImportedFunction(absIndex: Int): Boolean = absIndex < imports.functions.size
+    public fun isImportedFunction(absIndex: Int): Boolean = absIndex < module.importedFunctionCount
 
     /** Reuse the terminal address across arbitrarily deep chains of guest re-exports. */
     public fun functionAddress(absIndex: Int): GuestFunctionAddress {
@@ -77,26 +65,6 @@ public class Instance private constructor(
 
     internal fun guestTarget(importIndex: Int): GuestFunctionAddress? =
         imports.functions.getOrNull(importIndex) as? GuestFunctionAddress
-
-    private fun buildFlatDirectCallTable(): FlatDirectCallTable {
-        val importedFunctionCount = imports.functions.size
-        val functions = module.functions.toTypedArray()
-        val types = Array(functions.size) { index ->
-            module.functionTypeByTypeIndex(functions[index].typeIndex)
-        }
-        val functionNames = arrayOfNulls<String>(functions.size)
-        val names = module.nameSection?.functionNames
-        for (index in functions.indices) {
-            functionNames[index] = names?.get(importedFunctionCount + index)
-        }
-        return FlatDirectCallTable(
-            importedFunctionCount = importedFunctionCount,
-            functions = functions,
-            types = types,
-            parameterCounts = IntArray(types.size) { types[it].params.size },
-            functionNames = functionNames,
-        )
-    }
 
     init {
         if (initialize) initializeState()
@@ -292,8 +260,7 @@ public class Instance private constructor(
         return if (absIndex < imported.size) {
             imported[absIndex].type
         } else {
-            val local = module.functions[absIndex - imported.size]
-            module.functionTypeByTypeIndex(local.typeIndex)
+            module.localFunctions.type(absIndex - imported.size)
         }
     }
 

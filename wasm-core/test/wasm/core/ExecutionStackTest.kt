@@ -23,7 +23,7 @@ class ExecutionStackTest {
 
     private fun ExecutionStack.push(instance: Instance): GuestCallFrame {
         val root = acquireControl(ControlKind.Function, instance.module.functions[0].body, 0, 0, 0, 1, 1)
-        return acquireFrame(instance, 0, "guest", instance.functionType(0), 0, 0, 0, root).also { frames.addLast(it) }
+        return acquireFrame(instance, 0, instance.functionType(0), 0, 0, 0, root).also { frames.addLast(it) }
     }
 
     @Test

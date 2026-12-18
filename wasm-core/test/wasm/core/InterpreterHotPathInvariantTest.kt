@@ -472,7 +472,6 @@ class InterpreterHotPathInvariantTest {
         val frame = store.stack.acquireFrame(
             instance = instance,
             functionIndex = 0,
-            functionName = "value",
             type = FuncType(emptyList(), listOf(ValType.I32)),
             localsBase = 0,
             localCount = 0,

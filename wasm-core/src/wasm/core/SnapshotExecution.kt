@@ -87,7 +87,6 @@ internal fun prepareExecution(
         val guest = GuestCallFrame(
             instance = instance,
             functionIndex = frame.functionIndex,
-            functionName = instance.module.nameSection?.functionNames?.get(frame.functionIndex),
             type = instance.functionType(frame.functionIndex),
             localsBase = base,
             localCount = frame.localCount,

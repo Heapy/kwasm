@@ -39,7 +39,6 @@ internal class GuestControlFrame(
 internal class GuestCallFrame(
     instance: Instance,
     var functionIndex: Int,
-    var functionName: String?,
     type: FuncType,
     var localsBase: Int,
     var localCount: Int,
@@ -50,6 +49,7 @@ internal class GuestCallFrame(
     private var signature: FuncType? = type
     val instance: Instance get() = checkNotNull(owner)
     val type: FuncType get() = checkNotNull(signature)
+    val functionName: String? get() = owner?.module?.nameSection?.functionNames?.get(functionIndex)
 
     fun bind(instance: Instance, type: FuncType) {
         owner = instance
@@ -59,7 +59,6 @@ internal class GuestCallFrame(
     fun unbind() {
         owner = null
         signature = null
-        functionName = null
     }
 
     val currentInstructionIndex: Int

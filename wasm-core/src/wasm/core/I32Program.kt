@@ -295,7 +295,7 @@ internal class I32Program(
                     ControlKind.Function, root.controls[0].body, 0, stackBase, 0, 1, 1,
                 )
                 store.stack.acquireFrame(
-                    root.instance, root.functionIndex, root.functionName, root.type,
+                    root.instance, root.functionIndex, root.type,
                     localsBase, locals, stackBase, control,
                 ).also { store.stack.frames.addLast(it) }
             }
