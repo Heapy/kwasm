@@ -76,6 +76,8 @@ benchmark {
             exclude("I32ExpressionPlanBenchmark")
             exclude("WasmGcBenchmark")
             exclude("ModuleReuseBenchmark")
+            exclude("LinearMemoryBenchmark")
+            exclude("HeapBoundaryBenchmark")
             advanced("jvmForks", measurementForks)
             advanced("nativeFork", "perBenchmark")
             advanced("nativeGCAfterIteration", true)
@@ -97,6 +99,8 @@ benchmark {
             exclude("I32ExpressionPlanBenchmark")
             exclude("WasmGcBenchmark")
             exclude("ModuleReuseBenchmark")
+            exclude("LinearMemoryBenchmark")
+            exclude("HeapBoundaryBenchmark")
             advanced("jvmForks", 0)
         }
         register("hotSmoke") {
@@ -130,6 +134,7 @@ benchmark {
         val shortProfiles = mapOf(
             "wasmGc" to listOf("WasmGcBenchmark"),
             "moduleReuse" to listOf("ModuleReuseBenchmark"),
+            "resources" to listOf("LinearMemoryBenchmark", "HeapBoundaryBenchmark"),
             "dispatch" to listOf(
                 "TypedNumericStackBenchmark",
                 "PackedOpcodeDispatchBenchmark.localTransferCheckpointEnabled",

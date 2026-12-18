@@ -41,6 +41,13 @@ silicon host. The profile covers mixed numeric types, local transfers, WasmGC
 reads and allocations, and calls across 4,096 functions. Compare each workload
 separately. A warm loop can hide higher lowering costs on first invocation.
 
+Run `./gradlew :benchmarks:jvmResourcesBenchmark :benchmarks:macosArm64ResourcesBenchmark --no-parallel`
+for storage and host boundaries. Each growth case allocates a fresh memory and
+reaches 32 pages in one step or 32 single-page steps. The copy case moves one
+overlapping MiB in a guest. Boundary cases make one or 32 numeric imports per
+guest invocation with an empty heap or 4,096 live linked structs. The finite
+quota is 256 KiB. Setup verifies graph size and guest results outside the timer.
+
 The `i32ExpressionPlan` profile also measures extraction of three byte
 fields from each of 250,000 changing words. Setup checks the sum against
 95,641,848. Run `./gradlew :benchmarks:jvmI32ExpressionPlanBenchmark`
