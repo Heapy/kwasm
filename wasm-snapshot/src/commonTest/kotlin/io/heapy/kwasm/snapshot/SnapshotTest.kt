@@ -100,6 +100,78 @@ class SnapshotTest {
     }
 
     @Test
+    fun captureIntoReusesAnOffsetRangeWithAndWithoutDeferredPayloads(): Unit = runBlocking {
+        for (fields in listOf("", """(memory 1) (data "saved")""")) {
+            val module = Module.decode(
+                WatComposer.compose("""(module $fields (func (export "run") (result i32) i32.const 42))"""),
+            )
+            val store = snapshotStore()
+            val source = Instance(store, module, ResolvedImports())
+            val memory = source.memories.firstOrNull()?.data()
+            memory?.fill(11)
+            val pause = store.requestPause()
+            val invocation = async { source.invoke("run") }
+            pause.awaitPaused()
+            store.awaitSnapshotCapturable()
+            try {
+                val expected = KwasmSnapshot.capture(source)
+                val dst = ByteArray(expected.size + 10) { 99 }
+                val written = KwasmSnapshot.captureInto(source, dst, 7)
+                assertEquals(expected.size, written)
+                assertContentEquals(expected, dst.copyOfRange(7, 7 + written))
+                assertContentEquals(ByteArray(7) { 99 }, dst.copyOfRange(0, 7))
+                assertContentEquals(ByteArray(3) { 99 }, dst.copyOfRange(7 + written, dst.size))
+
+                memory?.fill(27)
+                assertContentEquals(expected, dst.copyOfRange(7, 7 + written))
+                val next = KwasmSnapshot.capture(source)
+                assertEquals(next.size, KwasmSnapshot.captureInto(source, dst, 10))
+                assertContentEquals(next, dst.copyOfRange(10, dst.size))
+
+                val exact = ByteArray(next.size)
+                assertEquals(exact.size, KwasmSnapshot.captureInto(source, exact))
+                val restored = KwasmSnapshot.restore(exact, module, snapshotStore(), ResolvedImports())
+                exact.fill(0)
+                if (memory != null) assertContentEquals(memory, restored.memories.single().data())
+                assertEquals(listOf(Value.I32(42)), restored.resume())
+            } finally {
+                invocation.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test
+    fun captureIntoRejectsBadRangesBeforeChangingThePreviousSnapshot(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose("""(module (memory 1) (func (export "run") nop))"""))
+        val source = Instance(snapshotStore(), module, ResolvedImports())
+        val pause = source.store.requestPause()
+        val invocation = async { source.invoke("run") }
+        pause.awaitPaused()
+        source.store.awaitSnapshotCapturable()
+        try {
+            val saved = KwasmSnapshot.capture(source)
+            val dst = saved.copyOf()
+            val memory = source.memories.single().data().apply { fill(21) }
+            for (offset in listOf(-1, Int.MIN_VALUE, dst.size + 1, Int.MAX_VALUE)) {
+                assertFailsWith<IllegalArgumentException> { KwasmSnapshot.captureInto(source, dst, offset) }
+            }
+            for (offset in listOf(1, dst.size - 1, dst.size)) {
+                assertFailsWith<SnapshotStateException> { KwasmSnapshot.captureInto(source, dst, offset) }
+            }
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.captureInto(source, byteArrayOf()) }
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.captureInto(source, memory) }
+            assertContentEquals(ByteArray(memory.size) { 21 }, memory)
+            val limit = SnapshotLimits(maxSnapshotBytes = dst.size - 1)
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.captureInto(source, dst, limits = limit) }
+            assertContentEquals(saved, dst)
+            assertEquals(dst.size, KwasmSnapshot.captureInto(source, dst))
+            assertContentEquals(KwasmSnapshot.capture(source), dst)
+        } finally {
+            invocation.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun suspendedStateRoundTripsWithExactModuleHashAndExternHooks(): Unit = runBlocking {
         val module = Module.decode(suspendModuleBytes())
         val release = CompletableDeferred<Unit>()
@@ -123,6 +195,11 @@ class SnapshotTest {
         store.awaitSnapshotCapturable()
         val hooks = integerHooks()
         val encoded = KwasmSnapshot.capture(instance, hooks)
+        val buffer = ByteArray(encoded.size)
+        assertFailsWith<SnapshotStateException> { KwasmSnapshot.captureInto(instance, buffer) }
+        assertContentEquals(ByteArray(buffer.size), buffer)
+        assertEquals(encoded.size, KwasmSnapshot.captureInto(instance, buffer, hooks = hooks))
+        assertContentEquals(encoded, buffer)
         val header = KwasmSnapshot.inspect(encoded)
 
         assertEquals(KwasmSnapshot.FORMAT_VERSION, header.formatVersion)
@@ -221,6 +298,17 @@ class SnapshotTest {
             reject(exact.copy(maxSnapshotBytes = encoded.size - 1), "a", "b")
             reject(exact.copy(maxSnapshotBytes = encoded.size - 65), "a")
             reject(exact.copy(maxSnapshotBytes = encoded.size - 1024 - 64 - 1))
+            val destination = ByteArray(encoded.size) { 57 }
+            calls.clear()
+            assertFailsWith<SnapshotStateException> {
+                KwasmSnapshot.captureInto(instance, destination, offset = 1, limits = exact)
+            }
+            assertEquals(listOf("a", "b"), calls)
+            assertContentEquals(ByteArray(encoded.size) { 57 }, destination)
+            calls.clear()
+            assertEquals(encoded.size, KwasmSnapshot.captureInto(instance, destination, limits = exact))
+            assertEquals(listOf("a", "b", "cπ"), calls)
+            assertContentEquals(encoded, destination)
             val full = exact.copy(maxSnapshotBytes = encoded.size)
             assertContentEquals(encoded, KwasmSnapshot.capture(instance, limits = full))
             assertContentEquals(encoded, KwasmSnapshot.capture(instance, limits = exact))

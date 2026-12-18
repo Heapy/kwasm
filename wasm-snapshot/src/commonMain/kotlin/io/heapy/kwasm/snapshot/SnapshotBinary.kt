@@ -83,6 +83,10 @@ internal object SnapshotBinary {
     private const val SECTION_HOST_STATE = 11
     private const val REQUIRED_SECTION_COUNT = 8
 
+    class Destination(val bytes: ByteArray, val offset: Int) {
+        var written: Int = 0
+    }
+
     fun encode(
         instance: Instance,
         store: Store,
@@ -91,6 +95,7 @@ internal object SnapshotBinary {
         limits: SnapshotLimits,
         preCapturedHostStates: List<RuntimeHostSnapshot>? = null,
         directMemories: List<MemoryInstance>? = null,
+        destination: Destination? = null,
     ): ByteArray {
         validateEncodeLimits(state, directMemories, limits, store.config.limits)
         val externs = ExternEncoder(hooks, limits)
@@ -272,7 +277,7 @@ internal object SnapshotBinary {
                 }
             }
         }
-        return writer.toByteArray()
+        return writer.finish(destination)
     }
 
     fun inspect(bytes: ByteArray, limits: SnapshotLimits): SnapshotHeader {
@@ -1406,11 +1411,12 @@ private class SnapshotWriter(
         }
     }
 
-    fun toByteArray(): ByteArray {
-        if (payloads.isEmpty()) return buffer.copyOf(size)
-        val output = ByteArray(encodedSize)
+    fun finish(destination: SnapshotBinary.Destination?): ByteArray {
+        if (destination == null && payloads.isEmpty()) return buffer.copyOf(size)
+        val output = destination?.bytes ?: ByteArray(encodedSize)
         var from = 0
-        var to = 0
+        var to = destination?.offset ?: 0
+        check(encodedSize <= output.size - to)
         for (payload in payloads) {
             buffer.copyInto(output, to, from, payload.position)
             to += payload.position - from
@@ -1419,6 +1425,7 @@ private class SnapshotWriter(
             to += payload.size
         }
         buffer.copyInto(output, to, from, size)
+        destination?.written = encodedSize
         return output
     }
 

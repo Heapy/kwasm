@@ -370,6 +370,13 @@ fuel wait, or a suspended host import. `KwasmSnapshot.capture` refuses
 incompatible configuration and `restore` verifies the exact module hash before
 mutating runtime state.
 
+For repeated captures, `KwasmSnapshot.captureInto(instance, buffer, offset)`
+writes into an existing byte array and returns the byte count. Keep the
+buffer exclusively available during capture. Use only the returned range.
+A shorter snapshot leaves any old data beyond that range intact. If the
+snapshot does not fit, the encoder raises `SnapshotStateException` without
+writing to the buffer. Host callbacks can run before the size is known.
+
 The target store must be idle or poisoned with its lifetime job still active.
 Cancelling an invocation leaves the store eligible for restore. Cancelling
 the store itself requires a fresh target. Restore checks availability before

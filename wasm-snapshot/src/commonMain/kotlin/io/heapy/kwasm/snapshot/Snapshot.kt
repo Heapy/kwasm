@@ -127,6 +127,38 @@ public object KwasmSnapshot {
         instance: Instance,
         hooks: SnapshotHooks? = null,
         limits: SnapshotLimits = SnapshotLimits(),
+    ): ByteArray = capture(instance, hooks, limits, null)
+
+    /**
+     * Write one complete snapshot starting at [offset] and return the number of bytes written.
+     * The caller owns [destination] and must keep it exclusively available during the call.
+     * Bytes outside the written range remain unchanged, including any suffix from a longer snapshot.
+     *
+     * The same suspension and configuration rules as [capture] apply. The encoder checks the
+     * available space and [limits] before writing to [destination]. A short buffer raises
+     * [SnapshotStateException]. Host callbacks may already have run if a size depends on them.
+     */
+    public fun captureInto(
+        instance: Instance,
+        destination: ByteArray,
+        offset: Int = 0,
+        hooks: SnapshotHooks? = null,
+        limits: SnapshotLimits = SnapshotLimits(),
+    ): Int {
+        require(offset in 0..destination.size) { "offset is outside the destination" }
+        val capacity = destination.size - offset
+        if (capacity == 0) throw SnapshotStateException("no space for a snapshot in the destination")
+        val bounded = if (capacity < limits.maxSnapshotBytes) limits.copy(maxSnapshotBytes = capacity) else limits
+        val output = SnapshotBinary.Destination(destination, offset)
+        capture(instance, hooks, bounded, output)
+        return output.written
+    }
+
+    private fun capture(
+        instance: Instance,
+        hooks: SnapshotHooks?,
+        limits: SnapshotLimits,
+        output: SnapshotBinary.Destination?,
     ): ByteArray {
         val store = instance.store
         requireSnapshotConfiguration(store)
@@ -135,7 +167,9 @@ public object KwasmSnapshot {
             hooks,
             beforeCopy = { SnapshotBinary.checkInstanceLimits(instance, limits) },
         ) { state, directMemories ->
-            SnapshotBinary.encode(instance, store, state, hooks, limits, directMemories = directMemories)
+            SnapshotBinary.encode(
+                instance, store, state, hooks, limits, directMemories = directMemories, destination = output,
+            )
         }
     }
 

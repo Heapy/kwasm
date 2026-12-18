@@ -72,7 +72,11 @@ internal suspend fun verifyPortableSnapshot(incoming: ByteArray?) = withTimeout(
         try {
             source.store.awaitSnapshotCapturable()
             assertEquals(StoreStatus.InHostImport, source.store.status.value)
-            KwasmSnapshot.capture(source)
+            val reference = KwasmSnapshot.capture(source)
+            val output = ByteArray(reference.size)
+            assertEquals(reference.size, KwasmSnapshot.captureInto(source, output))
+            assertContentEquals(reference, output)
+            output
         } finally {
             invocation.cancelAndJoin()
         }
