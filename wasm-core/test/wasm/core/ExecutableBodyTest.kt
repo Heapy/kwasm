@@ -53,7 +53,10 @@ class ExecutableBodyTest {
         assertFalse(ir[6].mayTrap)
         assertTrue(ir[7].mayTrap)
         assertTrue(ir[8].mayTrap)
-        assertTrue(ir[9].needsRuntime)
+        assertFalse(ir[9].needsRuntime)
+        assertTrue(ir[9].mayTrap)
+        assertTrue(lower(Instr.Gc(24)).needsRuntime)
+        assertTrue(lower(Instr.Gc(25)).needsRuntime)
         assertTrue(ir[10].needsRuntime)
         assertFalse(ir[11].needsRuntime)
     }

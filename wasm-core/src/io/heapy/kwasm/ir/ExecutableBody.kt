@@ -8,7 +8,7 @@ import kotlin.jvm.JvmInline
 
 /**
  * One immutable word per source instruction. The array index is the guest PC, including
- * at runtime exits. Wide constants, block types, child bodies and branch tables borrow
+ * at runtime exits. Wide literals, GC descriptors and structured control payloads borrow
  * the frozen source at that PC. No entry contains an instance or a host address.
  */
 internal class ExecutableBody(source: FrozenInstructions) {
@@ -64,11 +64,16 @@ private fun effects(opcode: Int): Int = when {
 }
 
 internal fun Instr.requiresCallCheckpoint(): Boolean = effects(opcode) and CALL != 0
-internal fun Instr.isIrCandidate(): Boolean = effects(opcode) and RUNTIME == 0
+private fun Instr.loweredEffects(): Int = when {
+    this is Instr.Gc && subOpcode !in 24..25 -> TRAP
+    else -> effects(opcode)
+}
+
+internal fun Instr.isIrCandidate(): Boolean = loweredEffects() and RUNTIME == 0
 
 internal fun lower(instruction: Instr): IrInstruction {
     val opcode = instruction.opcode
-    val effects = effects(opcode)
+    val effects = instruction.loweredEffects()
     if (effects and RUNTIME != 0) return IrInstruction(effects.toLong())
     val immediate = when (instruction) {
         is Instr.FcIndex -> instruction.index
