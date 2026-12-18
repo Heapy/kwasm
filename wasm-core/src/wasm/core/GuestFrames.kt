@@ -33,7 +33,7 @@ internal class GuestControlFrame(
     var labelArity: Int,
     var exceptionHandler: GuestExceptionHandler? = null,
     var caughtException: GuestException? = null,
-    var linearHotCode: LinearHotCode = EMPTY_LINEAR_HOT_CODE,
+    var bodyPlan: BodyPlan = EMPTY_BODY_PLAN,
 )
 
 internal class GuestCallFrame(

@@ -85,7 +85,7 @@ internal object Interpreter {
                 continue
             }
 
-            if (control.linearHotCode !== EMPTY_LINEAR_HOT_CODE) {
+            if (control.bodyPlan !== EMPTY_BODY_PLAN) {
                 if (USE_HOISTED_LINEAR_HOT_LOOP) {
                     runLinearHotSequenceWithoutCheckpointsHoisted(store, frame, control)
                 } else {
@@ -124,7 +124,7 @@ internal object Interpreter {
             }
 
             var checkpointCompletedForFirstInstruction = false
-            while (control.linearHotCode !== EMPTY_LINEAR_HOT_CODE) {
+            while (control.bodyPlan !== EMPTY_BODY_PLAN) {
                 val result =
                     if (USE_HOISTED_LINEAR_HOT_LOOP) {
                         runLinearHotSequenceUnmeteredHoisted(
@@ -258,9 +258,9 @@ internal object Interpreter {
         val maxValueStackSlots = config.limits.maxValueStackSlots
         val body = control.body
         val bodySize = body.size
-        val linearHotCode = control.linearHotCode
-        val plan = linearHotCode.plan
-        val packedInstructions = linearHotCode.packedInstructions
+        val bodyPlan = control.bodyPlan
+        val plan = bodyPlan.plan
+        val packedInstructions = bodyPlan.packedInstructions
         val stack = store.valueStack
         val locals = store.localStack
         val i32ExpressionScratch = store.i32ExpressionScratch
@@ -428,9 +428,9 @@ internal object Interpreter {
         val maxValueStackSlots = config.limits.maxValueStackSlots
         val body = control.body
         val bodySize = body.size
-        val linearHotCode = control.linearHotCode
-        val plan = linearHotCode.plan
-        val packedInstructions = linearHotCode.packedInstructions
+        val bodyPlan = control.bodyPlan
+        val plan = bodyPlan.plan
+        val packedInstructions = bodyPlan.packedInstructions
         val stack = store.valueStack
         val locals = store.localStack
         val i32ExpressionScratch = store.i32ExpressionScratch
@@ -680,8 +680,8 @@ internal object Interpreter {
     ) {
         val canonicalizeNaNs = store.config.canonicalizeNaNs
         val body = control.body
-        val linearHotCode = control.linearHotCode
-        val packedInstructions = linearHotCode.packedInstructions
+        val bodyPlan = control.bodyPlan
+        val packedInstructions = bodyPlan.packedInstructions
         while (control.pc < body.size) {
             val pc = control.pc
             val instruction = if (packedInstructions == null) body[pc] else null
@@ -709,7 +709,7 @@ internal object Interpreter {
             ) {
                 return
             }
-            val superInstruction = linearHotCode.plan[pc].toInt()
+            val superInstruction = bodyPlan.plan[pc].toInt()
             if (
                 superInstruction != 0 &&
                 store.valueStack.size + plannedValueStackDepth(superInstruction) <=
@@ -814,8 +814,8 @@ internal object Interpreter {
     ): LinearHotLoopResult {
         val canonicalizeNaNs = store.config.canonicalizeNaNs
         val body = control.body
-        val linearHotCode = control.linearHotCode
-        val packedInstructions = linearHotCode.packedInstructions
+        val bodyPlan = control.bodyPlan
+        val packedInstructions = bodyPlan.packedInstructions
         var checkpointCompleted = checkpointCompletedForFirstInstruction
         while (control.pc < body.size) {
             val pc = control.pc
@@ -844,7 +844,7 @@ internal object Interpreter {
             ) {
                 return LinearHotLoopResult.Complete
             }
-            val superInstruction = linearHotCode.plan[pc].toInt()
+            val superInstruction = bodyPlan.plan[pc].toInt()
             val plannedInstructionCount = plannedInstructionCount(superInstruction)
             val canExecutePlannedInstruction =
                 !checkpointCompleted &&
@@ -2371,7 +2371,7 @@ internal object Interpreter {
                                 exception.arguments.forEach(store.valueStack::addLast)
                             }
                             control.body = body
-                            control.linearHotCode = store.linearHotCode(body)
+                            control.bodyPlan = store.bodyPlan(body)
                             control.pc = 0
                             control.exceptionHandler = null
                             control.caughtException = exception

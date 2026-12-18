@@ -428,7 +428,7 @@ public class Store(
     private val reusableFrames: RuntimeObjectStack<GuestCallFrame> = RuntimeObjectStack()
     private val reusableControls: RuntimeObjectStack<GuestControlFrame> = RuntimeObjectStack()
     private val linearCodePlanner = LinearCodePlanner()
-    internal val i32Plans = I32PlanCache()
+    internal val i32Plans = I32Specializer()
     internal var instructionsUntilCheckpoint: Int = config.checkpointInterval
 
     /**
@@ -485,10 +485,25 @@ public class Store(
     }
 
     /** Trace this store while idle or parked. This does not trigger a host GC. */
-    public fun gcHeapStats(): GcHeapStats {
-        check(executionGate.tryAcquireCapture()) { "guest execution must be parked before heap inspection" }
+    public fun gcHeapStats(): GcHeapStats = inspectParked { gcHeap.stats() }
+
+    /** Dispatch plans and primitive payload sizes in this store, excluding object headers and maps. */
+    public fun codeCacheStats(): CodeCacheStats = inspectParked {
+        CodeCacheStats(
+            plannedBodies = linearCodePlanner.plannedBodies,
+            planBytes = linearCodePlanner.plannedInstructions,
+            packedBodies = linearCodePlanner.packedBodies,
+            packedBytes = linearCodePlanner.packedInstructions * Long.SIZE_BYTES,
+            i32Candidates = i32Plans.attempts,
+            i32Programs = i32Plans.programs,
+            i32ProgramAndScratchBytes = i32Plans.usedWords * Int.SIZE_BYTES,
+        )
+    }
+
+    private inline fun <T> inspectParked(block: () -> T): T {
+        check(executionGate.tryAcquireCapture()) { "guest execution must be parked before inspection" }
         try {
-            return gcHeap.stats()
+            return block()
         } finally {
             executionGate.releaseCapture()
         }
@@ -1136,7 +1151,7 @@ public class Store(
         exceptionHandler: GuestExceptionHandler? = null,
         caughtException: GuestException? = null,
     ): GuestControlFrame {
-        val linearHotCode = linearHotCode(body)
+        val bodyPlan = bodyPlan(body)
         val control = reusableControls.removeLastOrNull()
             ?: return GuestControlFrame(
                 kind,
@@ -1148,7 +1163,7 @@ public class Store(
                 labelArity,
                 exceptionHandler,
                 caughtException,
-                linearHotCode,
+                bodyPlan,
             )
         control.kind = kind
         control.body = body
@@ -1159,11 +1174,11 @@ public class Store(
         control.labelArity = labelArity
         control.exceptionHandler = exceptionHandler
         control.caughtException = caughtException
-        control.linearHotCode = linearHotCode
+        control.bodyPlan = bodyPlan
         return control
     }
 
-    internal fun linearHotCode(body: List<Instr>): LinearHotCode =
+    internal fun bodyPlan(body: List<Instr>): BodyPlan =
         linearCodePlanner.planFor(body)
 
     internal fun releaseLastGuestControl(frame: GuestCallFrame) {
@@ -1223,7 +1238,7 @@ public class Store(
             control.body = emptyList()
             control.exceptionHandler = null
             control.caughtException = null
-            control.linearHotCode = EMPTY_LINEAR_HOT_CODE
+            control.bodyPlan = EMPTY_BODY_PLAN
             reusableControls.addLast(control)
         }
     }

@@ -4,16 +4,26 @@ import io.heapy.kwasm.binary.BodyId
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
 
-/**
- * Immutable dispatch metadata for one instruction body. [packedInstructions]
- * is absent when the body exceeds the cache budget or is too sparse; the
- * interpreter then uses the original instruction objects while retaining the
- * independently useful super-instruction [plan].
- */
-internal class LinearHotCode(
+/** Counts and primitive array payload sizes. All caches are local to one [Store]. */
+@ExperimentalKwasmApi
+public data class CodeCacheStats(
+    public val plannedBodies: Int,
+    public val planBytes: Int,
+    public val packedBodies: Int,
+    public val packedBytes: Int,
+    public val i32Candidates: Int,
+    public val i32Programs: Int,
+    public val i32ProgramAndScratchBytes: Int,
+)
+
+/** Store-local decisions. Ineligible bodies need no extra cache entries. */
+internal class BodyPlan(
     val packedInstructions: LongArray?,
     val plan: ByteArray,
-)
+) {
+    var checkedI32 = false
+    var i32: I32Program? = null
+}
 
 internal class PackedLinearCodeBudget(
     private val maxInstructions: Int,
@@ -39,7 +49,7 @@ internal class PackedLinearCodeBudget(
     }
 }
 
-internal val EMPTY_LINEAR_HOT_CODE: LinearHotCode = LinearHotCode(null, ByteArray(0))
+internal val EMPTY_BODY_PLAN: BodyPlan = BodyPlan(null, ByteArray(0))
 
 /** Bound the byte-per-instruction plan separately from the optional packed words. */
 internal const val MAX_PLAN_INSTRUCTIONS_PER_STORE: Int = 1_048_576
@@ -57,22 +67,22 @@ internal class LinearCodePlanner(
         maxInstructions = MAX_PACKED_LINEAR_INSTRUCTIONS_PER_STORE,
         maxBodies = MAX_PACKED_LINEAR_BODIES_PER_STORE,
     )
-    private val plans = mutableMapOf<BodyId, LinearHotCode>()
+    private val plans = mutableMapOf<BodyId, BodyPlan>()
     private var lastId: BodyId? = null
-    private var lastCode: LinearHotCode = EMPTY_LINEAR_HOT_CODE
+    private var lastCode: BodyPlan = EMPTY_BODY_PLAN
     var plannedInstructions: Int = 0
         private set
     val plannedBodies: Int get() = plans.size
     val packedInstructions: Int get() = budget.usedInstructions
     val packedBodies: Int get() = budget.usedBodies
 
-    fun planFor(body: List<Instr>): LinearHotCode {
-        if (body.isEmpty()) return EMPTY_LINEAR_HOT_CODE
+    fun planFor(body: List<Instr>): BodyPlan {
+        if (body.isEmpty()) return EMPTY_BODY_PLAN
         val id = (body as FrozenInstructions).id
         if (lastId === id) return lastCode
         val code = plans[id] ?: run {
             if (plans.size >= maxBodies || body.size > maxInstructions - plannedInstructions) {
-                return EMPTY_LINEAR_HOT_CODE
+                return EMPTY_BODY_PLAN
             }
             val built = build(body)
             plans[id] = built
@@ -84,7 +94,7 @@ internal class LinearCodePlanner(
         return code
     }
 
-    private fun build(body: List<Instr>): LinearHotCode {
+    private fun build(body: List<Instr>): BodyPlan {
         val plan = ByteArray(body.size)
         var linearHotInstructionCount = 0
         for (index in body.indices) {
@@ -213,7 +223,7 @@ internal class LinearCodePlanner(
             } else {
                 null
             }
-        return LinearHotCode(packedInstructions, plan)
+        return BodyPlan(packedInstructions, plan)
     }
 }
 

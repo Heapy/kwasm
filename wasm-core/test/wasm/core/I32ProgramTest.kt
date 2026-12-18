@@ -1104,6 +1104,52 @@ class I32ProgramTest {
     }
 
     @Test
+    fun ineligiblePrefixesDoNotStarveLaterCodeOrRepeatPlanning(): Unit = runBlocking {
+        val program = ModuleBuilder().apply {
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            repeat(512) { functions += Function(0, emptyList(), listOf(I32Const(it))) }
+            functions += Function(0, emptyList(), buildList {
+                add(I32Const(34))
+                repeat(8) {
+                    add(I32Const(1))
+                    add(Simple(0x6a))
+                }
+            })
+        }.build(HEADER).also(ModuleValidator::validate)
+        val guest = Instance(program)
+        repeat(2) {
+            repeat(512) { index -> assertEquals(listOf(Value.I32(index)), guest.invokeFunction(index)) }
+            assertEquals(listOf(Value.I32(42)), guest.invokeFunction(512))
+            val stats = guest.store.codeCacheStats()
+            assertEquals(513, stats.plannedBodies)
+            assertEquals(513, stats.i32Candidates)
+            assertEquals(1, stats.i32Programs)
+            assertTrue(stats.i32ProgramAndScratchBytes in 1..MAX_I32_PLAN_WORDS_PER_STORE * Int.SIZE_BYTES)
+        }
+    }
+
+    @Test
+    fun oneStoreSharesCodeAcrossInstancesButReadsEachInstancesMemory(): Unit = runBlocking {
+        val program = module(
+            parameters = 1, pages = 1u,
+            body = listOf(Loop(
+                BlockType.Single(ValType.I32),
+                listOf(I32Const(11), get(0), Instr.Load(0x2d, 0, 3u), Simple(0x6a)),
+            )),
+        )
+        val store = Store()
+        val first = Instance(store, program, ResolvedImports())
+        val second = Instance(store, program, ResolvedImports())
+        first.memories.single().storeByte(3, 5)
+        second.memories.single().storeByte(3, 31)
+        repeat(3) {
+            assertEquals(listOf(Value.I32(16)), first.run(0))
+            assertEquals(listOf(Value.I32(42)), second.run(0))
+            assertEquals(1, store.codeCacheStats().i32Programs)
+        }
+    }
+
+    @Test
     fun plansAreBoundedAndNeverAliasDifferentInstancesInOneStore(): Unit = runBlocking {
         val store = Store()
         val guests = List(132) { n ->

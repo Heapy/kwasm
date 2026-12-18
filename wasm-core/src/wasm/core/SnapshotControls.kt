@@ -140,7 +140,7 @@ internal fun Instance.prepareSnapshotControls(
                 kind, body, control.pc, control.stackBase, parameters, returns, label,
                 exceptionHandler = handler,
                 caughtException = control.caughtException,
-                linearHotCode = store.linearHotCode(body),
+                bodyPlan = store.bodyPlan(body),
             ),
         )
     }

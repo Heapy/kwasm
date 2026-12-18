@@ -210,6 +210,7 @@ internal object CompilerGuest {
                 val warm = first.runSuite()
                 println("KWASM_GUEST_EXECUTION sample=$sample coldUs=$cold alternateUs=$alternate warmUs=$warm")
             }
+            println("KWASM_GUEST_CODE ${first.instance.store.codeCacheStats()}")
         } finally {
             first.instance.store.cancel()
             second.instance.store.cancel()

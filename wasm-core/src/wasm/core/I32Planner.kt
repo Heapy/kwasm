@@ -73,53 +73,33 @@ private const val MAX_LOCAL_LOOKBACK = 8
 private const val MAX_SLOTS = 128
 private const val MAX_DEPTH = 128
 private const val MIN_STRAIGHT_LINE_LENGTH = 16
-private const val MAX_CACHE_ENTRIES = 128
 internal const val MAX_I32_PLAN_WORDS_PER_STORE = 32 * 1024
 
 /**
- * Per-store cache, including ineligible functions. Keep the instruction and
- * scratch budgets independent of the number of instantiations and functions.
- * A saturated cache always falls back to the normal dispatcher.
+ * A frozen function or loop has one static signature and one plan per store.
+ * Programs read memory and locals from the current frame. The store serializes
+ * access to their scratch space across all instances of that module.
  */
-internal class I32PlanCache {
-    private class Entry(
-        val instance: Instance,
-        val index: Int,
-        val body: List<Instr>,
-        val kind: ControlKind,
-        val program: I32Program?,
-        val next: Entry?,
-    )
-
-    private var buckets: Array<Entry?>? = null
-    private var size = 0
+internal class I32Specializer {
     var usedWords: Int = 0
+        private set
+    var attempts: Int = 0
+        private set
+    var programs: Int = 0
         private set
 
     fun plan(frame: GuestCallFrame, control: GuestControlFrame): I32Program? {
-        // A module may have thousands of functions, including many that are
-        // ineligible. Keep a miss cheap even when the cache is full. Never
-        // hash the instruction tree itself, which can be arbitrarily deep.
-        val slot = frame.functionIndex and (MAX_CACHE_ENTRIES - 1)
-        var entry = buckets?.get(slot)
-        while (entry != null) {
-            if (entry.instance === frame.instance && entry.index == frame.functionIndex &&
-                entry.body === control.body && entry.kind == control.kind
-            ) return entry.program
-            entry = entry.next
-        }
-        if (size >= MAX_CACHE_ENTRIES) return null
-        return insert(frame, control, slot)
-    }
-
-    private fun insert(frame: GuestCallFrame, control: GuestControlFrame, slot: Int): I32Program? {
-        val remainingWords = MAX_I32_PLAN_WORDS_PER_STORE - usedWords
-        if (remainingWords <= 0) return null
-        val entries = buckets ?: arrayOfNulls<Entry>(MAX_CACHE_ENTRIES).also { buckets = it }
-        val program = planI32Body(frame, control)?.takeIf { it.storageWords <= remainingWords }
-        if (program != null) usedWords += program.storageWords
-        entries[slot] = Entry(frame.instance, frame.functionIndex, control.body, control.kind, program, entries[slot])
-        size++
+        val plan = control.bodyPlan
+        if (plan === EMPTY_BODY_PLAN || plan.checkedI32) return plan.i32
+        plan.checkedI32 = true
+        val remaining = MAX_I32_PLAN_WORDS_PER_STORE - usedWords
+        if (remaining <= 0) return null
+        attempts++
+        val program = planI32Body(frame, control) ?: return null
+        if (program.storageWords > remaining) return null
+        usedWords += program.storageWords
+        programs++
+        plan.i32 = program
         return program
     }
 }

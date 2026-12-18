@@ -68,7 +68,7 @@ class PlannedTrapAttributionTest {
             for (mode in CheckpointMode.entries) {
                 val store = Store(StoreConfig(checkpointMode = mode))
                 val body = module.functions.single().body
-                val plan = store.linearHotCode(body).plan
+                val plan = store.bodyPlan(body).plan
                 plan.fill(0)
                 plan[case.planPc] = case.plan
 
@@ -102,7 +102,7 @@ class PlannedTrapAttributionTest {
             if (expectedPlan != null) {
                 assertEquals(
                     expectedPlan,
-                    store.linearHotCode(module.functions.single().body).plan.first(),
+                    store.bodyPlan(module.functions.single().body).plan.first(),
                     mode.toString(),
                 )
             }

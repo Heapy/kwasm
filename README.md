@@ -301,6 +301,12 @@ instantiation. The module owns a single index of names. Each instance
 resolves them against its own bindings through methods such as
 `instance.exportedFunction(name)` and `instance.exportedMemory(name)`.
 
+Execution plans belong to the store. Instances of the same decoded module
+in one store reuse plans while reading their own memories and locals.
+`store.codeCacheStats()` reports body counts, specialization decisions and
+primitive payload sizes while idle or parked. Exhausting a cache budget
+falls back to ordinary instruction dispatch. Snapshots omit this cache.
+
 Use a separate store for each independent request or plugin lifetime.
 A store is confined to one executing coroutine. Use `addFuel` and
 `requestPause` for cross-dispatcher control. Cancel the store when its
