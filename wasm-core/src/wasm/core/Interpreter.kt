@@ -229,7 +229,7 @@ internal object Interpreter {
         val body = control.body
         val bodySize = body.size
         val bodyPlan = control.bodyPlan
-        val plan = bodyPlan.plan
+        val fusions = bodyPlan.fusions
         val ir = bodyPlan.ir
         val stack = store.valueStack
         val locals = store.localStack
@@ -246,7 +246,7 @@ internal object Interpreter {
                 control.pc = pc
                 return
             }
-            val superInstruction = plan[pc].toInt()
+            val superInstruction = fusions?.get(pc)?.toInt() ?: 0
             val plannedInstructionCount = plannedInstructionCount(superInstruction)
             if (
                 superInstruction != 0 &&
@@ -367,7 +367,7 @@ internal object Interpreter {
         val body = control.body
         val bodySize = body.size
         val bodyPlan = control.bodyPlan
-        val plan = bodyPlan.plan
+        val fusions = bodyPlan.fusions
         val ir = bodyPlan.ir
         val stack = store.valueStack
         val locals = store.localStack
@@ -387,7 +387,7 @@ internal object Interpreter {
                 store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
                 return LinearHotLoopResult.Complete
             }
-            val superInstruction = plan[pc].toInt()
+            val superInstruction = fusions?.get(pc)?.toInt() ?: 0
             val plannedInstructionCount = plannedInstructionCount(superInstruction)
             val canExecutePlannedInstruction =
                 !checkpointCompleted &&
@@ -594,7 +594,7 @@ internal object Interpreter {
             ) {
                 return
             }
-            val superInstruction = bodyPlan.plan[pc].toInt()
+            val superInstruction = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
             if (
                 superInstruction != 0 &&
                 store.valueStack.size + plannedValueStackDepth(superInstruction) <=
@@ -702,7 +702,7 @@ internal object Interpreter {
             ) {
                 return LinearHotLoopResult.Complete
             }
-            val superInstruction = bodyPlan.plan[pc].toInt()
+            val superInstruction = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
             val plannedInstructionCount = plannedInstructionCount(superInstruction)
             val canExecutePlannedInstruction =
                 !checkpointCompleted &&

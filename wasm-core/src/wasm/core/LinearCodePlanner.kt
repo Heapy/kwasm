@@ -10,7 +10,7 @@ import io.heapy.kwasm.ir.isIrCandidate
 @ExperimentalKwasmApi
 public data class CodeCacheStats(
     public val plannedBodies: Int,
-    public val planBytes: Int,
+    public val fusionBytes: Int,
     public val irBodies: Int,
     public val irBytes: Int,
     public val i32Candidates: Int,
@@ -19,12 +19,14 @@ public data class CodeCacheStats(
 )
 
 /** Store-local decisions. Ineligible bodies need no extra cache entries. */
-internal class BodyPlan(
-    val ir: ExecutableBody?,
-    val plan: ByteArray,
-) {
+internal class BodyPlan(val ir: ExecutableBody?) {
+    var fusions: ByteArray? = null
+        private set
     var checkedI32 = false
     var i32: I32Program? = null
+
+    /** Most short functions have no fusion. Only materialize metadata on the first match. */
+    fun fusionTable(size: Int): ByteArray = fusions ?: ByteArray(size).also { fusions = it }
 }
 
 internal class IrBudget(
@@ -51,7 +53,7 @@ internal class IrBudget(
     }
 }
 
-internal val EMPTY_BODY_PLAN: BodyPlan = BodyPlan(null, ByteArray(0))
+internal val EMPTY_BODY_PLAN: BodyPlan = BodyPlan(null)
 
 /** Bound the byte-per-instruction plan separately from the optional IR words. */
 internal const val MAX_PLAN_INSTRUCTIONS_PER_STORE: Int = 1_048_576
@@ -69,10 +71,12 @@ internal class LinearCodePlanner(
         maxInstructions = MAX_IR_INSTRUCTIONS_PER_STORE,
         maxBodies = MAX_IR_BODIES_PER_STORE,
     )
-    private val plans = mutableMapOf<BodyId, BodyPlan>()
+    private val plans = HashMap<BodyId, BodyPlan>()
     private var lastId: BodyId? = null
     private var lastCode: BodyPlan = EMPTY_BODY_PLAN
     var plannedInstructions: Int = 0
+        private set
+    var fusionBytes: Int = 0
         private set
     val plannedBodies: Int get() = plans.size
     val irInstructions: Int get() = budget.usedInstructions
@@ -89,6 +93,7 @@ internal class LinearCodePlanner(
             val built = build(body)
             plans[id] = built
             plannedInstructions += body.size
+            fusionBytes += built.fusions?.size ?: 0
             built
         }
         lastId = id
@@ -97,23 +102,22 @@ internal class LinearCodePlanner(
     }
 
     private fun build(body: FrozenInstructions): BodyPlan {
-        val plan = ByteArray(body.size)
-        var candidateCount = 0
-        for (index in body.indices) {
+        val ir = if (body.shouldLower() && budget.tryReserve(body.size)) ExecutableBody(body) else null
+        val plan = BodyPlan(ir)
+        for (index in 0 until body.lastIndex) {
             val first = body[index]
-            if (first.isIrCandidate()) candidateCount++
-            val second = body.getOrNull(index + 1)
+            val second = body[index + 1]
             val third = body.getOrNull(index + 2)
             if (
                 USE_TWO_SLOT_I32_EXPRESSION_PLAN &&
                 hasPlannedTwoSlotI32Expression(body, index)
             ) {
-                plan[index] = LINEAR_PLAN_TWO_SLOT_I32_EXPRESSION_SET
+                plan.fusionTable(body.size)[index] = LINEAR_PLAN_TWO_SLOT_I32_EXPRESSION_SET
                 continue
             }
             val expressionLength = body.i32ExpressionLengthFrom(index)
             if (expressionLength >= MIN_LINEAR_I32_EXPRESSION_LENGTH) {
-                plan[index] = (LINEAR_PLAN_I32_EXPRESSION_OFFSET + expressionLength).toByte()
+                plan.fusionTable(body.size)[index] = (LINEAR_PLAN_I32_EXPRESSION_OFFSET + expressionLength).toByte()
                 continue
             }
             if (
@@ -122,7 +126,7 @@ internal class LinearCodePlanner(
                 second is Instr.FcIndex &&
                 second.opcode == 0x21
             ) {
-                plan[index] = LINEAR_PLAN_STACK_BINARY_SET
+                plan.fusionTable(body.size)[index] = LINEAR_PLAN_STACK_BINARY_SET
                 continue
             }
             if (
@@ -130,7 +134,7 @@ internal class LinearCodePlanner(
                 second is Instr.Simple &&
                 second.opcode.isPlannedI32Binary()
             ) {
-                plan[index] =
+                plan.fusionTable(body.size)[index] =
                     if (third is Instr.FcIndex && third.opcode == 0x21) {
                         LINEAR_PLAN_CONST_BINARY_SET
                     } else {
@@ -143,7 +147,7 @@ internal class LinearCodePlanner(
                 second is Instr.Simple &&
                 second.opcode.isPlannedI32Binary()
             ) {
-                plan[index] =
+                plan.fusionTable(body.size)[index] =
                     if (third is Instr.FcIndex && third.opcode == 0x21) {
                         LINEAR_PLAN_LOCAL_BINARY_SET
                     } else {
@@ -160,7 +164,7 @@ internal class LinearCodePlanner(
                     third.opcode.isPlannedI32Load()
                 ) {
                     val fourth = body.getOrNull(index + 3)
-                    plan[index] = when {
+                    plan.fusionTable(body.size)[index] = when {
                         fourth is Instr.FcIndex && fourth.opcode == 0x21 ->
                             LINEAR_PLAN_LOCAL_I32_LOAD_LOAD_SET
                         fourth is Instr.FcIndex && fourth.opcode == 0x22 ->
@@ -168,7 +172,7 @@ internal class LinearCodePlanner(
                         else -> LINEAR_PLAN_LOCAL_I32_LOAD_LOAD
                     }
                 } else {
-                    plan[index] = when {
+                    plan.fusionTable(body.size)[index] = when {
                         third is Instr.FcIndex && third.opcode == 0x21 ->
                             LINEAR_PLAN_LOCAL_I32_LOAD_SET
                         third is Instr.FcIndex && third.opcode == 0x22 ->
@@ -187,7 +191,7 @@ internal class LinearCodePlanner(
             val operation = third as? Instr.Simple ?: continue
             if (operation.opcode.isPlannedI32Binary()) {
                 val fourth = body.getOrNull(index + 3)
-                plan[index] = when {
+                plan.fusionTable(body.size)[index] = when {
                     operation.opcode.isPlannedI32Comparison() && fourth is Instr.BrIf ->
                         LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF
                     fourth is Instr.FcIndex && fourth.opcode == 0x21 ->
@@ -216,10 +220,7 @@ internal class LinearCodePlanner(
                 }
             }
         }
-        val ir = if (body.shouldLower(candidateCount) && budget.tryReserve(body.size)) {
-            ExecutableBody(body)
-        } else null
-        return BodyPlan(ir, plan)
+        return plan
     }
 }
 
@@ -257,13 +258,14 @@ internal const val LINEAR_PLAN_PRODUCERS_BINARY_BINARY_BINARY: Byte = 6
 internal const val LINEAR_PLAN_LOCAL_I32_LOAD: Byte = 7
 internal const val LINEAR_PLAN_LOCAL_I32_LOAD_LOAD: Byte = 8
 
-private fun List<Instr>.shouldLower(candidateCount: Int): Boolean =
-    size <= MAX_IR_BODY_INSTRUCTIONS &&
-        candidateCount > 0 &&
-        (
-            size <= IR_DENSITY_DENOMINATOR ||
-                candidateCount * IR_DENSITY_DENOMINATOR >= size
-        )
+private fun FrozenInstructions.shouldLower(): Boolean {
+    if (size > MAX_IR_BODY_INSTRUCTIONS) return false
+    var required = (size + IR_DENSITY_DENOMINATOR - 1) / IR_DENSITY_DENOMINATOR
+    for (pc in indices) {
+        if (this[pc].isIrCandidate() && --required == 0) return true
+    }
+    return false
+}
 
 private fun Int.isPlannedI32Binary(): Boolean =
     this in 0x46..0x4F || this in 0x6A..0x78

@@ -507,7 +507,7 @@ public class Store(
     public fun codeCacheStats(): CodeCacheStats = inspectParked {
         CodeCacheStats(
             plannedBodies = linearCodePlanner.plannedBodies,
-            planBytes = linearCodePlanner.plannedInstructions,
+            fusionBytes = linearCodePlanner.fusionBytes,
             irBodies = linearCodePlanner.irBodies,
             irBytes = linearCodePlanner.irInstructions * Long.SIZE_BYTES,
             i32Candidates = i32Plans.attempts,

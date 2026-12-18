@@ -75,7 +75,7 @@ class InterpreterHotPathInvariantTest {
         val secondIr = assertNotNull(equalButDistinct.ir)
         assertTrue(firstIr.id !== secondIr.id)
         body.indices.forEach { assertEquals(firstIr[it], secondIr[it]) }
-        assertContentEquals(first.plan, equalButDistinct.plan)
+        assertContentEquals(first.fusions, equalButDistinct.fusions)
         assertHotCodeIsAligned(body, first)
         assertHotCodeIsAligned(equalBody, equalButDistinct)
     }
@@ -129,6 +129,7 @@ class InterpreterHotPathInvariantTest {
         assertEquals(2, planner.plannedInstructions)
         assertEquals(1, planner.irBodies)
         assertEquals(1, planner.irInstructions)
+        assertEquals(0, planner.fusionBytes)
     }
 
     @Test
@@ -179,7 +180,7 @@ class InterpreterHotPathInvariantTest {
     }
 
     @Test
-    fun storeStopsPackingAfterItsInstructionBudgetIsExhausted() {
+    fun storeStopsLoweringAfterItsInstructionBudgetIsExhausted() {
         val store = Store()
         repeat(MAX_IR_INSTRUCTIONS_PER_STORE / MAX_IR_BODY_INSTRUCTIONS) {
             val body = List<Instr>(MAX_IR_BODY_INSTRUCTIONS) { I32Const(it) }
@@ -267,15 +268,15 @@ class InterpreterHotPathInvariantTest {
 
         assertEquals(
             LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
-            Store().bodyPlan(freezeInstructions(fibShape)).plan.first(),
+            Store().bodyPlan(freezeInstructions(fibShape)).fusions!!.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
-            Store().bodyPlan(freezeInstructions(loopLimitShape)).plan.first(),
+            Store().bodyPlan(freezeInstructions(loopLimitShape)).fusions!!.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY,
-            Store().bodyPlan(freezeInstructions(arithmeticShape)).plan.first(),
+            Store().bodyPlan(freezeInstructions(arithmeticShape)).fusions!!.first(),
         )
     }
 
@@ -292,11 +293,11 @@ class InterpreterHotPathInvariantTest {
 
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY_SET_BR,
-            Store().bodyPlan(freezeInstructions(updateAndBackedge)).plan.first(),
+            Store().bodyPlan(freezeInstructions(updateAndBackedge)).fusions!!.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY_SET,
-            Store().bodyPlan(freezeInstructions(updateWithoutBackedge)).plan.first(),
+            Store().bodyPlan(freezeInstructions(updateWithoutBackedge)).fusions!!.first(),
         )
     }
 
@@ -412,7 +413,7 @@ class InterpreterHotPathInvariantTest {
                 val store = Store(StoreConfig(checkpointMode = mode))
                 assertEquals(
                     LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
-                    store.bodyPlan(module.functions.single().body).plan.first(),
+                    store.bodyPlan(module.functions.single().body).fusions!!.first(),
                 )
 
                 val trap = assertFailsWith<ExecutionTrap> {
@@ -694,13 +695,14 @@ class InterpreterHotPathInvariantTest {
     private fun assertHotCodeIsAligned(body: List<Instr>, hotCode: BodyPlan) {
         val ir = assertNotNull(hotCode.ir)
         assertEquals(body.size, ir.size)
-        assertEquals(body.size, hotCode.plan.size)
+        val fusions = assertNotNull(hotCode.fusions)
+        assertEquals(body.size, fusions.size)
         body.indices.forEach { index ->
             assertEquals(body[index].opcode, ir[index].opcode)
         }
         assertEquals(
             LINEAR_PLAN_I32_EXPRESSION_OFFSET + body.size,
-            hotCode.plan.first().toInt(),
+            fusions.first().toInt(),
         )
     }
 
@@ -822,7 +824,7 @@ class InterpreterHotPathInvariantTest {
         val functionBody = module.functions.single().body
         val blockBody = (functionBody[2] as Block).body
         val loopBody = (blockBody.single() as Loop).body
-        val plan = store.bodyPlan(loopBody).plan
+        val plan = checkNotNull(store.bodyPlan(loopBody).fusions)
         assertEquals(LINEAR_PLAN_PRODUCERS_BINARY_SET_BR, plan[4])
         if (!fused) plan[4] = LINEAR_PLAN_PRODUCERS_BINARY_SET
     }
@@ -864,7 +866,7 @@ class InterpreterHotPathInvariantTest {
                 },
             ),
         )
-        val plan = store.bodyPlan(module.functions.single().body).plan
+        val plan = checkNotNull(store.bodyPlan(module.functions.single().body).fusions)
         for (pc in listOf(0, 4, 8)) {
             assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[pc])
         }
@@ -910,7 +912,7 @@ class InterpreterHotPathInvariantTest {
         )
         val functionBody = module.functions.single().body
         val loopBody = (functionBody[2] as Loop).body
-        val plan = store.bodyPlan(loopBody).plan
+        val plan = checkNotNull(store.bodyPlan(loopBody).fusions)
         assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[4])
         if (!fused) plan[4] = LINEAR_PLAN_PRODUCERS_BINARY
 
@@ -946,7 +948,7 @@ class InterpreterHotPathInvariantTest {
             ),
         )
         val compareBranchBody = (module.functions.single().body[1] as Block).body
-        val plan = store.bodyPlan(compareBranchBody).plan
+        val plan = checkNotNull(store.bodyPlan(compareBranchBody).fusions)
         assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[1])
         if (!fused) plan[1] = LINEAR_PLAN_PRODUCERS_BINARY
         val instance = Instance(
@@ -987,7 +989,7 @@ class InterpreterHotPathInvariantTest {
     ) {
         val functionBody = module.functions.single().body
         val compareBranchBody = (functionBody.first() as Block).body
-        val plan = store.bodyPlan(compareBranchBody).plan
+        val plan = checkNotNull(store.bodyPlan(compareBranchBody).fusions)
         assertEquals(LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF, plan[1])
         if (!fused) plan[1] = LINEAR_PLAN_PRODUCERS_BINARY
     }
