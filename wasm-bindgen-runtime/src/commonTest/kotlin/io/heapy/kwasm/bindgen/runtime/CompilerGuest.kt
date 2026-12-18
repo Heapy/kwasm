@@ -231,7 +231,7 @@ internal object CompilerGuest {
         val memory = instance.requireBindgenMemory()
         val contents = ByteArray(48) { 27 }
         val pointer = allocate(contents.size)
-        contents.copyInto(memory.data(), pointer.v)
+        contents.copyInto(memory.borrowBytes(), pointer.v)
         assertFailsWith<UncaughtWasmException> { free(pointer, contents.size - 1) }
         val other = allocate(5)
         assertTrue(other.v >= pointer.v + contents.size || other.v + 5 <= pointer.v)
@@ -239,12 +239,12 @@ internal object CompilerGuest {
 
         // The guest-to-host transport must leave every live allocation intact.
         assertEquals(listOf(Value.I32(42)), instance.invoke(HOST_ROUND_TRIP_EXPORT))
-        assertContentEquals(contents, memory.data().copyOfRange(pointer.v, pointer.v + contents.size))
+        assertContentEquals(contents, memory.borrowBytes().copyOfRange(pointer.v, pointer.v + contents.size))
         free(pointer, contents.size)
 
         val request = WasmGuestRuntimeRequestCodec.encode("test:raw", "echo", byteArrayOf())
         val source = allocate(request.size)
-        request.copyInto(memory.data(), source.v)
+        request.copyInto(memory.borrowBytes(), source.v)
         val reply = instance.invoke(
             WasmGuestRuntimeAbi.INVOKE_EXPORT,
             listOf(source, Value.I32(request.size)),

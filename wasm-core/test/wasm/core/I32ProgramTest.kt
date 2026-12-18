@@ -870,11 +870,36 @@ class I32ProgramTest {
                 assertEquals(expected.guestStack, actual.guestStack)
                 assertEquals(expected.message, actual.message)
             }
-            assertContentEquals(ordinary.memories.single().data(), fast.memories.single().data())
+            assertContentEquals(ordinary.memories.single().borrowBytes(), fast.memories.single().borrowBytes())
             for (guest in listOf(ordinary, fast)) assertEquals(1, guest.memories.single().grow(1))
             assertEquals(ordinary.run(65_536, value), fast.run(65_536, value))
-            assertContentEquals(ordinary.memories.single().data(), fast.memories.single().data())
+            assertContentEquals(ordinary.memories.single().borrowBytes(), fast.memories.single().borrowBytes())
         }
+    }
+
+    @Test
+    fun specializedAccessCannotSeeSparePagesAndRefreshesTheLimitAfterGrowth(): Unit = runBlocking {
+        val guest = instance(ModuleBuilder().apply {
+            types += FuncType(listOf(ValType.I32), listOf(ValType.I32))
+            memories += Memory(MemoryType(Limits(4u, 8u)))
+            functions += Function(0, emptyList(), listOf(Loop(
+                BlockType.Single(ValType.I32),
+                listOf(get(0), I32Const(43), Instr.Store(0x36, 0, 0u), get(0), Instr.Load(0x28, 0, 0u)),
+            )))
+            exports += Export("run", ExportDesc.Function(0))
+        }.build(HEADER).also(ModuleValidator::validate))
+        val memory = guest.memories.single()
+        assertEquals(4, memory.grow(1))
+        val end = memory.byteSize
+        assertEquals(6, memory.capacityPages)
+        assertEquals(listOf(Value.I32(43)), guest.run(end - 4))
+        assertTrue(guest.store.code.i32.usedWords > 0)
+        val trap = assertFailsWith<ExecutionTrap> { guest.run(end) }
+        assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, trap.kind)
+        assertEquals(6, memory.capacityPages)
+        assertEquals(5, memory.grow(1))
+        assertEquals(listOf(Value.I32(43)), guest.run(end))
+        guest.store.cancel()
     }
 
     @Test

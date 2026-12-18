@@ -261,7 +261,7 @@ class SnapshotContinuationTest {
         val state = SnapshotBinary.decode(original, null, SnapshotLimits()).state
         val changed = SnapshotBinary.encode(target, target.store, change(state), null, SnapshotLimits(), emptyList())
         val memory = target.memories.single()
-        memory.data()[0] = 77
+        memory.borrowBytes()[0] = 77
         assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(changed, target) }
         assertEquals(StoreStatus.Idle, target.store.status.value)
         assertEquals(77, memory.loadByte(0))

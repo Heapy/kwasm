@@ -114,7 +114,7 @@ class PlannedTrapAttributionTest {
         }
         val traps = instances.map { candidate ->
             if (initialMemoryWord != null) {
-                val bytes = candidate.memories.single().data()
+                val bytes = candidate.memories.single().borrowBytes()
                 bytes[0] = initialMemoryWord.toByte()
                 bytes[1] = (initialMemoryWord ushr 8).toByte()
                 bytes[2] = (initialMemoryWord ushr 16).toByte()

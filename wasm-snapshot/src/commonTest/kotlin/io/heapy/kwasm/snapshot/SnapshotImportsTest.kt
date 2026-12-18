@@ -220,7 +220,7 @@ class SnapshotImportsTest {
         }
         val limits = SnapshotLimits(maxTotalMemoryBytes = 65_536, maxTableElements = 1)
         val source = instance(store(), park = true)
-        source.memories[0].data()[7] = 9
+        source.memories[0].borrowBytes()[7] = 9
         val bytes = capture(source, limits = limits)
         val store = store()
         try {

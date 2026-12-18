@@ -213,7 +213,7 @@ class WasiPreview1Test {
         val capacity = 128
         val count = 3
         fun read(length: Int, cookie: Long = 0): Int {
-            memory.data().fill(0x55, address - 1, address + capacity + 1)
+            memory.borrowBytes().fill(0x55, address - 1, address + capacity + 1)
             assertEquals(
                 WasiErrno.SUCCESS.code,
                 call(wasi, "fd_readdir", i32(3), i32(address), i32(length), i64(cookie), i32(count)),
@@ -245,13 +245,13 @@ class WasiPreview1Test {
         val fs = InMemoryFileSystem()
         val wasi = WasiTestHost(memory, WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
         val end = memory.byteSize
-        memory.data().fill(0x55)
+        memory.borrowBytes().fill(0x55)
         for ((buffer, result) in listOf(1 to end - 3, end - 23 to 1, -1 to 3)) {
             assertEquals(
                 WasiErrno.FAULT.code,
                 call(wasi, "fd_readdir", i32(3), i32(buffer), i32(24), i64(0), i32(result)),
             )
-            assertTrue(memory.data().all { it == 0x55.toByte() })
+            assertTrue(memory.borrowBytes().all { it == 0x55.toByte() })
         }
     }
 

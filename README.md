@@ -332,9 +332,10 @@ one. Snapshot restore requires the same limits.
 across the entire store. Both default to `Long.MAX_VALUE`. Validation limits
 apply to module declarations. Instantiation checks all initial sizes before
 allocating local storage. Both host and guest growth return `-1` on refusal.
-`store.storageStats()` reports pages, bytes, live table slots and backing
-capacity. The quota counts live slots. Spare capacity and temporary copies
-during resizing add to host memory use.
+`store.storageStats()` reports live pages and table slots alongside
+backing capacity. Quotas count logical sizes. Linear memory reserves up to
+50% extra space during growth. Spare capacity and temporary copies during
+resizing add to host memory use.
 
 The first successful link binds a memory or table to one store for its
 lifetime. Aliases and sibling instances count it once. Restore replaces the
@@ -344,7 +345,8 @@ Use separate resources for independently recoverable guests. `loadInto`
 and `store` transfer ranges between guest memory and a host buffer without
 temporary slices. Scalar operations such as `loadI32` and `storeI64` use
 little-endian order and support unaligned addresses. A buffer borrowed
-from `memory.data()` expires on growth or restore.
+from `memory.borrowBytes()` covers exactly the live range and expires on
+growth or restore. Borrowing can trim spare capacity and copy the buffer.
 
 The per-array limit defaults to 10,000,000 elements. A larger guest GC
 allocation traps with `ARRAY_TOO_LARGE`. Set `maxGcHeapBytes` to cap the

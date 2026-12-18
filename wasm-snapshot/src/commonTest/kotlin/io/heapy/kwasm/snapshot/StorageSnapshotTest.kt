@@ -72,6 +72,34 @@ class StorageSnapshotTest {
     }
 
     @Test
+    fun captureSkipsSparePagesAndRestorationDropsTheOldCapacity(): Unit = runBlocking {
+        val source = Instance(store(pages = 9), module, imports(park = true))
+        val memory = source.memories.single()
+        memory.grow(3)
+        memory.grow(1)
+        val last = memory.byteSize - 1L
+        memory.storeByte(last, 77)
+        val running = async { source.invoke("run") }
+        val bytes = try {
+            withTimeout(10_000) { source.store.awaitSnapshotCapturable() }
+            val detached = source.store.captureSnapshotState(source)
+            assertEquals(memory.byteSize, detached.instance.memories.single().size)
+            KwasmSnapshot.capture(source).also {
+                assertEquals(6L, source.store.storageStats().memoryCapacityPages)
+            }
+        } finally {
+            running.cancelAndJoin()
+        }
+        val target = Instance(store(pages = 9), module, imports())
+        target.memories.single().apply { grow(3); grow(1) }
+        assertEquals(6L, target.store.storageStats().memoryCapacityPages)
+        KwasmSnapshot.restore(bytes, target)
+        assertEquals(5L, target.store.storageStats().memoryCapacityPages)
+        assertEquals(77, target.memories.single().loadByte(last))
+        assertEquals(listOf(Value.I32(5), Value.I32(1)), target.resume())
+    }
+
+    @Test
     fun replacementReclaimsTheOldSizesBeforeChargingTheNewOnes(): Unit = runBlocking {
         val target = Instance(store(), module, imports())
         val sibling = Instance(target.store, module, imports())
@@ -100,11 +128,11 @@ class StorageSnapshotTest {
             assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, module, owner, imports()) }
             assertEquals(before, owner.storageStats())
             val target = Instance(owner, module, imports())
-            val previousMemory = target.memories.single().data()
+            val previousMemory = target.memories.single().borrowBytes()
             previousMemory[0] = 77
             val previousStats = owner.storageStats()
             assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, target) }
-            assertSame(previousMemory, target.memories.single().data())
+            assertSame(previousMemory, target.memories.single().borrowBytes())
             assertEquals(77, target.memories.single().loadByte(0))
             assertEquals(previousStats, owner.storageStats())
             assertEquals(StoreStatus.Idle, owner.status.value)
@@ -149,7 +177,7 @@ class StorageSnapshotTest {
         val state = parked(pages = 2) { it.store.captureSnapshotState(it) }
         val guest = Instance(store(), module, imports())
         val store = guest.store
-        val original = guest.memories.single().data()
+        val original = guest.memories.single().borrowBytes()
         original[0] = 77
         val bytes = state.instance.memories.single().bytes()
         lateinit var stale: RuntimeMemorySnapshot
@@ -175,7 +203,7 @@ class StorageSnapshotTest {
         assertFailsWith<IllegalStateException> { store.restoreSnapshotState(guest, invalid, host) }
         assertTrue(calls.isEmpty())
         assertEquals(StoreStatus.Idle, store.status.value)
-        assertSame(original, guest.memories.single().data())
+        assertSame(original, guest.memories.single().borrowBytes())
         assertEquals(77, guest.memories.single().loadByte(0))
         store.restoreSnapshotState(guest, state, host)
         assertEquals(listOf("prepare", "commit"), calls)

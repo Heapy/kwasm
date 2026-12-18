@@ -52,7 +52,7 @@ internal class I32Program(
         val enabled = store.config.checkpointMode == CheckpointMode.Enabled
         if (enabled && (checkedDepth == 0 || store.instructionsUntilCheckpoint <= frameCost)) return false
         for (i in 0 until locals) slots[i] = store.stack.locals.getI32(frame.localsBase + i)
-        val memory = if (usesMemory) frame.instance.memories[0].data() else null
+        val memory = if (usesMemory) frame.instance.memories[0] else null
         if (!recursive && !usesMemory) return runArithmetic(store, frame, enabled)
         if (USE_SEPARATE_I32_READ_LOOP && readOnlyFunction) return runReading(store, frame, memory, enabled)
         return if (enabled) {
@@ -66,7 +66,7 @@ internal class I32Program(
     // loop separate from arithmetic-only plans and the general dispatcher
     // for recursive calls, stores and memory loops with outer branch targets.
     // The memory array is refreshed on each invocation, including after growth.
-    private fun runReading(store: Store, frame: GuestCallFrame, memory: ByteArray?, enabled: Boolean): Boolean =
+    private fun runReading(store: Store, frame: GuestCallFrame, memory: MemoryInstance?, enabled: Boolean): Boolean =
         if (enabled) {
             run(store, frame, memory, 1, checkpoints = true, calls = false)
         } else {
@@ -83,11 +83,13 @@ internal class I32Program(
     private inline fun run(
         store: Store,
         frame: GuestCallFrame,
-        memory: ByteArray?,
+        memory: MemoryInstance?,
         depthLimit: Int,
         checkpoints: Boolean,
         calls: Boolean,
     ): Boolean {
+        val data = memory?.buffer
+        val limit = memory?.byteSize ?: 0
         val code = code
         val slots = slots
         val callers = callers
@@ -196,7 +198,7 @@ internal class I32Program(
                     }
                 }
                 I32Op.LOAD, I32Op.STORE -> {
-                    val bytes = checkNotNull(memory)
+                    val bytes = checkNotNull(data)
                     val address = slots[base + if (op == I32Op.LOAD) a ushr 8 else dest]
                     val opcode = a and 255
                     val width = when (opcode) {
@@ -204,7 +206,7 @@ internal class I32Program(
                         0x2c, 0x2d, 0x3a -> 1
                         else -> 2
                     }
-                    if (address < 0 || b > bytes.size - width || address > bytes.size - width - b) {
+                    if (address < 0 || b > limit - width || address > limit - width - b) {
                         // Run the faulting operation in the normal interpreter for an exact trap.
                         return publish(store, frame, depth, pc, interval - (charged + sites[pc].offset))
                     }

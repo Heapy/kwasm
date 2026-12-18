@@ -71,7 +71,7 @@ class KwasmBindgenHostImportsTest {
         assertEquals(3, finish(instance, sync, RESULT_POINTER))
         assertContentEquals(
             byteArrayOf(3, 2, 1),
-            memory.data().copyOfRange(RESULT_POINTER, RESULT_POINTER + 3),
+            memory.borrowBytes().copyOfRange(RESULT_POINTER, RESULT_POINTER + 3),
         )
 
         val suspendedBegin = async {
@@ -94,7 +94,7 @@ class KwasmBindgenHostImportsTest {
         assertEquals(3, finish(instance, asyncResult, RESULT_POINTER + 16))
         assertContentEquals(
             byteArrayOf(4, 5, 0x2A),
-            memory.data().copyOfRange(RESULT_POINTER + 16, RESULT_POINTER + 19),
+            memory.borrowBytes().copyOfRange(RESULT_POINTER + 16, RESULT_POINTER + 19),
         )
     }
 
@@ -113,7 +113,7 @@ class KwasmBindgenHostImportsTest {
             WasmGuestRuntimeRequestCodec.encode("test:imports", "call", byteArrayOf(1, 2, 3)),
         )
         assertEquals(3, finish(instance, pending, RESULT_POINTER))
-        assertContentEquals(byteArrayOf(3, 2, 1), memory.data().copyOfRange(RESULT_POINTER, RESULT_POINTER + 3))
+        assertContentEquals(byteArrayOf(3, 2, 1), memory.borrowBytes().copyOfRange(RESULT_POINTER, RESULT_POINTER + 3))
     }
 
     @Test
@@ -301,7 +301,7 @@ class KwasmBindgenHostImportsTest {
         }
         assertContentEquals(
             byteArrayOf(0, 0, 0, 0),
-            memory.data().copyOfRange(RESULT_POINTER, RESULT_POINTER + 4),
+            memory.borrowBytes().copyOfRange(RESULT_POINTER, RESULT_POINTER + 4),
         )
 
         assertEquals(
@@ -380,7 +380,7 @@ class KwasmBindgenHostImportsTest {
             function = "call",
             arguments = byteArrayOf(),
         )
-        request.copyInto(sourceMemory.data(), destinationOffset = REQUEST_POINTER)
+        request.copyInto(sourceMemory.borrowBytes(), destinationOffset = REQUEST_POINTER)
 
         val sourceInvocation = async {
             (source.invoke(
@@ -433,7 +433,7 @@ class KwasmBindgenHostImportsTest {
         )
         assertContentEquals(
             byteArrayOf(0x5A, 0x6B),
-            targetMemory.data().copyOfRange(RESULT_POINTER, RESULT_POINTER + 2),
+            targetMemory.borrowBytes().copyOfRange(RESULT_POINTER, RESULT_POINTER + 2),
         )
         assertEquals(0, targetBindingInvocations)
         assertSuspendFailsWith<KwasmBindgenContractException> {
@@ -444,12 +444,12 @@ class KwasmBindgenHostImportsTest {
         assertEquals(2, next.callId)
         assertEquals(1, finish(target, next, RESULT_POINTER + 16))
         assertEquals(1, targetBindingInvocations)
-        assertEquals(0x7C, targetMemory.data()[RESULT_POINTER + 16].toInt() and 0xFF)
+        assertEquals(0x7C, targetMemory.borrowBytes()[RESULT_POINTER + 16].toInt() and 0xFF)
 
         pause.resume()
         assertEquals(2, sourceInvocation.await())
-        assertEquals(0x5A, sourceMemory.data()[RESULT_POINTER].toInt() and 0xFF)
-        assertEquals(0x6B, sourceMemory.data()[RESULT_POINTER + 1].toInt() and 0xFF)
+        assertEquals(0x5A, sourceMemory.borrowBytes()[RESULT_POINTER].toInt() and 0xFF)
+        assertEquals(0x6B, sourceMemory.borrowBytes()[RESULT_POINTER + 1].toInt() and 0xFF)
     }
 
     @Test
@@ -481,7 +481,7 @@ class KwasmBindgenHostImportsTest {
             function = "call",
             arguments = byteArrayOf(),
         )
-        request.copyInto(sourceMemory.data(), destinationOffset = REQUEST_POINTER)
+        request.copyInto(sourceMemory.borrowBytes(), destinationOffset = REQUEST_POINTER)
         val sourceInvocation = async {
             source.invoke(
                 "roundTrip",
@@ -530,7 +530,7 @@ class KwasmBindgenHostImportsTest {
         assertEquals(3, finish(target, firstAfterFailure, RESULT_POINTER))
         assertContentEquals(
             byteArrayOf(9, 8, 7),
-            targetMemory.data().copyOfRange(RESULT_POINTER, RESULT_POINTER + 3),
+            targetMemory.borrowBytes().copyOfRange(RESULT_POINTER, RESULT_POINTER + 3),
         )
 
         pause.resume()
@@ -619,7 +619,7 @@ class KwasmBindgenHostImportsTest {
         memory: io.heapy.kwasm.MemoryInstance,
         request: ByteArray,
     ): PendingCall {
-        request.copyInto(memory.data(), destinationOffset = REQUEST_POINTER)
+        request.copyInto(memory.borrowBytes(), destinationOffset = REQUEST_POINTER)
         val packed = invokeBegin(instance, REQUEST_POINTER, request.size)
         return PendingCall(
             callId = packed.toInt(),

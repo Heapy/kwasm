@@ -240,7 +240,7 @@ internal class SnapshotRobustnessDriver(
         SnapshotObservation(
             results = result.map(::normalizeKwasmValue),
             globals = instance.globals.map { normalizeKwasmValue(it.value) },
-            memorySha256 = instance.memories.map { sha256(it.data()) },
+            memorySha256 = instance.memories.map { sha256(it.borrowBytes()) },
             remainingFuel = instance.store.fuel,
         )
 

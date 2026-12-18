@@ -24,57 +24,76 @@ public class MemoryInstance(initial: MemoryType) {
     internal var budget: StorageBudget? = null
     private val minimumPages: ULong = initial.limits.min
     public val indexType: IndexType = initial.limits.indexType
-    public var sizeInPages: ULong = initial.limits.min
-        private set
+    public val sizeInPages: ULong get() = (byteSize / PAGE_SIZE).toULong()
     public val maxPages: ULong? = initial.limits.max
     private var bytes: ByteArray =
         try {
-            ByteArray(initialByteSize(sizeInPages))
+            ByteArray(initialByteSize(minimumPages))
         } catch (failure: Error) {
             throw InstantiationFailure(
-                "memory minimum $sizeInPages pages cannot be allocated by this backend",
+                "memory minimum $minimumPages pages cannot be allocated by this backend",
                 failure,
             )
         }
 
-    public val byteSize: Int get() = bytes.size
+    /** Guest-visible size. Unused capacity must never satisfy an address check. */
+    public var byteSize: Int = bytes.size
+        private set
+    internal val capacityPages: Int get() = bytes.size / PAGE_SIZE
+    internal val buffer: ByteArray get() = bytes
+    private val pageLimit = minOf(
+        maxPages ?: DEFAULT_MAX_PAGES, HARD_MAX_PAGES, (Int.MAX_VALUE / PAGE_SIZE).toULong(),
+    ).toInt()
 
-    /** Borrow the current backing array. Reacquire after a successful grow or snapshot restore. */
-    public fun data(): ByteArray = bytes
+    /**
+     * Borrow exactly the live range. This may trim spare capacity. Every successful
+     * nonzero grow or restore detaches earlier borrows. Prefer [loadInto] or [store]
+     * when crossing a suspension point or growing frequently.
+     */
+    public fun borrowBytes(): ByteArray {
+        if (bytes.size != byteSize) replaceBuffer(bytes.copyOf(byteSize), byteSize)
+        return bytes
+    }
 
-    /** Grow by [delta] pages. Returns the old page count, or -1 on failure. */
+    /** Grow by [delta] pages. Returns the old page count, or -1 without mutation on failure. */
     public fun grow(delta: Int): Int {
-        if (delta < 0) return -1
-        val old = sizeInPages
-        if (delta == 0) return old.toInt()
-        val newPageCount = old + delta.toULong()
-        val max = maxPages ?: DEFAULT_MAX_PAGES
-        if (
-            budget?.canGrowMemory(delta) == false ||
-            newPageCount > max ||
-            newPageCount > HARD_MAX_PAGES ||
-            newPageCount > (Int.MAX_VALUE / PAGE_SIZE).toULong()
-        ) {
-            return -1
+        val old = byteSize / PAGE_SIZE
+        if (delta == 0) return old
+        val available = budget?.availableMemoryPages() ?: Long.MAX_VALUE
+        if (delta < 0 || delta > pageLimit - old || delta > available) return -1
+        val required = old + delta
+        val newSize = required * PAGE_SIZE
+        if (newSize <= bytes.size) {
+            bytes.fill(0, byteSize, newSize)
+            replaceBuffer(bytes, newSize)
+        } else {
+            // Reserve at most half the old capacity, never beyond the declaration or
+            // the remaining store allowance. Allocation pressure can refuse just the spare.
+            val ceiling = old + minOf(available, (pageLimit - old).toLong()).toInt()
+            val preferred = minOf(ceiling, maxOf(required, capacityPages + capacityPages / 2))
+            val replacement = allocate(preferred)
+                ?: (if (preferred > required) allocate(required) else null)
+                ?: return -1
+            bytes.copyInto(replacement, endIndex = byteSize)
+            replaceBuffer(replacement, newSize)
         }
-        val newBytes =
-            try {
-                ByteArray((newPageCount * PAGE_SIZE.toULong()).toInt())
-            } catch (_: Error) {
-                // `memory.grow` reports allocation failure to the guest; a
-                // platform allocation error must not escape as the
-                // instruction's semantics.
-                return -1
-            }
-        bytes.copyInto(newBytes, 0, 0, bytes.size)
-        bytes = newBytes
-        sizeInPages = newPageCount
-        budget?.resizeMemory(delta.toLong())
-        return old.toInt()
+        return old
+    }
+
+    private fun allocate(pages: Int): ByteArray? = try {
+        ByteArray(pages * PAGE_SIZE)
+    } catch (_: Error) {
+        null
+    }
+
+    private fun replaceBuffer(replacement: ByteArray, newSize: Int) {
+        budget?.resizeMemory((newSize - byteSize) / PAGE_SIZE, replacement.size / PAGE_SIZE - capacityPages)
+        bytes = replacement
+        byteSize = newSize
     }
 
     public fun checkRange(addr: Long, len: Int) {
-        if (len < 0 || addr < 0 || addr > bytes.size.toLong() - len.toLong()) {
+        if (len < 0 || addr < 0 || addr > byteSize.toLong() - len.toLong()) {
             throw ExecutionTrap.oobMemory(addr, len)
         }
     }
@@ -189,12 +208,7 @@ public class MemoryInstance(initial: MemoryType) {
         } else {
             snapshot.bytes()
         }
-        return PreparedStorage {
-            bytes = replacement
-            val newPages = bytes.size / PAGE_SIZE
-            budget?.resizeMemory(newPages - sizeInPages.toLong())
-            sizeInPages = newPages.toULong()
-        }
+        return PreparedStorage { replaceBuffer(replacement, replacement.size) }
     }
 
     public companion object {

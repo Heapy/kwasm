@@ -11,7 +11,7 @@ private val Instance.snapshotGlobals: List<GlobalInstance> get() = globals.disti
 internal fun Instance.captureRuntimeSnapshot(copyMemories: Boolean): RuntimeInstanceSnapshot =
     RuntimeInstanceSnapshot(
         aliases = imports.aliases,
-        memories = if (copyMemories) snapshotMemories.map { RuntimeMemorySnapshot(it.data()) } else emptyList(),
+        memories = if (copyMemories) snapshotMemories.map { RuntimeMemorySnapshot(it.buffer, 0, it.byteSize) } else emptyList(),
         tables = snapshotTables.map { table ->
             RuntimeTableSnapshot(List(table.size, table::get))
         },

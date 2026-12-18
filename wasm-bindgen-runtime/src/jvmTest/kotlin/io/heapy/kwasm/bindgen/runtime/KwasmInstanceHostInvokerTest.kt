@@ -40,7 +40,7 @@ class KwasmInstanceHostInvokerTest {
 
         val memory = instance.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT)
             ?: error("fixture memory export missing")
-        val firstRequest = memory.data().copyOfRange(
+        val firstRequest = memory.borrowBytes().copyOfRange(
             FIRST_ALLOCATION,
             FIRST_ALLOCATION + firstRequestSize(),
         )
@@ -118,7 +118,7 @@ class KwasmInstanceHostInvokerTest {
 
         val client = RuntimeFixtureHostClient(instance.asBindgenHostInvoker())
         assertEquals(42, client.add(19, 23))
-        assertEquals(0x4B, memory.data()[FIRST_ALLOCATION].toInt())
+        assertEquals(0x4B, memory.borrowBytes()[FIRST_ALLOCATION].toInt())
     }
 
     @Test

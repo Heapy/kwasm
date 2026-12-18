@@ -82,7 +82,7 @@ private fun exportArray(bytes: ByteArray): Pair<Value, Map<String, WeakReference
             "instance" to WeakReference(source),
             "store" to WeakReference(source.store),
             "module" to WeakReference(source.module),
-            "memory" to WeakReference(source.memories.single().data()),
+            "memory" to WeakReference(source.memories.single().borrowBytes()),
         )
     } finally {
         source.store.cancel()

@@ -85,13 +85,13 @@ class ExecutionTest {
     @Test
     fun zeroAndFailedGrowthKeepTheLiveMemoryView() {
         val memory = MemoryInstance(MemoryType(Limits(1u, 2u)))
-        val view = memory.data()
+        val view = memory.borrowBytes()
         view[0] = 42
         assertEquals(1, memory.grow(0))
-        assertSame(view, memory.data())
+        assertSame(view, memory.borrowBytes())
         assertEquals(-1, memory.grow(-1))
         assertEquals(-1, memory.grow(2))
-        assertSame(view, memory.data())
+        assertSame(view, memory.borrowBytes())
         assertEquals(1, memory.grow(1))
         assertEquals(42, memory.loadByte(0))
         assertEquals(0, memory.loadByte(MemoryInstance.PAGE_SIZE.toLong()))

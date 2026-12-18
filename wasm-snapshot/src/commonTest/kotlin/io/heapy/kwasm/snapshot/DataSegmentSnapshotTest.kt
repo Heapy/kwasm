@@ -78,7 +78,7 @@ class DataSegmentSnapshotTest {
         module.dataSegments[1].init.fill(0)
         assertEquals(emptyList(), target.resume())
         assertEquals(listOf(Value.I32(0x7a636261)), target.invoke("read"))
-        assertEquals(97, target.memories[0].data()[5].toInt())
+        assertEquals(97, target.memories[0].borrowBytes()[5].toInt())
 
         KwasmSnapshot.restore(capture(dropped = true), target)
         assertEquals(emptyList(), target.resume())
@@ -97,9 +97,9 @@ class DataSegmentSnapshotTest {
         bytes.copyInto(bytes, data + 8, data + 16, data + 19)
         bytes.fill(0, data + 11, data + 19)
         val target = instance()
-        target.memories[0].data()[1] = 7
+        target.memories[0].borrowBytes()[1] = 7
         assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, target) }
-        assertEquals(7, target.memories[0].data()[1].toInt())
+        assertEquals(7, target.memories[0].borrowBytes()[1].toInt())
         assertEquals(listOf(Value.I32(0x7a636261)), target.invoke("read"))
     }
 

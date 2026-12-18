@@ -111,7 +111,7 @@ class SnapshotTest {
             )
             val store = snapshotStore()
             val source = Instance(store, module, ResolvedImports())
-            val memory = source.memories.firstOrNull()?.data()
+            val memory = source.memories.firstOrNull()?.borrowBytes()
             memory?.fill(11)
             val pause = store.requestPause()
             val invocation = async { source.invoke("run") }
@@ -136,7 +136,7 @@ class SnapshotTest {
                 assertEquals(exact.size, KwasmSnapshot.captureInto(source, exact))
                 val restored = KwasmSnapshot.restore(exact, module, snapshotStore(), ResolvedImports())
                 exact.fill(0)
-                if (memory != null) assertContentEquals(memory, restored.memories.single().data())
+                if (memory != null) assertContentEquals(memory, restored.memories.single().borrowBytes())
                 assertEquals(listOf(Value.I32(42)), restored.resume())
             } finally {
                 invocation.cancelAndJoin()
@@ -155,7 +155,7 @@ class SnapshotTest {
         try {
             val saved = KwasmSnapshot.capture(source)
             val dst = saved.copyOf()
-            val memory = source.memories.single().data().apply { fill(21) }
+            val memory = source.memories.single().borrowBytes().apply { fill(21) }
             for (offset in listOf(-1, Int.MIN_VALUE, dst.size + 1, Int.MAX_VALUE)) {
                 assertFailsWith<IllegalArgumentException> { KwasmSnapshot.captureInto(source, dst, offset) }
             }
@@ -860,8 +860,8 @@ class SnapshotTest {
         )
         val store = snapshotStore()
         val instance = Instance(store, module, ResolvedImports())
-        val first = instance.memories[0].data()
-        val third = instance.memories[2].data()
+        val first = instance.memories[0].borrowBytes()
+        val third = instance.memories[2].borrowBytes()
         first[0] = 17
         first[first.lastIndex] = 18
         third[0] = 19
@@ -932,7 +932,7 @@ class SnapshotTest {
         val type = MemoryType(Limits(1uL, 2uL))
         val memory = MemoryInstance(type)
         val instance = Instance(store, module, ResolvedImports(memories = listOf(memory)))
-        memory.data()[0] = 77
+        memory.borrowBytes()[0] = 77
         val pause = store.requestPause()
         val invocation = async { instance.invoke("run") }
         pause.awaitPaused()
@@ -940,7 +940,7 @@ class SnapshotTest {
         val expected = KwasmSnapshot.capture(instance)
         val encoded = store.encodeSnapshotState(instance, hooks = null, beforeCopy = {}) { state, direct ->
             assertEquals(null, direct)
-            memory.data()[0] = 42
+            memory.borrowBytes()[0] = 42
             assertEquals(1, memory.grow(1))
             SnapshotBinary.encode(instance, store, state, hooks = null, limits = SnapshotLimits())
         }
@@ -963,11 +963,11 @@ class SnapshotTest {
         val store = snapshotStore()
         val instance = Instance(store, module, ResolvedImports())
         val memory = instance.memories.single()
-        memory.data()[0] = 77
+        memory.borrowBytes()[0] = 77
         val participant = object : InstanceScopedHostSnapshotParticipant {
             override val id = "test.mutate"
             override fun capture(instance: Instance, hooks: HostSnapshotHooks?): ByteArray {
-                memory.data()[0] = 42
+                memory.borrowBytes()[0] = 42
                 assertEquals(1, memory.grow(1))
                 return byteArrayOf(1)
             }
@@ -1020,7 +1020,7 @@ class SnapshotTest {
         val target = Instance(snapshotStore(), module, ResolvedImports())
         val memory = target.memories.single()
         assertEquals(1, memory.grow(1))
-        val oldView = memory.data()
+        val oldView = memory.borrowBytes()
         oldView[last] = 23
         KwasmSnapshot.restore(bytes, target)
         val fresh = KwasmSnapshot.restore(bytes, module, snapshotStore())
@@ -1324,7 +1324,7 @@ class SnapshotTest {
         val store = snapshotStore()
         val target = Instance(store, module, noOpImports())
         val memory = target.memories.single()
-        memory.data()[0] = 77
+        memory.borrowBytes()[0] = 77
         for ((offset, value) in listOf(
             root + 16 to 1, // wrong result arity
             block to RuntimeControlKind.TryTable.ordinal,

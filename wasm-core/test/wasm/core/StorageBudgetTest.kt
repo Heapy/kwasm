@@ -46,6 +46,53 @@ class StorageBudgetTest {
     }
 
     @Test
+    fun sparePagesArePrivateZeroedAndNeverAuthorizeGrowth() {
+        val store = store(pages = 7)
+        val memory = Instance(store, grow, ResolvedImports()).memories.single()
+        val page = MemoryInstance.PAGE_SIZE
+        val old = memory.borrowBytes()
+        old[0] = 77
+        repeat(4) { assertEquals(it + 1, memory.grow(1)) }
+        old[0] = 0
+        assertEquals(77, memory.loadByte(0))
+        assertEquals(5L, store.storageStats().memoryPages)
+        assertEquals(6L, store.storageStats().memoryCapacityPages)
+        assertEquals(6L * page, store.storageStats().memoryCapacityBytes)
+        val end = 5L * page
+        assertFailsWith<ExecutionTrap> { memory.loadByte(end) }
+        assertFailsWith<ExecutionTrap> { memory.storeByte(end, 123) }
+        assertFailsWith<ExecutionTrap> { memory.readRegion(end, 1) { _, _, _ -> error("invalid read") } }
+        val allocation = memory.buffer
+        allocation[memory.byteSize] = 123
+        assertEquals(5, memory.grow(1))
+        assertSame(allocation, memory.buffer)
+        assertEquals(0, memory.loadByte(end))
+        assertEquals(6, memory.grow(1))
+        assertEquals(7, memory.capacityPages)
+        assertEquals(-1, memory.grow(1))
+        assertEquals(77, memory.loadByte(0))
+        store.cancel()
+    }
+
+    @Test
+    fun borrowingTrimsSparePagesAndDetachesOnSubsequentGrowth() {
+        val store = store(pages = 12)
+        val memory = Instance(store, grow, ResolvedImports()).memories.single()
+        memory.grow(3)
+        memory.grow(1)
+        assertEquals(6L, store.storageStats().memoryCapacityPages)
+        val view = memory.borrowBytes()
+        assertEquals(5 * MemoryInstance.PAGE_SIZE, view.size)
+        assertEquals(5L, store.storageStats().memoryCapacityPages)
+        assertSame(view, memory.borrowBytes())
+        view[8] = 92
+        assertEquals(5, memory.grow(1))
+        view[8] = 0
+        assertEquals(92, memory.loadByte(8))
+        store.cancel()
+    }
+
+    @Test
     fun guestAndHostGrowthConsumeOneBudgetAndFailedGrowsLeaveStorageIntact(): Unit = runBlocking {
         val store = store()
         val first = Instance(store, grow, ResolvedImports())
@@ -53,7 +100,7 @@ class StorageBudgetTest {
         assertEquals(StorageStats(2, 2, 2, 2, 2), store.storageStats())
         assertEquals(listOf(Value.I32(1)), first.invokeFunction(0))
         assertEquals(listOf(Value.I32(1)), second.invokeFunction(1))
-        val buffer = second.memories.single().data()
+        val buffer = second.memories.single().borrowBytes()
         buffer[0] = 77
         assertEquals(listOf(Value.I32(-1)), second.invokeFunction(0))
         assertEquals(listOf(Value.I32(-1)), first.invokeFunction(1))
@@ -61,7 +108,7 @@ class StorageBudgetTest {
         assertEquals(-1, first.tables.single().grow(1, Value.NULL_FUNC))
         assertEquals(1, second.memories.single().grow(0))
         assertEquals(1, first.tables.single().grow(0, Value.NULL_FUNC))
-        assertSame(buffer, second.memories.single().data())
+        assertSame(buffer, second.memories.single().borrowBytes())
         assertEquals(77, second.memories.single().loadByte(0))
         assertEquals(StorageStats(2, 3, 2, 3, 3), store.storageStats())
         assertEquals(3L * MemoryInstance.PAGE_SIZE, store.storageStats().memoryBytes)

@@ -11,8 +11,11 @@ public data class StorageStats(
     public val tableElements: Long,
     /** Backing array slots including spare capacity for future grows. */
     public val tableCapacity: Long,
+    /** Backing pages, including unused zeroed pages retained after growth. */
+    public val memoryCapacityPages: Long = memoryPages,
 ) {
     public val memoryBytes: Long get() = memoryPages * MemoryInstance.PAGE_SIZE
+    public val memoryCapacityBytes: Long get() = memoryCapacityPages * MemoryInstance.PAGE_SIZE
 }
 
 /** Space available for the incoming snapshot after replacing the target's unique bindings. */
@@ -28,6 +31,7 @@ internal class StorageBudget(limits: ExecutionLimits) {
     private val elementLimit = limits.maxTableElements
     private var memories = 0
     private var pages = 0L
+    private var memoryCapacity = 0L
     private var tables = 0
     private var elements = 0L
     private var capacity = 0L
@@ -36,7 +40,7 @@ internal class StorageBudget(limits: ExecutionLimits) {
     var revision = 0L
         private set
 
-    fun stats(): StorageStats = StorageStats(memories, pages, tables, elements, capacity)
+    fun stats(): StorageStats = StorageStats(memories, pages, tables, elements, capacity, memoryCapacity)
 
     /** Check every declaration before allocating the first local backing array. */
     fun preflight(module: Module, imports: ResolvedImports) {
@@ -77,6 +81,7 @@ internal class StorageBudget(limits: ExecutionLimits) {
             memory.budget = this
             memories++
             pages += memory.sizeInPages.toLong()
+            memoryCapacity += memory.capacityPages
         }
         for (table in instance.tables) {
             if (table.budget === this) continue
@@ -95,6 +100,7 @@ internal class StorageBudget(limits: ExecutionLimits) {
             memory.budget = null
             memories--
             pages -= memory.sizeInPages.toLong()
+            memoryCapacity -= memory.capacityPages
         }
         for (table in instance.tables) {
             table.budget = null
@@ -105,11 +111,12 @@ internal class StorageBudget(limits: ExecutionLimits) {
         revision++
     }
 
-    fun canGrowMemory(delta: Int): Boolean = !restoring && delta <= pageLimit - pages
+    fun availableMemoryPages(): Long = if (restoring) 0 else pageLimit - pages
     fun availableTableElements(): Long = if (restoring) 0 else elementLimit - elements
 
-    fun resizeMemory(delta: Long) {
+    fun resizeMemory(delta: Int, capacityDelta: Int) {
         pages += delta
+        memoryCapacity += capacityDelta
         revision++
     }
 
