@@ -7,6 +7,8 @@ import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
+import io.heapy.kwasm.binary.Import
+import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.Block
 import io.heapy.kwasm.binary.Instr.Br
@@ -27,7 +29,10 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.ir.ExecutableBody
+import io.heapy.kwasm.ir.I32Op
 import io.heapy.kwasm.ir.branchTarget
+import io.heapy.kwasm.ir.planI32Body
 import io.heapy.kwasm.ir.sourcePosition
 import io.heapy.kwasm.ir.visitStackMaps
 import kotlin.random.Random
@@ -35,6 +40,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -45,6 +51,66 @@ import kotlinx.coroutines.withTimeout
 
 class I32ProgramTest {
     private val observed = StoreConfig(listener = object : ExecutionListener {})
+
+    @Test
+    fun aPlanCanBeLoweredFromAnImportedMemoryDeclarationBeforeLinking() {
+        val module = ModuleBuilder().apply {
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            imports += Import("host", "data", ImportDesc.Memory(MemoryType(Limits(1u, null))))
+            functions += Function(0, emptyList(), buildList {
+                add(I32Const(8))
+                add(Instr.Load(0x28, 2, 0u))
+                repeat(9) {
+                    add(I32Const(it))
+                    add(Numeric(0x6A))
+                }
+            })
+        }.build(HEADER).also(ModuleValidator::validate)
+        val body = module.functions.single().body as FrozenInstructions
+        fun lower(code: ExecutableBody?) = checkNotNull(
+            module.planI32Body(0, body, ControlKind.Function, code, foldExtraction = false),
+        )
+        val cached = lower(ExecutableBody(body))
+        val lazy = lower(null)
+        assertTrue(cached.readOnlyFunction)
+        assertContentEquals(cached.code, lazy.code)
+        assertEquals(cached.sites.map { it.pc }, lazy.sites.map { it.pc })
+        val sites = cached.sites.map { sourcePosition(0, it.scope.body, it.pc) }
+        module.visitStackMaps(sites) { index, map ->
+            assertEquals(sites[index], map.position)
+            assertEquals(cached.sites[index].height, map.operands.size)
+        }
+    }
+
+    @Test
+    fun recursiveProgramsShareOneWorkspaceAndPublishBeforeReentry(): Unit = runBlocking {
+        val store = Store()
+        val guests = List(96) { Instance(store, recursive(), ResolvedImports()) }
+        val scratch = store.code.i32
+        assertEquals(0, scratch.scratchWords)
+        guests.first().run(2, 5)
+        val slots = scratch.slots
+        val callers = scratch.callers
+        val wordsPerPlan = scratch.usedWords - scratch.scratchWords
+        assertTrue(wordsPerPlan > 0 && slots.isNotEmpty() && callers.isNotEmpty())
+        fun expected(n: Int, x: Int) = listOf(Value.I32((n + 1) * (2 * x + n) / 2))
+        for ((index, guest) in guests.withIndex()) {
+            assertEquals(expected(6, index), guest.run(6, index))
+        }
+        assertEquals(guests.size, scratch.programs)
+        assertEquals(wordsPerPlan * guests.size + slots.size + callers.size, scratch.usedWords)
+        assertTrue(scratch.usedWords <= MAX_I32_PLAN_WORDS_PER_STORE)
+        val stats = store.codeCacheStats()
+        assertEquals(wordsPerPlan * guests.size * Int.SIZE_BYTES, stats.i32CodeBytes)
+        assertEquals((slots.size + callers.size) * Int.SIZE_BYTES, stats.i32ScratchBytes)
+        // The next recursive call after an exit reuses the slots just materialized as guest frames.
+        val depth = callers.size + 5
+        assertEquals(expected(depth, 7), guests.last().run(depth, 7))
+        assertEquals(expected(4, -17), guests.first().run(4, -17))
+        assertSame(slots, scratch.slots)
+        assertSame(callers, scratch.callers)
+        store.cancel()
+    }
 
     @Test
     fun specializationUsesNormalizedOpcodesAndStopsAtTrappingOperators(): Unit = runBlocking {
@@ -1185,7 +1251,7 @@ class I32ProgramTest {
             assertEquals(513, stats.plannedBodies)
             assertEquals(513, stats.i32Candidates)
             assertEquals(1, stats.i32Programs)
-            assertTrue(stats.i32ProgramAndScratchBytes in 1..MAX_I32_PLAN_WORDS_PER_STORE * Int.SIZE_BYTES)
+            assertTrue(stats.i32CodeBytes + stats.i32ScratchBytes in 1..MAX_I32_PLAN_WORDS_PER_STORE * Int.SIZE_BYTES)
         }
     }
 
@@ -1252,7 +1318,7 @@ class I32ProgramTest {
             assertEquals(listOf(Value.I32(26)), last.run(2))
             assertEquals(listOf(Value.I32(4)), short.run(2))
             assertEquals(listOf(Value.I32(10)), first.run(2))
-            assertEquals(2 * words, store.code.i32.usedWords)
+            assertEquals(2 * words - store.code.i32.scratchWords, store.code.i32.usedWords)
         }
     }
 
@@ -1373,7 +1439,7 @@ class I32ProgramTest {
                         assertEquals(ordinary.store.meter.remaining, fast.store.meter.remaining)
                     }
                     // Eight rows, two locals, three operands and a return address.
-                    if (interval == 16_384) assertEquals(8 * I32Op.WIDTH + 6, fast.store.code.i32.usedWords)
+                    if (interval == 16_384) assertEquals(8 * I32Op.WIDTH + 5, fast.store.code.i32.usedWords)
                 }
                 val limit = StoreConfig(limits = ExecutionLimits(maxValueStackSlots = 2))
                 val trap = assertFailsWith<ExecutionTrap> { instance(module, limit).run(3, 5) }

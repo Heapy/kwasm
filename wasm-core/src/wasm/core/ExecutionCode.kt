@@ -5,6 +5,7 @@ import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.Fusion
+import io.heapy.kwasm.ir.I32Plan
 
 /** Counts and primitive array payload sizes. All caches are local to one [Store]. */
 @ExperimentalKwasmApi
@@ -15,14 +16,15 @@ public data class CodeCacheStats(
     public val irBytes: Int,
     public val i32Candidates: Int,
     public val i32Programs: Int,
-    public val i32ProgramAndScratchBytes: Int,
+    public val i32CodeBytes: Int,
+    public val i32ScratchBytes: Int,
 )
 
 /** Store-local decisions. Ineligible bodies need no extra cache entries. */
 internal class BodyPlan(val id: BodyId?, val ir: ExecutableBody?) {
     val fusions: ByteArray? = ir?.let { Fusion.plan(it, USE_TWO_SLOT_I32_EXPRESSION_PLAN) }
     var checkedI32 = false
-    var i32: I32Program? = null
+    var i32: I32Plan? = null
 }
 
 internal class IrBudget(
@@ -93,7 +95,8 @@ internal class ExecutionCode(
         irBytes = irInstructions * Long.SIZE_BYTES,
         i32Candidates = i32.attempts,
         i32Programs = i32.programs,
-        i32ProgramAndScratchBytes = i32.usedWords * Int.SIZE_BYTES,
+        i32CodeBytes = i32.codeWords * Int.SIZE_BYTES,
+        i32ScratchBytes = i32.scratchWords * Int.SIZE_BYTES,
     )
 
     fun planFor(body: List<Instr>): BodyPlan {

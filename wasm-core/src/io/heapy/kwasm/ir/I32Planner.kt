@@ -1,131 +1,48 @@
-package io.heapy.kwasm
+package io.heapy.kwasm.ir
 
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.ControlKind
+import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.numericOperator
-import io.heapy.kwasm.ir.ExecutableBody
-import io.heapy.kwasm.ir.IrInstruction
-import io.heapy.kwasm.ir.operation
-
-/**
- * A bounded plan for closed i32 functions and individual loops. Operands have fixed
- * slots relative to the frame, so a group of producers, an arithmetic operation
- * and a local assignment can run without intermediate stack traffic.
- *
- * Each group starts at a Wasm instruction boundary. [I32Site] maps it back
- * to the interpreter. Trailing exit rows point back to the original group.
- */
-internal class I32Scope(
-    val body: List<Instr>,
-    val parent: I32Scope?,
-    val enteredAt: Int,
-    val kind: ControlKind,
-    val base: Int,
-    val results: Int,
-)
-
-internal class I32Site(val scope: I32Scope, val pc: Int, val height: Int) {
-    // Cost on entry by fallthrough, before any part of a fused row.
-    var offset = 0
-}
-
-/**
- * The high bits hold a source count during planning. The final code uses
- * them for signed checkpoint adjustments on control transfers. Next are the
- * destination and two operands. A conditional binary row repurposes the
- * destination for its jump target. Other branches carry it in the last word.
- * A nonzero destination on IF_TRUE marks a tee condition in a local slot.
- * On END_LOOP it holds the one-based index of an escaping branch.
- * On RETURN it holds a fused binary opcode, or zero to return a slot.
- * A conditional RETURN also records the slot read by the taken branch.
- * A binary immediate normally has one input slot. For a pair its upper
- * bytes encode the inner slot and opcode. The last word is the constant.
- * EXTRACT packs a five-bit unsigned shift above the input slot and keeps
- * the full 32-bit mask in the last word.
- * Loads pack the address slot above their one-byte Wasm opcode. A call may
- * pack a nontrapping argument operation above its left operand slot.
- */
-internal object I32Op {
-    const val MOVE = 0
-    const val CONST = 1
-    const val CALL = 2
-    const val RETURN = 3
-    const val JUMP = 4
-    const val IF_TRUE = 5
-    const val IF_FALSE = 6
-    const val LOAD = 7
-    const val ENTER = 8
-    const val STORE = 9
-    const val SELECT = 10
-    const val EQZ = 11
-    const val TABLE = 12
-    const val END_LOOP = 13
-    const val EXTRACT = 14
-
-    // Arithmetic rows retain their one-byte Wasm opcode.
-    const val IMMEDIATE = 0x100
-    const val BRANCH = 0x200
-    const val COST_SHIFT = 10
-    const val WIDTH = 4
-}
 
 private const val MAX_INSTRUCTIONS = 1024
 private const val MAX_NESTING = 32
 private const val MAX_LOCAL_LOOKBACK = 8
 private const val MAX_SLOTS = 128
-private const val MAX_DEPTH = 128
 private const val MIN_STRAIGHT_LINE_LENGTH = 16
-internal const val MAX_I32_PLAN_WORDS_PER_STORE = 32 * 1024
 
-/**
- * A frozen function or loop has one static signature and one plan per store.
- * Programs read memory and locals from the current frame. The store serializes
- * access to their scratch space across all instances of that module.
- */
-internal class I32Specializer {
-    var usedWords: Int = 0
-        private set
-    var attempts: Int = 0
-        private set
-    var programs: Int = 0
-        private set
-
-    fun plan(frame: GuestCallFrame, control: GuestControlFrame): I32Program? {
-        val plan = control.bodyPlan
-        if (plan === EMPTY_BODY_PLAN || plan.checkedI32) return plan.i32
-        plan.checkedI32 = true
-        val remaining = MAX_I32_PLAN_WORDS_PER_STORE - usedWords
-        if (remaining <= 0) return null
-        attempts++
-        val program = planI32Body(frame, control) ?: return null
-        if (program.storageWords > remaining) return null
-        usedWords += program.storageWords
-        programs++
-        plan.i32 = program
-        return program
+/** Lower a validated function or a zero-arity loop without an instance, execution stack or store. */
+internal fun Module.planI32Body(
+    functionIndex: Int,
+    body: List<Instr>,
+    kind: ControlKind,
+    code: ExecutableBody?,
+    foldExtraction: Boolean,
+): I32Plan? {
+    if (body.size > MAX_INSTRUCTIONS) return null
+    val loop = kind == ControlKind.Loop
+    if (!loop) {
+        if (kind != ControlKind.Function) return null
+        if (body.size < MIN_STRAIGHT_LINE_LENGTH && body.indices.none { body[it].mayContainLoopOrCall() }) return null
     }
+    val index = functionIndex - importedFunctionCount
+    val function = localFunctions.getOrNull(index) ?: return null
+    val type = localFunctions.type(index)
+    val localCount = type.params.size + function.locals.size
+    if (localCount > MAX_SLOTS || !loop && type.results.singleOrNull() != ValType.I32) return null
+    if (type.params.any { it != ValType.I32 } || function.locals.any { it != ValType.I32 }) return null
+    val root = I32Scope(body, null, 0, kind, 0, if (loop) 0 else 1)
+    return I32Planner(functionIndex, type.params.size, localCount, loop, code, foldExtraction).build(root, this)
 }
 
-private fun planI32Body(frame: GuestCallFrame, control: GuestControlFrame): I32Program? {
-    val type = frame.type
-    if (frame.localCount > MAX_SLOTS || control.body.size > MAX_INSTRUCTIONS) return null
-    val loop = control.kind == ControlKind.Loop
-    if (!loop && type.results.singleOrNull() != ValType.I32) return null
-    if (!loop && control.body.size < MIN_STRAIGHT_LINE_LENGTH && control.body.none { it.mayContainLoopOrCall() }) {
-        return null
-    }
-    if (type.params.any { it != ValType.I32 }) return null
-    val instance = frame.instance
-    val localIndex = frame.functionIndex - instance.module.importedFunctionCount
-    val function = instance.module.functions.getOrNull(localIndex) ?: return null
-    if (function.locals.any { it != ValType.I32 }) return null
-    val root = I32Scope(control.body, null, 0, control.kind, 0, control.resultCount)
-    return I32Planner(
-        frame.functionIndex, type.params.size, frame.localCount, loop, control.bodyPlan.ir,
-    ).build(root, instance)
+private fun Module.firstMemoryIs32Bit(): Boolean {
+    val memory = if (importedMemoryCount == 0) memories.firstOrNull()?.type
+    else imports.firstNotNullOf { (it.desc as? ImportDesc.Memory)?.type }
+    return memory?.limits?.indexType == IndexType.I32
 }
 
 private fun Instr.mayContainLoopOrCall(): Boolean =
@@ -137,6 +54,7 @@ private class I32Planner(
     val locals: Int,
     val loopRoot: Boolean,
     private val rootCode: ExecutableBody?,
+    private val foldExtraction: Boolean,
 ) {
     // Lookahead must not cache speculative children or charge the store for a rejected plan.
     private operator fun I32Scope.get(pc: Int): IrInstruction {
@@ -147,13 +65,17 @@ private class I32Planner(
 
     private class Label(val arity: Int, var address: Int = -1)
     private class Row(
-        val site: I32Site,
+        val scope: I32Scope,
+        val pc: Int,
+        val height: Int,
         val operation: Int,
         val destination: Int,
         val left: Int,
         val right: Int,
         val target: Label?,
-    )
+    ) {
+        var offset = 0
+    }
 
     // An isolated loop can jump to an enclosing label it does not own.
     // The branch can stay in the plan until the edge is actually taken.
@@ -174,15 +96,10 @@ private class I32Planner(
     private val tables = mutableListOf<List<Label>>()
     private var targets = 0
 
-    fun build(root: I32Scope, instance: Instance): I32Program? {
+    fun build(root: I32Scope, module: Module): I32Plan? {
         if (!body(root) || (!recursive && !loop && instructions < MIN_STRAIGHT_LINE_LENGTH)) return null
-        if (usesMemory && instance.memories.firstOrNull()?.indexType != IndexType.I32) return null
+        if (usesMemory && !module.firstMemoryIs32Bit()) return null
         if (height != root.results || peak < 1 || locals + peak > MAX_SLOTS) return null
-        val limits = instance.store.config.limits
-        // Reserve the unfused operand peak for every active frame. The
-        // executor tightens this bound for values already on the stack.
-        val depth = minOf(if (recursive) MAX_DEPTH else 1, limits.maxFrames, limits.maxValueStackSlots / peak)
-        if (depth == 0) return null
         emit(root, root.body.size, if (loopRoot) I32Op.END_LOOP else I32Op.RETURN, left = locals, cost = 0)
         // A path's exact cost at a row is its static fallthrough offset plus
         // a running correction for taken branches. Calls reset the budget,
@@ -193,7 +110,7 @@ private class I32Planner(
             if (row.target === outer) exits++
             val count = row.operation ushr I32Op.COST_SHIFT
             val call = row.operation and 255 == I32Op.CALL
-            row.site.offset = offset
+            row.offset = offset
             offset = if (call) 0 else offset + count
         }
         // Put side exits after the normal end. The fast path keeps ordinary
@@ -206,7 +123,7 @@ private class I32Planner(
         val pairs = !recursive && !usesMemory
         for ((i, row) in rows.withIndex()) {
             val pos = i * I32Op.WIDTH
-            val after = row.site.offset + (row.operation ushr I32Op.COST_SHIFT)
+            val after = row.offset + (row.operation ushr I32Op.COST_SHIFT)
             val delta = when {
                 // A slow call resumes after computing any fused argument. A
                 // branch into this row must still land before that argument.
@@ -215,7 +132,7 @@ private class I32Planner(
                 row.target == null -> after
                 else -> {
                     val to = row.target.address
-                    (if (to <= i) 0 else after) - rows[to].site.offset
+                    (if (to <= i) 0 else after) - rows[to].offset
                 }
             }
             code[pos] = (row.operation and ((1 shl I32Op.COST_SHIFT) - 1)) or (delta shl I32Op.COST_SHIFT)
@@ -248,9 +165,12 @@ private class I32Planner(
                 joinArithmetic(code, pos, row, rows[i + 1])
             }
         }
-        return I32Program(
-            code, Array(rows.size) { rows[it].site }, parameters, locals, locals + peak, depth,
-            instance.store.config.checkpointInterval, instructions, usesMemory, recursive,
+        val sites = Array(rows.size) { i ->
+            val row = rows[i]
+            I32Site(row.scope, row.pc, row.height, row.offset)
+        }
+        return I32Plan(
+            code, sites, parameters, locals, locals + peak, instructions, usesMemory, recursive,
             Array(tables.size) { i -> IntArray(tables[i].size) { j -> tables[i][j].address } },
         )
     }
@@ -260,7 +180,7 @@ private class I32Planner(
     private fun joinArithmetic(code: IntArray, pos: Int, first: Row, second: Row) {
         val inner = first.operation and 255
         val outer = second.operation and 255
-        if (first.site.scope !== second.site.scope || second.target != null ||
+        if (first.scope !== second.scope || second.target != null ||
             !inner.isPureBinary() || !outer.isPureBinary()
         ) return
         val operands = if (first.operation and I32Op.IMMEDIATE != 0) {
@@ -289,13 +209,13 @@ private class I32Planner(
     private fun joinExtraction(scope: I32Scope, pc: Int, dest: Int, left: Int, mask: Int, cost: Int): Boolean {
         val shift = rows.lastOrNull() ?: return false
         val length = shift.operation ushr I32Op.COST_SHIFT
-        if (shift.site.scope !== scope || shift.site.pc + length != pc ||
+        if (shift.scope !== scope || shift.pc + length != pc ||
             shift.operation != (0x76 or I32Op.IMMEDIATE or (length shl I32Op.COST_SHIFT)) ||
             left < locals || shift.destination != left
         ) return false
         val input = ((shift.right and 31) shl 8) or shift.left
         val operation = I32Op.EXTRACT or ((length + cost) shl I32Op.COST_SHIFT)
-        rows[rows.lastIndex] = Row(shift.site, operation, dest, input, mask, null)
+        rows[rows.lastIndex] = Row(shift.scope, shift.pc, shift.height, operation, dest, input, mask, null)
         return true
     }
 
@@ -309,7 +229,7 @@ private class I32Planner(
         target: Label? = null,
         cost: Int = 1,
     ) {
-        if (USE_I32_BIT_EXTRACTION && op == (0x71 or I32Op.IMMEDIATE) &&
+        if (foldExtraction && op == (0x71 or I32Op.IMMEDIATE) &&
             joinExtraction(scope, pc, dest, left, right, cost)
         ) return
         // A block has no entry edge other than fallthrough. Charge its entry
@@ -318,9 +238,11 @@ private class I32Planner(
             op != I32Op.CALL && rows.lastOrNull()?.operation?.and(255) == I32Op.ENTER
         // List.removeLast() would require Android API 35 with a recent compile SDK.
         val entry = if (mergeEntry) rows.removeAt(rows.lastIndex) else null
-        val site = entry?.site ?: I32Site(scope, pc, height)
         val total = cost + ((entry?.operation ?: 0) ushr I32Op.COST_SHIFT)
-        rows += Row(site, op or (total shl I32Op.COST_SHIFT), dest, left, right, target)
+        rows += Row(
+            entry?.scope ?: scope, entry?.pc ?: pc, entry?.height ?: height,
+            op or (total shl I32Op.COST_SHIFT), dest, left, right, target,
+        )
     }
 
     private fun body(scope: I32Scope): Boolean {
@@ -468,7 +390,7 @@ private class I32Planner(
      */
     private fun fuseIfCondition(scope: I32Scope, otherwise: Label): Boolean {
         val row = rows.lastOrNull() ?: return false
-        if (row.site.scope !== scope || row.target != null || row.destination != locals + height - 1) return false
+        if (row.scope !== scope || row.target != null || row.destination != locals + height - 1) return false
         val op = row.operation and 255
         val inverse = when (op) {
             0x46, 0x47 -> op xor 1 // eq and ne
@@ -477,7 +399,9 @@ private class I32Planner(
         }
         val count = (row.operation ushr I32Op.COST_SHIFT) + 1
         val branch = inverse or I32Op.BRANCH or (row.operation and I32Op.IMMEDIATE)
-        rows[rows.lastIndex] = Row(row.site, branch or (count shl I32Op.COST_SHIFT), 0, row.left, row.right, otherwise)
+        rows[rows.lastIndex] = Row(
+            row.scope, row.pc, row.height, branch or (count shl I32Op.COST_SHIFT), 0, row.left, row.right, otherwise,
+        )
         return true
     }
 
@@ -545,7 +469,7 @@ private class I32Planner(
     private fun takeLeftLocal(scope: I32Scope, slot: Int): Int? {
         for (i in rows.lastIndex downTo maxOf(0, rows.size - MAX_LOCAL_LOOKBACK)) {
             val row = rows[i]
-            if (row.site.scope !== scope || row.target != null || row.destination < slot) return null
+            if (row.scope !== scope || row.target != null || row.destination < slot) return null
             val op = row.operation and 255
             if (row.destination == slot) {
                 val cost = row.operation ushr I32Op.COST_SHIFT

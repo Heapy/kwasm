@@ -92,7 +92,7 @@ fuel depend on checkpoints.
 
 ### What the integer workloads measure
 
-The [planner](../wasm-core/src/wasm/core/I32Planner.kt) can turn a bounded
+The [planner](../wasm-core/src/io/heapy/kwasm/ir/I32Planner.kt) can turn a bounded
 `i32` function or loop into a sequence of operations on numbered slots.
 The store caches that plan. A slot is an index in a Kotlin `IntArray`.
 Cache misses, fuel accounting and execution listeners can keep a guest in
@@ -109,7 +109,7 @@ i32.xor
 local.set 0
 ```
 
-The [executor](../wasm-core/src/wasm/core/I32Program.kt) can compute
+The [executor](../wasm-core/src/wasm/core/I32Execution.kt) can compute
 `slot[0] = slot[0] xor slot[1].rotateRight(3)` in one dispatch. Both
 operators are pure and neither can trap. The plan still accounts for the
 original instruction count and the peak of three operands. A pending
