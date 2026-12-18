@@ -68,11 +68,14 @@ to your local Maven repository.
 
 ## API stability
 
-Every public runtime, snapshot, WASI, and bindgen declaration is marked
-`@ExperimentalKwasmApi` until kwasm reaches 1.0. The marker is warning-level
-for the pre-1.0 period: consumers see unstable API usage during compilation
-without an otherwise compatible upgrade becoming a hard compilation failure.
-Opt in at the narrowest practical declaration or file:
+During development we change APIs and snapshot formats whenever this
+improves correctness, simplicity, performance or quality. Pin the runtime
+revision on both ends of a snapshot transfer. There is no migration
+support for snapshots created by earlier formats.
+
+Public runtime, snapshot, WASI and bindgen APIs carry the warning-level
+`@ExperimentalKwasmApi` marker. Opt in at the narrowest practical declaration
+or file.
 
 ```kotlin
 import io.heapy.kwasm.ExperimentalKwasmApi
@@ -210,22 +213,38 @@ suspend fun add(wasmBytes: ByteArray): Int {
             fuelExhaustionPolicy = FuelExhaustionPolicy.Trap,
         ),
     )
-    val instance = Instance.instantiate(store, module)
-
-    val result = withTimeout(1_000) {
-        instance.invoke(
-            exportName = "add",
-            arguments = listOf(Value.I32(20), Value.I32(22)),
-        )
+    try {
+        val instance = Instance.instantiate(store, module)
+        val result = withTimeout(1_000) {
+            instance.runStart()
+            instance.invoke(
+                exportName = "add",
+                arguments = listOf(Value.I32(20), Value.I32(22)),
+            )
+        }
+        return (result.single() as Value.I32).v
+    } finally {
+        store.cancel()
     }
-    return (result.single() as Value.I32).v
 }
 ```
 
-`Module.decode` performs decoding and validation; a returned `Module` is safe
-to share between stores. `Store` owns all mutable state and is confined to one
-executing coroutine. Only its `controller`, exposed through `addFuel` and
-`requestPause`, is intended for cross-dispatcher control.
+`Module.decode` decodes and validates the bytes. For repeated calls, cache
+the decoded module and share it across stores. Use `module.exports` to
+enumerate declarations and `module.export(name)` to look one up before
+instantiation. The module owns a single index of names. Each instance
+resolves them against its own bindings through methods such as
+`instance.exportedFunction(name)` and `instance.exportedMemory(name)`.
+
+Use a separate store for each independent request or plugin lifetime.
+A store is confined to one executing coroutine. Use `addFuel` and
+`requestPause` for cross-dispatcher control. Cancel the store when its
+work ends, including on failure.
+
+On a fresh instance call `runStart()` once before invoking exports. It
+runs the optional Wasm start section. A WASI command also has a separate
+`_start` export. When restoring a parked invocation, use `resume()`
+directly so initialization and earlier effects are not repeated.
 
 The operand stack and local stack each default to 1,048,576 slots.
 `maxLocalStackSlots` counts parameters and declared locals across all live
@@ -336,13 +355,16 @@ suspend fun runWasi(wasmBytes: ByteArray): Pair<UInt, String> {
             standardOutput = stdout,
         ),
     )
-    val instance = wasi.instantiate(Store(), Module.decode(wasmBytes))
-
+    val store = Store()
     val exitCode = try {
+        val instance = wasi.instantiate(store, Module.decode(wasmBytes))
+        instance.runStart()
         instance.invoke("_start")
         0u
     } catch (exit: WasiProcessExit) {
         exit.exitCode
+    } finally {
+        store.cancel()
     }
     return exitCode to stdout.text()
 }

@@ -8,22 +8,66 @@ import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
+import io.heapy.kwasm.binary.Global
+import io.heapy.kwasm.binary.GlobalType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.Block
 import io.heapy.kwasm.binary.Instr.BrTable
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.RawImmediate
+import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
+import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.ValType
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class ModuleImmutabilityTest {
+    @Test
+    fun exportNamesAreSharedButResolveToEachInstancesOwnState() {
+        val builder = ModuleBuilder().apply {
+            globals += Global(GlobalType(ValType.I32, Mutability.VAR), listOf(I32Const(7)))
+            exports += Export("counter", ExportDesc.Global(0))
+        }
+        val module = builder.build(WASM_HEADER).also(ModuleValidator::validate)
+        builder.exports.clear()
+        val first = Instance(module)
+        val second = Instance(module)
+        try {
+            assertNull(module.export("missing"))
+            assertSame(module.exports.single(), module.export("counter"))
+            assertSame(module.export("counter"), first.export("counter"))
+            assertSame(first.export("counter"), second.export("counter"))
+            first.exportedGlobal("counter")!!.set(Value.I32(42))
+            assertEquals(Value.I32(42), first.globals.single().value)
+            assertEquals(Value.I32(7), second.exportedGlobal("counter")!!.value)
+        } finally {
+            first.store.cancel()
+            second.store.cancel()
+        }
+    }
+
+    @Test
+    fun exportIndexDoesNotHideDuplicateDeclarations() {
+        val module = ModuleBuilder().apply {
+            globals += Global(GlobalType(ValType.I32, Mutability.CONST), listOf(I32Const(7)))
+            val export = Export("repeated", ExportDesc.Global(0))
+            exports += export
+            exports += export
+        }.build(WASM_HEADER)
+        val error = assertFailsWith<InvalidModule> { ModuleValidator.validate(module) }
+        assertTrue(error.message.orEmpty().contains("duplicate export name 'repeated'"))
+    }
+
     @Test
     fun validatedModuleDeeplyOwnsBodiesTypesAndArrayImmediates(): Unit = runBlocking {
         val parameters = mutableListOf<ValType>()

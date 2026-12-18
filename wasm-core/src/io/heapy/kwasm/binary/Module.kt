@@ -66,6 +66,13 @@ public class Module internal constructor(
     }.frozen()
     public val tags: List<Tag> = tags.frozen()
     public val exports: List<Export> = exports.frozen()
+
+    private val exportsByName = if (this.exports.isEmpty()) emptyMap() else this.exports.associateBy { it.name }
+    internal val hasDuplicateExportNames: Boolean get() = exportsByName.size != exports.size
+
+    /** Look up the declaration. Each instance resolves its index against its own state. */
+    public fun export(name: String): Export? = exportsByName[name]
+
     public val elementSegments: List<ElementSegment> =
         elementSegments.map(::freezeElementSegment).frozen()
     public val dataSegments: List<DataSegment> =

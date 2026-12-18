@@ -158,8 +158,8 @@ public class TckLinker {
 }
 
 private fun Instance.asRegisteredModule(): TckRegisteredModule {
-    val external = exportsByName.mapValues { (_, export) ->
-        when (val description = export.desc) {
+    val external = module.exports.associate { export ->
+        export.name to when (val description = export.desc) {
             is ExportDesc.Function -> TckExtern.Function(
                 type = functionType(description.index),
                 guestAddress = GuestFunctionAddress(this, description.index),

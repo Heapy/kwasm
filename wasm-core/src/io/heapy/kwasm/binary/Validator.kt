@@ -438,9 +438,11 @@ private class Validator(
     }
 
     private fun validateExports() {
-        val names = mutableSetOf<String>()
+        // The module already indexed every name. Only an invalid input needs
+        // another set to identify the first duplicate in declaration order.
+        val names = if (module.hasDuplicateExportNames) mutableSetOf<String>() else null
         module.exports.forEach { export ->
-            if (!names.add(export.name)) invalid("duplicate export name '${export.name}'")
+            if (names != null && !names.add(export.name)) invalid("duplicate export name '${export.name}'")
             when (val desc = export.desc) {
                 is ExportDesc.Function -> requireIndex(desc.index, functionCount, "function export '${export.name}'")
                 is ExportDesc.Table -> requireIndex(desc.index, tableTypes.size, "table export '${export.name}'")

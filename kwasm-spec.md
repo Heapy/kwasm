@@ -101,7 +101,7 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 ### 4.3 Core object model
 
-- `Module` — immutable, validated, thread-safe, shareable across stores. Produced by `Module.decode(bytes)`.
+- `Module` — immutable, validated, thread-safe, shareable across stores. Produced by `Module.decode(bytes)`. The module indexes export declarations once. Each instance resolves those indices against its own bindings.
 - `Store` — owns all runtime state (memories, tables, globals, GC heap, fuel). **Not** thread-safe; confined to one coroutine at a time.
 - `Instance` — instantiated module inside a store; exposes typed export lookup.
 - `Machine` — the execution engine interface (v1: the suspendable interpreter; the seam where alternative backends could plug in later).

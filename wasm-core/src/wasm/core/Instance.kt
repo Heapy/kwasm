@@ -99,9 +99,6 @@ public class Instance(
         )
     }
 
-    /** Exports indexed by name. */
-    public val exportsByName: Map<String, Export> = module.exports.associateBy { it.name }
-
     init {
         try {
             initializeGlobals()
@@ -350,30 +347,30 @@ public class Instance(
     }
 
     /** Resolve an export by name, or null if absent. */
-    public fun export(name: String): Export? = exportsByName[name]
+    public fun export(name: String): Export? = module.export(name)
 
     public fun exportedFunction(name: String): ExportedFunction? {
-        val function = (exportsByName[name]?.desc as? ExportDesc.Function) ?: return null
+        val function = (export(name)?.desc as? ExportDesc.Function) ?: return null
         return ExportedFunction(functionType(function.index), this, function.index)
     }
 
     public fun exportedMemory(name: String): MemoryInstance? =
-        (exportsByName[name]?.desc as? ExportDesc.Memory)?.let { memories[it.index] }
+        (export(name)?.desc as? ExportDesc.Memory)?.let { memories[it.index] }
 
     public fun exportedTable(name: String): TableInstance? =
-        (exportsByName[name]?.desc as? ExportDesc.Table)?.let { tables[it.index] }
+        (export(name)?.desc as? ExportDesc.Table)?.let { tables[it.index] }
 
     public fun exportedGlobal(name: String): GlobalInstance? =
-        (exportsByName[name]?.desc as? ExportDesc.Global)?.let { globals[it.index] }
+        (export(name)?.desc as? ExportDesc.Global)?.let { globals[it.index] }
 
     public fun exportedTag(name: String): TagInstance? =
-        (exportsByName[name]?.desc as? ExportDesc.Tag)?.let { tags[it.index] }
+        (export(name)?.desc as? ExportDesc.Tag)?.let { tags[it.index] }
 
     public suspend fun invoke(
         exportName: String,
         arguments: List<Value> = emptyList(),
     ): List<Value> {
-        val export = exportsByName[exportName]
+        val export = export(exportName)
             ?: throw LinkException("unknown export '$exportName'")
         val function = export.desc as? ExportDesc.Function
             ?: throw LinkException("export '$exportName' is not a function")
