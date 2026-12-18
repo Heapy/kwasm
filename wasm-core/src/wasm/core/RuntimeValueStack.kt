@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.FrozenList
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
 
@@ -497,7 +498,7 @@ internal fun RuntimeValueStack.takeTop(count: Int): List<Value> {
     // Materialize the suffix in order. Repeated front insertion shifts
     // all earlier arguments on every pop for wide host calls and throws.
     val base = size - count
-    val values = toList(base, count)
+    val values = FrozenList(count) { get(base + it) }
     truncate(base)
     return values
 }

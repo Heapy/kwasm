@@ -1,12 +1,12 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.BlockType
-import io.heapy.kwasm.binary.CatchClause
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.IrInstruction
+import io.heapy.kwasm.ir.lower
 import io.heapy.kwasm.ir.operation
 import io.heapy.kwasm.ir.requiresCallCheckpoint
 
@@ -62,11 +62,7 @@ internal object Interpreter {
                 store.checkpoint(handleFuel = false, listenerAlreadyNotified = true, pendingInstruction = true)
             }
             control.pc++
-            try {
-                executeInstruction(store, frame, instruction)
-            } catch (thrown: GuestThrown) {
-                if (!handleGuestException(store, thrown.exception)) throw UncaughtWasmException(thrown.exception)
-            }
+            executeInstruction(store, frame, instruction)
             if (store.config.canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
             store.stack.ensureValueLimit()
         }
@@ -195,6 +191,11 @@ internal object Interpreter {
                     // A tail call can immediately reuse both the frame and the control.
                     return if (instance.prepareCall(op)) DispatchExit.HostImport else DispatchExit.Redispatch
                 }
+                if (op.opcode in 0x08..0x0A) {
+                    // A legacy catch replaces the current body's code without changing its control.
+                    return if (dispatchGuestException(store, frame, op)) DispatchExit.AfterInstruction
+                    else DispatchExit.Redispatch
+                }
                 if (executeIrControl(store, frame, op, body, pc)) return DispatchExit.AfterInstruction
                 if (store.stack.left(frame, control)) return DispatchExit.Redispatch
                 pc = control.pc
@@ -274,7 +275,7 @@ internal object Interpreter {
     ): Boolean {
         val stack = store.stack.values
         when (op.opcode) {
-            in 0x02..0x04 -> enterBlock(frame, stack, body[pc])
+            in 0x02..0x04, 0x06, 0x1F -> enterBlock(frame, stack, body[pc])
             0x0C -> return branch(store, frame, op.immediate)
             0x0D -> return stack.removeLastI32() != 0 && branch(store, frame, op.immediate)
             0x0E -> return branch(store, frame, (body[pc] as BrTable).depthFor(stack.removeLastI32()))
@@ -294,6 +295,10 @@ internal object Interpreter {
                 frame, stack, ControlKind.If, instruction.blockType,
                 if (stack.removeLastI32() != 0) instruction.thenBody else instruction.elseBody,
             )
+            is ExceptionBlock -> pushControl(
+                frame, stack, if (instruction is TryTable) ControlKind.TryTable else ControlKind.LegacyTry,
+                instruction.blockType, instruction.body, instruction,
+            )
             else -> error("invalid block")
         }
     }
@@ -312,27 +317,7 @@ internal object Interpreter {
         val instance = frame.instance
         val stack = store.stack.values
         when (instruction) {
-            is Block, is Loop, is If -> enterBlock(frame, stack, instruction)
-            is TryTable -> pushControl(
-                frame,
-                stack,
-                ControlKind.TryTable,
-                instruction.blockType,
-                instruction.body,
-                GuestExceptionHandler.Standard(instruction.catches),
-            )
-            is LegacyTry -> pushControl(
-                frame,
-                stack,
-                ControlKind.LegacyTry,
-                instruction.blockType,
-                instruction.body,
-                GuestExceptionHandler.Legacy(
-                    instruction.catches,
-                    instruction.catchAll,
-                    instruction.delegateDepth,
-                ),
-            )
+            is Block, is Loop, is If, is ExceptionBlock -> enterBlock(frame, stack, instruction)
             Else, End, Nop -> Unit
             Unreachable -> throw ExecutionTrap.unreachable()
             Return -> finishFunction(store, frame)
@@ -413,29 +398,10 @@ internal object Interpreter {
                     }
                 }
             }
-            is Throw -> {
-                val tag = instance.tags[instruction.tagIndex]
-                store.gcHeap.reserve(GcHeapCost.exception(tag.type.params.size), instance)
-                val arguments = stack.takeTop(tag.type.params.size)
-                throw GuestThrown(GuestException(tag, arguments, instruction.tagIndex))
-            }
-            ThrowRef -> {
-                val reference = stack.removeLast() as? Value.Ref.Exn ?: throw ExecutionTrap.castFailure()
-                throw GuestThrown(reference.value ?: throw ExecutionTrap.nullReference())
-            }
-            is Rethrow -> {
-                val targetIndex = frame.controls.lastIndex - instruction.depth
-                val exception =
-                    if (instruction.depth >= 0 && targetIndex >= 0) {
-                        frame.controls[targetIndex].caughtException
-                    } else {
-                        null
-                    }
-                    ?: throw ExecutionTrap(
-                        TrapKind.UNREACHABLE_PARENT,
-                        "invalid rethrow depth ${instruction.depth}",
-                    )
-                throw GuestThrown(exception)
+            is Throw, ThrowRef, is Rethrow -> {
+                if (dispatchGuestException(store, frame, lower(instruction))) {
+                    store.checkpoint(handleFuel = false, listenerAlreadyNotified = true)
+                }
             }
             is Gc -> if (instruction.subOpcode in 24..25) {
                 val value = stack.last() as Value.Ref
@@ -470,7 +436,7 @@ internal object Interpreter {
         kind: ControlKind,
         blockType: BlockType,
         body: List<Instr>,
-        exceptionHandler: GuestExceptionHandler? = null,
+        exceptionHandler: Instr.ExceptionBlock? = null,
     ) {
         val signature = when (blockType) {
             BlockType.Empty -> null
@@ -503,175 +469,6 @@ internal object Interpreter {
         }
     }
 
-    private fun branch(store: Store, frame: GuestCallFrame, depth: Int): Boolean {
-        if (depth < 0 || depth >= frame.controls.size) {
-            throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "invalid branch depth $depth")
-        }
-        val targetIndex = frame.controls.lastIndex - depth
-        val target = frame.controls[targetIndex]
-        while (frame.controls.lastIndex > targetIndex) {
-            store.stack.releaseLastControl(frame)
-        }
-        store.stack.values.retainTopAt(target.stackBase, target.labelArity)
-
-        when (target.kind) {
-            ControlKind.Loop -> {
-                target.pc = 0
-                if (store.config.checkpointMode == CheckpointMode.Enabled) {
-                    return store.checkpointRequiresSlowCheckpoint(pendingInstruction = false)
-                }
-            }
-            ControlKind.Function -> finishFunction(store, frame)
-            ControlKind.Block,
-            ControlKind.If,
-            ControlKind.TryTable,
-            ControlKind.LegacyTry,
-            -> store.stack.releaseLastControl(frame)
-        }
-        return false
-    }
-
-    private suspend fun handleGuestException(
-        store: Store,
-        exception: GuestException,
-    ): Boolean {
-        for (frameIndex in store.stack.frames.lastIndex downTo 0) {
-            val frame = store.stack.frames[frameIndex]
-            var maximumControlIndex = frame.controls.lastIndex
-            var controlIndex = maximumControlIndex
-            while (controlIndex >= 0) {
-                if (controlIndex > maximumControlIndex) {
-                    controlIndex--
-                    continue
-                }
-                val control = frame.controls[controlIndex]
-                when (val handler = control.exceptionHandler) {
-                    is GuestExceptionHandler.Standard -> {
-                        val clause = handler.catches.firstOrNull { catch ->
-                            when (catch) {
-                                is CatchClause.Tagged -> frame.instance.tags[catch.tagIndex] === exception.tag
-                                is CatchClause.All -> true
-                            }
-                        }
-                        if (clause != null) {
-                            unwindToHandler(store, frameIndex, controlIndex)
-                            truncate(store.stack.values, control.stackBase)
-                            when (clause) {
-                                is CatchClause.Tagged -> {
-                                    exception.arguments.forEach(store.stack.values::addLast)
-                                    if (clause.withReference) {
-                                        store.stack.values.addLast(Value.Ref.Exn(exception))
-                                    }
-                                    // Catch label indices are relative to the
-                                    // context outside try_table. The handler
-                                    // control is still installed here, so skip
-                                    // it when resolving the encoded depth.
-                                    if (branch(store, frame, clause.depth + 1)) {
-                                        store.checkpoint(
-                                            handleFuel = false,
-                                            listenerAlreadyNotified = true,
-                                        )
-                                    }
-                                }
-                                is CatchClause.All -> {
-                                    if (clause.withReference) {
-                                        store.stack.values.addLast(Value.Ref.Exn(exception))
-                                    }
-                                    if (branch(store, frame, clause.depth + 1)) {
-                                        store.checkpoint(
-                                            handleFuel = false,
-                                            listenerAlreadyNotified = true,
-                                        )
-                                    }
-                                }
-                            }
-                            return true
-                        }
-                    }
-                    is GuestExceptionHandler.Legacy -> {
-                        val matching = handler.catches.firstOrNull {
-                            frame.instance.tags[it.tagIndex] === exception.tag
-                        }
-                        val body = matching?.body ?: handler.catchAll
-                        if (body != null) {
-                            unwindToHandler(store, frameIndex, controlIndex)
-                            truncate(store.stack.values, control.stackBase)
-                            if (matching != null) {
-                                exception.arguments.forEach(store.stack.values::addLast)
-                            }
-                            control.body = body
-                            control.bodyPlan = store.code.planFor(body)
-                            control.pc = 0
-                            control.exceptionHandler = null
-                            control.caughtException = exception
-                            return true
-                        }
-                        if (handler.delegateDepth != null) {
-                            maximumControlIndex =
-                                (controlIndex - handler.delegateDepth - 1).coerceAtMost(controlIndex - 1)
-                        }
-                    }
-                    null -> Unit
-                }
-                controlIndex--
-            }
-        }
-        return false
-    }
-
-    private fun unwindToHandler(
-        store: Store,
-        frameIndex: Int,
-        controlIndex: Int,
-    ) {
-        while (store.stack.frames.lastIndex > frameIndex) {
-            store.stack.releaseLastFrame()
-        }
-        val frame = store.stack.frames.last()
-        while (frame.controls.lastIndex > controlIndex) {
-            store.stack.releaseLastControl(frame)
-        }
-    }
-
-    private fun finishControl(store: Store, frame: GuestCallFrame, control: GuestControlFrame) {
-        if (control.kind == ControlKind.Function) {
-            finishFunction(store, frame)
-        } else {
-            store.stack.values.retainTopAt(control.stackBase, control.resultCount)
-            store.stack.releaseLastControl(frame)
-        }
-    }
-
-    private fun finishFunction(
-        store: Store,
-        frame: GuestCallFrame,
-    ) {
-        val resultCount = frame.type.results.size
-        store.stack.values.retainTopAt(frame.stackBase, resultCount)
-        val removed = store.stack.frames.lastOrNull() === frame
-        if (removed) {
-            store.stack.popFrame()
-        }
-        store.config.listener?.let { listener ->
-            listener.onCallFinished(
-                frame.instance,
-                frame.functionIndex,
-                store.stack.values.toList(frame.stackBase, resultCount),
-            )
-        }
-        if (removed) store.stack.recycleFrame(frame)
-    }
-
-    private fun truncate(stack: RuntimeValueStack, size: Int) {
-        if (size < 0 || size > stack.size) {
-            throw ExecutionTrap(
-                TrapKind.UNREACHABLE_PARENT,
-                "invalid stack height $size for stack of ${stack.size}",
-            )
-        }
-        stack.truncate(size)
-    }
-
     private fun select(stack: RuntimeValueStack) {
         val condition = stack.removeLastI32()
         stack.selectLast(keepFirst = condition != 0)
@@ -702,5 +499,3 @@ internal object Interpreter {
         }
     }
 }
-
-private class GuestThrown(val exception: GuestException) : Exception()

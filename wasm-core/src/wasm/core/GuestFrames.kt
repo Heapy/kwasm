@@ -1,9 +1,7 @@
 package io.heapy.kwasm
 
-import io.heapy.kwasm.binary.CatchClause
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr
-import io.heapy.kwasm.binary.LegacyCatch
 
 internal enum class ControlKind {
     Function,
@@ -14,15 +12,6 @@ internal enum class ControlKind {
     LegacyTry,
 }
 
-internal sealed class GuestExceptionHandler {
-    data class Standard(val catches: List<CatchClause>) : GuestExceptionHandler()
-    data class Legacy(
-        val catches: List<LegacyCatch>,
-        val catchAll: List<Instr>?,
-        val delegateDepth: Int?,
-    ) : GuestExceptionHandler()
-}
-
 internal class GuestControlFrame(
     var kind: ControlKind,
     var body: List<Instr>,
@@ -31,7 +20,7 @@ internal class GuestControlFrame(
     var parameterCount: Int,
     var resultCount: Int,
     var labelArity: Int,
-    var exceptionHandler: GuestExceptionHandler? = null,
+    var exceptionHandler: Instr.ExceptionBlock? = null,
     var caughtException: GuestException? = null,
     var bodyPlan: BodyPlan = EMPTY_BODY_PLAN,
 )

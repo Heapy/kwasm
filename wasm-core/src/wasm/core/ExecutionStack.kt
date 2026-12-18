@@ -33,7 +33,7 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
 
     fun ensureValueLimit() = limits.ensureValueLimit(values.size)
 
-    fun ensureHostResultCapacity(count: Int) = limits.ensureValueLimit(values.size, count)
+    fun ensureResultCapacity(count: Int) = limits.ensureValueLimit(values.size, count)
 
     fun acquireControl(
         kind: ControlKind,
@@ -43,7 +43,7 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
         parameterCount: Int,
         resultCount: Int,
         labelArity: Int,
-        exceptionHandler: GuestExceptionHandler? = null,
+        exceptionHandler: Instr.ExceptionBlock? = null,
         caughtException: GuestException? = null,
     ): GuestControlFrame {
         val bodyPlan = code.planFor(body)

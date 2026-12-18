@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Instr
@@ -35,7 +36,7 @@ class ExecutionStackTest {
         val frame = stack.push(first)
         val root = frame.controls.last()
         val ref = Value.Ref.Func(0, first)
-        root.exceptionHandler = GuestExceptionHandler.Standard(emptyList())
+        root.exceptionHandler = Instr.TryTable(BlockType.Empty, emptyList(), emptyList())
         root.caughtException = GuestException(TagInstance(FuncType(emptyList(), emptyList())), emptyList())
         stack.locals.addLast(ref)
         stack.values.addLast(ref)

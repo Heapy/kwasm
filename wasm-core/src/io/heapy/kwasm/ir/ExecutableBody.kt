@@ -52,7 +52,8 @@ internal value class IrInstruction(val bits: Long) {
 
 private val scalarEffects = IntArray(256) { opcode ->
     when (opcode) {
-        in 0x02..0x04, in 0x0C..0x0F -> CONTROL
+        in 0x02..0x04, 0x06, in 0x0C..0x0F, 0x1F -> CONTROL
+        in 0x08..0x0A -> CONTROL or TRAP
         in 0x10..0x15 -> CONTROL or CALL or TRAP
         in 0x1A..0x1C, in 0x20..0x24, in 0x41..0x44, in 0xD0..0xD3, 0xFC -> 0
         in 0x25..0x26, in 0x28..0x40, 0xD4 -> TRAP
@@ -69,6 +70,7 @@ private fun effects(opcode: Int): Int = when {
 
 internal fun Instr.requiresCallCheckpoint(): Boolean = effects(opcode) and CALL != 0
 private fun Instr.loweredEffects(): Int = when {
+    this is Instr.RawImmediate -> RUNTIME or TRAP
     this is Instr.Bulk -> TRAP
     this is Instr.Gc && subOpcode !in 24..25 -> TRAP
     else -> effects(opcode)
@@ -84,6 +86,8 @@ internal fun lower(instruction: Instr): IrInstruction {
         is Instr.Indexed -> instruction.index
         is Instr.I32Const -> instruction.value
         is Instr.F32Const -> instruction.value.toRawBits()
+        is Instr.Throw -> instruction.tagIndex
+        is Instr.Rethrow -> instruction.depth
         is Instr.Call -> instruction.funcIndex
         is Instr.CallRef -> instruction.typeIndex
         is Instr.CallIndirect -> {

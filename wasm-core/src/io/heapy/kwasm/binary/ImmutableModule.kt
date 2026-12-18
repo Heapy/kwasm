@@ -38,7 +38,11 @@ internal class FrozenList<T> private constructor(private val values: Array<Any?>
     override fun get(index: Int): T = values[index] as T
 }
 
-internal fun <T> Collection<T>.frozen(): List<T> = if (isEmpty()) emptyList() else FrozenList(this)
+internal fun <T> Collection<T>.frozen(): List<T> = when {
+    isEmpty() -> emptyList()
+    this is FrozenList<T> -> this
+    else -> FrozenList(this)
+}
 
 /**
  * A module-local ordinal for tooling and a reference-identity key for runtime caches.

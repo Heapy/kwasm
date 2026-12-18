@@ -55,7 +55,7 @@ internal fun prepareSnapshotControls(
         val parent = controls.lastOrNull()
         val kind: ControlKind
         val body: List<Instr>
-        var handler: GuestExceptionHandler? = null
+        var handler: Instr.ExceptionBlock? = null
         var inCatch = false
         if (parent == null) {
             if (path.isNotEmpty() || control.stackBase != frame.stackBase) invalid("has an invalid function root")
@@ -90,14 +90,14 @@ internal fun prepareSnapshotControls(
                     if (step.branch != RuntimeBodyBranch.Body) invalid("does not select a try_table body")
                     kind = ControlKind.TryTable
                     body = source.body
-                    handler = GuestExceptionHandler.Standard(source.catches)
+                    handler = source
                 }
                 is Instr.LegacyTry -> {
                     kind = ControlKind.LegacyTry
                     inCatch = step.branch != RuntimeBodyBranch.Body
                     body = when (step.branch) {
                         RuntimeBodyBranch.Body -> {
-                            handler = GuestExceptionHandler.Legacy(source.catches, source.catchAll, source.delegateDepth)
+                            handler = source
                             source.body
                         }
                         RuntimeBodyBranch.Catch -> source.catches.getOrNull(step.branchIndex)?.body

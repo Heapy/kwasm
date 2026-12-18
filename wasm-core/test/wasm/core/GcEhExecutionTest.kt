@@ -27,9 +27,89 @@ import io.heapy.kwasm.binary.ValType
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 class GcEhExecutionTest {
+    @Test
+    fun aCatchToALoopParksWithItsPayloadAndNoTryFrame(): Unit = runBlocking {
+        val module = validatedModule {
+            types += FuncType(listOf(ValType.I32), emptyList())
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            types += FuncType(listOf(ValType.I32), listOf(ValType.I32))
+            tags += Tag(typeIndex = 0)
+            val handler = TryTable(
+                BlockType.Empty,
+                catches = listOf(CatchClause.Tagged(0, depth = 1, withReference = false)),
+                body = listOf(I32Const(0), Throw(0)),
+            )
+            val next = If(BlockType.Single(ValType.I32), listOf(handler, Unreachable), listOf(I32Const(42)))
+            functions += Function(1, emptyList(), listOf(I32Const(1), Loop(BlockType.TypeIndex(2), listOf(next))))
+        }
+        for (costs in listOf(null, InstructionCostTable { 1L })) {
+            val requested = CompletableDeferred<PauseHandle>()
+            val listener = object : ExecutionListener {
+                override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
+                    if (store.stack.frames.last().controls.last().kind == ControlKind.Loop) {
+                        requested.complete(store.requestPause())
+                    }
+                }
+            }
+            val config = StoreConfig(
+                fuelEnabled = true, initialFuel = 24, instructionCosts = costs,
+                limits = ExecutionLimits(maxValueStackSlots = 1),
+            )
+            val guest = Instance(Store(config.copy(listener = listener)), module, ResolvedImports())
+            val target = Instance(Store(config), module, ResolvedImports())
+            try {
+                val invocation = async { guest.invokeFunction(0) }
+                val pause = withTimeout(10_000) { requested.await().also { it.awaitPaused() } }
+                val snapshot = try {
+                    guest.store.captureSnapshotState(guest)
+                } finally {
+                    pause.resume()
+                }
+                val controls = snapshot.frames.single().controls
+                assertEquals(2, controls.size)
+                assertEquals(0, controls.last().pc)
+                assertEquals(listOf(Value.I32(0)), snapshot.valueStack())
+                assertEquals(18L, snapshot.fuel)
+                target.store.restoreSnapshotState(target, snapshot)
+                assertEquals(listOf(Value.I32(42)), target.resume())
+                assertEquals(listOf(Value.I32(42)), invocation.await())
+                assertEquals(16L, guest.store.fuel)
+                assertEquals(guest.store.fuel, target.store.fuel)
+            } finally {
+                guest.store.cancel()
+                target.store.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun catchRefChargesTheImplicitExceptionSlotBeforeTransferring() = runBlocking {
+        val module = validatedModule {
+            types += FuncType(listOf(ValType.I32), emptyList())
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            types += FuncType(emptyList(), listOf(ValType.I32, RefType(HeapType.Exn, nullable = false)))
+            tags += Tag(typeIndex = 0)
+            val handler = TryTable(
+                BlockType.Empty,
+                catches = listOf(CatchClause.Tagged(0, depth = 0, withReference = true)),
+                body = listOf(I32Const(42), Throw(0)),
+            )
+            val body = Block(BlockType.TypeIndex(2), listOf(handler, Unreachable))
+            functions += Function(1, emptyList(), listOf(body, Drop()))
+        }
+        val limited = Store(StoreConfig(limits = ExecutionLimits(maxValueStackSlots = 1)))
+        val guest = Instance(limited, module, ResolvedImports())
+        val trap = assertFailsWith<ExecutionTrap> { guest.invokeFunction(0) }
+        assertEquals(TrapKind.STACK_EXHAUSTED, trap.kind)
+        assertEquals(listOf(Value.I32(42)), Instance(module).invokeFunction(0))
+    }
+
     @Test
     fun gcArrayAndI31InstructionsExecute(): Unit = runBlocking {
         val module = validatedModule {

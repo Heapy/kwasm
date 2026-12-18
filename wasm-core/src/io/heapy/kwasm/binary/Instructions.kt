@@ -92,20 +92,25 @@ public sealed class Instr {
     // --- Standardized exception handling ---
     public data class Throw(public val tagIndex: Int) : Instr() { override val opcode: Int = 0x08 }
     public object ThrowRef : Instr() { override val opcode: Int = 0x0A }
+    public sealed class ExceptionBlock : Instr() {
+        public abstract val blockType: BlockType
+        public abstract val body: List<Instr>
+    }
+
     public data class TryTable(
-        public val blockType: BlockType,
+        override val blockType: BlockType,
         public val catches: List<CatchClause>,
-        public val body: List<Instr>,
-    ) : Instr() { override val opcode: Int = 0x1F }
+        override val body: List<Instr>,
+    ) : ExceptionBlock() { override val opcode: Int = 0x1F }
 
     // --- Legacy exception handling still emitted by Kotlin/Wasm toolchains ---
     public data class LegacyTry(
-        public val blockType: BlockType,
-        public val body: List<Instr>,
+        override val blockType: BlockType,
+        override val body: List<Instr>,
         public val catches: List<LegacyCatch>,
         public val catchAll: List<Instr>?,
         public val delegateDepth: Int?,
-    ) : Instr() { override val opcode: Int = 0x06 }
+    ) : ExceptionBlock() { override val opcode: Int = 0x06 }
     public data class Rethrow(public val depth: Int) : Instr() { override val opcode: Int = 0x09 }
 
     // --- Memory ---
@@ -254,16 +259,17 @@ public sealed class Instr {
 @io.heapy.kwasm.ExperimentalKwasmApi
 public sealed class CatchClause {
     public abstract val depth: Int
+    public abstract val withReference: Boolean
 
     public data class Tagged(
         public val tagIndex: Int,
         override val depth: Int,
-        public val withReference: Boolean,
+        override val withReference: Boolean,
     ) : CatchClause()
 
     public data class All(
         override val depth: Int,
-        public val withReference: Boolean,
+        override val withReference: Boolean,
     ) : CatchClause()
 }
 

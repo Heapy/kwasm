@@ -44,7 +44,7 @@ internal suspend fun invokeHostImport(
     // function or tail call might never reach another guest checkpoint.
     store.checkPendingCancellation()
     requireResults(instance, type, results, functionIndex)
-    store.stack.ensureHostResultCapacity(results.size)
+    store.stack.ensureResultCapacity(results.size)
     store.gcHeap.checkBoundary(results)
     for (result in results) {
         store.stack.values.addLast(result.canonicalizeNaN(store.config.canonicalizeNaNs))
