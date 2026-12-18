@@ -129,8 +129,6 @@ internal fun ByteArray.writeU64(
     }
 }
 
-// Preview 1 makes FD_TELL implicit in FD_SEEK. Keep the explicit masks for
-// fdstat and snapshots, and compare the effective rights at each operation.
 internal fun checkedProduct(left: Int, right: Int): Int {
     if (left < 0 || right < 0 || left > Int.MAX_VALUE / right) fail(WasiErrno.OVERFLOW)
     return left * right

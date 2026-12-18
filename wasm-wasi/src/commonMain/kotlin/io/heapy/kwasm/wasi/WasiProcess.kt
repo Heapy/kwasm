@@ -1,10 +1,7 @@
 package io.heapy.kwasm.wasi
 
 import io.heapy.kwasm.ExecutionTrap
-import io.heapy.kwasm.HostSnapshotHooks
-import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.MemoryInstance
-import io.heapy.kwasm.SnapshotStateException
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.ValType
@@ -19,26 +16,11 @@ internal class WasiOperation(
 
 /** Owns descriptors and process data. The caller supplies memory for each operation. */
 internal class WasiProcess(private val config: WasiConfig) {
-    private val descriptors: MutableMap<Int, Descriptor> = linkedMapOf()
-    private var descriptorTableMutated: Boolean = false
+    val descriptors = WasiDescriptorTable(config)
     private val encodedArguments: List<ByteArray> =
         config.arguments.map { (it.encodeToByteArray() + 0) }
     private val encodedEnvironment: List<ByteArray> =
         config.environment.map { (name, value) -> ("$name=$value".encodeToByteArray() + 0) }
-
-    init {
-        descriptors[0] = InputDescriptor(config.standardInput)
-        descriptors[1] = OutputDescriptor(config.standardOutput)
-        descriptors[2] = OutputDescriptor(config.standardError)
-        config.preopens.forEachIndexed { index, preopen ->
-            descriptors[index + FIRST_PREOPEN_FD] = DirectoryDescriptor(
-                directory = preopen.directory,
-                preopenName = preopen.guestPath.encodeToByteArray(),
-                rightsBase = preopen.rightsBase,
-                rightsInheriting = preopen.rightsInheriting,
-            )
-        }
-    }
 
     private fun writeStringSizes(
         memory: GuestMemory,
@@ -90,7 +72,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         advice: Int,
     ): WasiErrno {
         if (advice !in ADVICE_NORMAL..ADVICE_NOREUSE) fail(WasiErrno.INVAL)
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_ADVISE)
         val file = descriptor.regularFile()
         val signedOffset = signedFileSize(offset, WasiErrno.OVERFLOW)
@@ -105,7 +87,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         offset: ULong,
         length: ULong,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_ALLOCATE)
         val file = descriptor.regularFile()
         val signedOffset = signedFileSize(offset, WasiErrno.FBIG)
@@ -119,7 +101,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         fd: Int,
         dataOnly: Boolean,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(
             if (dataOnly) WasiRights.FD_DATASYNC else WasiRights.FD_SYNC,
         )
@@ -132,7 +114,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         fd: Int,
         resultAddress: Long,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         memory.check(resultAddress, FDSTAT_SIZE)
         memory.zero(resultAddress, FDSTAT_SIZE)
         memory.writeU8(resultAddress, descriptor.fileType.code)
@@ -142,39 +124,12 @@ internal class WasiProcess(private val config: WasiConfig) {
         return WasiErrno.SUCCESS
     }
 
-    private fun fdFdstatSetFlags(
-        fd: Int,
-        flags: Int,
-    ): WasiErrno {
-        if (flags and WasiFdFlags.ALL.inv() != 0) fail(WasiErrno.INVAL)
-        val descriptor = descriptor(fd)
-        descriptor.requireRight(WasiRights.FD_FDSTAT_SET_FLAGS)
-        descriptor.flags = flags
-        return WasiErrno.SUCCESS
-    }
-
-    private fun fdFdstatSetRights(
-        fd: Int,
-        rightsBase: ULong,
-        rightsInheriting: ULong,
-    ): WasiErrno {
-        val descriptor = descriptor(fd)
-        if (!descriptor.rightsBase.includesRights(rightsBase) ||
-            !descriptor.rightsInheriting.includesRights(rightsInheriting)
-        ) {
-            fail(WasiErrno.NOTCAPABLE)
-        }
-        descriptor.rightsBase = rightsBase
-        descriptor.rightsInheriting = rightsInheriting
-        return WasiErrno.SUCCESS
-    }
-
     private suspend fun fdFilestatGet(
         memory: GuestMemory,
         fd: Int,
         resultAddress: Long,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_FILESTAT_GET)
         memory.check(resultAddress, FILESTAT_SIZE)
         val stat =
@@ -193,7 +148,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         fd: Int,
         size: ULong,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_FILESTAT_SET_SIZE)
         descriptor.regularFile().file.setSize(signedFileSize(size, WasiErrno.FBIG))
         return WasiErrno.SUCCESS
@@ -211,7 +166,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         ) {
             fail(WasiErrno.INVAL)
         }
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_FILESTAT_SET_TIMES)
         val needsNow =
             flags and (FILESTAT_SET_ATIM_NOW or FILESTAT_SET_MTIM_NOW) != 0
@@ -268,7 +223,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         fd: Int,
         resultAddress: Long,
     ): WasiErrno {
-        val directory = descriptor(fd) as? DirectoryDescriptor ?: fail(WasiErrno.BADF)
+        val directory = descriptors[fd] as? DirectoryDescriptor ?: fail(WasiErrno.BADF)
         val preopenName = directory.preopenName ?: fail(WasiErrno.BADF)
         memory.check(resultAddress, PRESTAT_SIZE)
         memory.zero(resultAddress, PRESTAT_SIZE)
@@ -283,7 +238,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         resultAddress: Long,
         requestedLength: Int,
     ): WasiErrno {
-        val directory = descriptor(fd) as? DirectoryDescriptor ?: fail(WasiErrno.BADF)
+        val directory = descriptors[fd] as? DirectoryDescriptor ?: fail(WasiErrno.BADF)
         val preopenName = directory.preopenName ?: fail(WasiErrno.BADF)
         if (requestedLength < preopenName.size) fail(WasiErrno.NAMETOOLONG)
         memory.check(resultAddress, preopenName.size)
@@ -299,7 +254,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         offset: ULong,
         resultAddress: Long,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_READ)
         descriptor.requireRight(WasiRights.FD_SEEK)
         val file = descriptor.regularFile()
@@ -320,7 +275,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         cookie: ULong,
         resultAddress: Long,
     ): WasiErrno {
-        val descriptor = descriptor(fd) as? DirectoryDescriptor
+        val descriptor = descriptors[fd] as? DirectoryDescriptor
             ?: fail(WasiErrno.NOTDIR)
         descriptor.requireRight(WasiRights.FD_READDIR)
         memory.check(bufferAddress, bufferLength)
@@ -373,7 +328,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         offset: ULong,
         resultAddress: Long,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_WRITE)
         descriptor.requireRight(WasiRights.FD_SEEK)
         val file = descriptor.regularFile()
@@ -391,7 +346,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         iovecCount: Int,
         resultAddress: Long,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_READ)
         val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
         return memory.transfer(iovecs, resultAddress) { iovec, _ ->
@@ -407,19 +362,6 @@ internal class WasiProcess(private val config: WasiConfig) {
         }
     }
 
-    private suspend fun fdRenumber(
-        from: Int,
-        to: Int,
-    ): WasiErrno {
-        val source = descriptor(from)
-        val target = descriptor(to)
-        if (from == to) return WasiErrno.SUCCESS
-        target.close()
-        removeDescriptor(from)
-        descriptors[to] = source
-        return WasiErrno.SUCCESS
-    }
-
     private suspend fun fdSeek(
         memory: GuestMemory,
         fd: Int,
@@ -428,7 +370,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         resultAddress: Long,
     ): WasiErrno {
         if (whence == 1 && offset == 0L) return fdTell(memory, fd, resultAddress)
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_SEEK)
         val file = descriptor as? FileDescriptor
             ?: if (descriptor is DirectoryDescriptor) fail(WasiErrno.ISDIR)
@@ -453,7 +395,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         fd: Int,
         resultAddress: Long,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_TELL)
         val file = descriptor.regularFile()
         memory.writeU64(resultAddress, file.position.toULong())
@@ -467,7 +409,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         iovecCount: Int,
         resultAddress: Long,
     ): WasiErrno {
-        val descriptor = descriptor(fd)
+        val descriptor = descriptors[fd]
         descriptor.requireRight(WasiRights.FD_WRITE)
         val iovecs = memory.readIovecs(iovecsAddress, iovecCount, config.maxIovecs)
         return memory.transfer(iovecs, resultAddress) { iovec, _ ->
@@ -693,7 +635,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         memory.check(resultAddress, 4)
         val path = readGuestPath(memory, pathAddress, pathLength)
 
-        val directory = descriptor(directoryFd) as? DirectoryDescriptor
+        val directory = descriptors[directoryFd] as? DirectoryDescriptor
             ?: fail(WasiErrno.NOTDIR)
         directory.requireRight(WasiRights.PATH_OPEN)
         if (!directory.rightsInheriting.includesRights(rightsBase) ||
@@ -743,9 +685,7 @@ internal class WasiProcess(private val config: WasiConfig) {
                     )
                 }
             }
-        val newFd = allocateFd()
-        descriptors[newFd] = descriptor
-        descriptorTableMutated = true
+        val newFd = descriptors.add(descriptor)
         memory.writeU32(resultAddress, newFd.toUInt())
         return WasiErrno.SUCCESS
     }
@@ -760,7 +700,7 @@ internal class WasiProcess(private val config: WasiConfig) {
     }
 
     private fun directoryDescriptor(fd: Int): DirectoryDescriptor =
-        descriptor(fd) as? DirectoryDescriptor ?: fail(WasiErrno.NOTDIR)
+        descriptors[fd] as? DirectoryDescriptor ?: fail(WasiErrno.NOTDIR)
 
     private fun validateLookupFlags(flags: Int) {
         if (flags and LOOKUP_FLAGS_ALL.inv() != 0) fail(WasiErrno.INVAL)
@@ -873,7 +813,7 @@ internal class WasiProcess(private val config: WasiConfig) {
     }
 
     private suspend fun pollDescriptor(subscription: PollSubscription.FileDescriptor) {
-        val descriptor = descriptors[subscription.fd]
+        val descriptor = descriptors.getOrNull(subscription.fd)
         val read = subscription.type == EVENTTYPE_FD_READ
         val direction = if (read) WasiRights.FD_READ else WasiRights.FD_WRITE
         when {
@@ -910,7 +850,7 @@ internal class WasiProcess(private val config: WasiConfig) {
     }
 
     private fun sockShutdown(fd: Int): WasiErrno {
-        descriptor(fd)
+        descriptors[fd]
         fail(WasiErrno.NOTSOCK)
     }
 
@@ -930,183 +870,7 @@ internal class WasiProcess(private val config: WasiConfig) {
         return WasiErrno.SUCCESS
     }
 
-    private fun descriptor(fd: Int): Descriptor =
-        descriptors[fd] ?: fail(WasiErrno.BADF)
-
-    // Everything below nextFd (from FIRST_PREOPEN_FD) is occupied, except
-    // possibly one released slot. The initial scan also covers preopens and
-    // restored descriptors, without ever indexing an array by a sparse fd.
-    private var nextFd = FIRST_PREOPEN_FD
-    private var releasedFd = -1
-
-    private fun removeDescriptor(fd: Int): Descriptor {
-        val removed = descriptors.remove(fd) ?: fail(WasiErrno.BADF)
-        if (fd >= FIRST_PREOPEN_FD && fd < nextFd) {
-            if (releasedFd < 0) {
-                releasedFd = fd
-            } else {
-                // Keep the first gap and resume scanning at the second one.
-                nextFd = maxOf(fd, releasedFd)
-                releasedFd = minOf(fd, releasedFd)
-            }
-        }
-        descriptorTableMutated = true
-        return removed
-    }
-
-    private fun allocateFd(): Int {
-        if (releasedFd >= 0) {
-            val fd = releasedFd
-            releasedFd = -1
-            return fd
-        }
-        var fd = nextFd
-        while (descriptors.containsKey(fd)) {
-            if (fd == Int.MAX_VALUE) fail(WasiErrno.MFILE)
-            fd++
-        }
-        nextFd = if (fd == Int.MAX_VALUE) fd else fd + 1
-        return fd
-    }
-
-    fun captureDescriptorState(hooks: HostSnapshotHooks?): ByteArray {
-        if (descriptors.isEmpty()) {
-            return WasiSnapshotStateCodec.encode(emptyList())
-        }
-        val resourceHooks = hooks as? WasiSnapshotResourceHooks
-            ?: throw SnapshotStateException(
-                "WASI descriptor state for open descriptors " +
-                    descriptors.keys.sorted().joinToString { "fd $it" } +
-                    " requires SnapshotHooks that also implement " +
-                    "WasiSnapshotResourceHooks",
-            )
-        val missing = mutableListOf<String>()
-        val snapshots = descriptors.entries
-            .sortedBy { it.key }
-            .mapNotNull { (fd, descriptor) ->
-                val key =
-                    when (descriptor) {
-                        is InputDescriptor ->
-                            resourceHooks.externalizeInput(fd, descriptor.input)
-                        is OutputDescriptor ->
-                            resourceHooks.externalizeOutput(fd, descriptor.output)
-                        is DirectoryDescriptor ->
-                            resourceHooks.externalizeDirectory(fd, descriptor.directory)
-                        is FileDescriptor ->
-                            resourceHooks.externalizeFile(fd, descriptor.file)
-                    }
-                if (key == null) {
-                    missing += "fd $fd (${descriptor.snapshotKind.displayName})"
-                    null
-                } else {
-                    descriptor.toSnapshot(fd, key)
-                }
-            }
-        if (missing.isNotEmpty()) {
-            throw SnapshotStateException(
-                "WASI resources were declined by WasiSnapshotResourceHooks: " +
-                    missing.joinToString(),
-            )
-        }
-        return WasiSnapshotStateCodec.encode(snapshots)
-    }
-
-    fun prepareDescriptorRestore(
-        payload: ByteArray,
-        hooks: HostSnapshotHooks?,
-    ): HostSnapshotRestore {
-        if (descriptorTableMutated) {
-            throw SnapshotStateException(
-                "target WASI descriptor table is not pristine; restore into a newly " +
-                    "created WasiPreview1 to avoid leaking or replacing live resources",
-            )
-        }
-        val snapshots = WasiSnapshotStateCodec.decode(payload)
-        if (snapshots.isEmpty()) {
-            return HostSnapshotRestore {
-                descriptors.clear()
-                descriptorTableMutated = true
-            }
-        }
-        val resourceHooks = hooks as? WasiSnapshotResourceHooks
-            ?: throw SnapshotStateException(
-                "restoring WASI descriptor state requires SnapshotHooks that also " +
-                    "implement WasiSnapshotResourceHooks",
-            )
-        val missing = mutableListOf<String>()
-        val restored = linkedMapOf<Int, Descriptor>()
-        snapshots.forEach { snapshot ->
-            val descriptor: Descriptor? =
-                when (snapshot.kind) {
-                    WasiSnapshotDescriptorKind.Input ->
-                        resourceHooks.rehydrateInput(
-                            snapshot.fd,
-                            snapshot.resourceKey.copyOf(),
-                        )?.let { input ->
-                            InputDescriptor(
-                                input = input,
-                                rightsBase = snapshot.rightsBase,
-                                flags = snapshot.flags,
-                            )
-                        }
-                    WasiSnapshotDescriptorKind.Output ->
-                        resourceHooks.rehydrateOutput(
-                            snapshot.fd,
-                            snapshot.resourceKey.copyOf(),
-                        )?.let { output ->
-                            OutputDescriptor(
-                                output = output,
-                                rightsBase = snapshot.rightsBase,
-                                flags = snapshot.flags,
-                            )
-                        }
-                    WasiSnapshotDescriptorKind.Directory ->
-                        resourceHooks.rehydrateDirectory(
-                            snapshot.fd,
-                            snapshot.resourceKey.copyOf(),
-                        )?.let { directory ->
-                            DirectoryDescriptor(
-                                directory = directory,
-                                preopenName = snapshot.preopenName?.copyOf(),
-                                rightsBase = snapshot.rightsBase,
-                                rightsInheriting = snapshot.rightsInheriting,
-                                flags = snapshot.flags,
-                            )
-                        }
-                    WasiSnapshotDescriptorKind.File ->
-                        resourceHooks.rehydrateFile(
-                            snapshot.fd,
-                            snapshot.resourceKey.copyOf(),
-                        )?.let { file ->
-                            FileDescriptor(
-                                file = file,
-                                rightsBase = snapshot.rightsBase,
-                                rightsInheriting = snapshot.rightsInheriting,
-                                flags = snapshot.flags,
-                            ).also { it.position = snapshot.position }
-                        }
-                }
-            if (descriptor == null) {
-                missing += "fd ${snapshot.fd} (${snapshot.kind.displayName})"
-            } else {
-                restored[snapshot.fd] = descriptor
-            }
-        }
-        if (missing.isNotEmpty()) {
-            throw SnapshotStateException(
-                "WASI resources could not be rehydrated by WasiSnapshotResourceHooks: " +
-                    missing.joinToString(),
-            )
-        }
-        return HostSnapshotRestore {
-            descriptors.clear()
-            descriptors.putAll(restored)
-            descriptorTableMutated = true
-        }
-    }
-
     companion object {
-        const val FIRST_PREOPEN_FD = 3
         const val CLOCK_REALTIME = 0
         const val ADVICE_NORMAL = 0
         const val ADVICE_NOREUSE = 5
@@ -1176,8 +940,7 @@ internal class WasiProcess(private val config: WasiConfig) {
                 )
             },
             "fd_close" to errnoImport(i32) { _, args ->
-                val fd = i32(args, 0)
-                removeDescriptor(fd).close()
+                descriptors.close(i32(args, 0))
                 WasiErrno.SUCCESS
             },
             "fd_datasync" to errnoImport(i32) { _, args ->
@@ -1187,10 +950,10 @@ internal class WasiProcess(private val config: WasiConfig) {
                 fdFdstatGet(memory, i32(args, 0), ptr(args, 1))
             },
             "fd_fdstat_set_flags" to errnoImport(i32, i32) { _, args ->
-                fdFdstatSetFlags(i32(args, 0), i32(args, 1))
+                descriptors.setFlags(i32(args, 0), i32(args, 1))
             },
             "fd_fdstat_set_rights" to errnoImport(i32, i64, i64) { _, args ->
-                fdFdstatSetRights(
+                descriptors.setRights(
                     fd = i32(args, 0),
                     rightsBase = i64(args, 1).toULong(),
                     rightsInheriting = i64(args, 2).toULong(),
@@ -1256,7 +1019,7 @@ internal class WasiProcess(private val config: WasiConfig) {
                 )
             },
             "fd_renumber" to errnoImport(i32, i32) { _, args ->
-                fdRenumber(i32(args, 0), i32(args, 1))
+                descriptors.renumber(i32(args, 0), i32(args, 1))
             },
             "fd_seek" to errnoImport(i32, i64, i32, i32) { memory, args ->
                 fdSeek(
@@ -1480,127 +1243,6 @@ private suspend fun waitForClocks(nanos: ULong): ULong {
     val start = TimeSource.Monotonic.markNow()
     delay(milliseconds.toLong())
     return maxOf(nanos, start.elapsedNow().inWholeNanoseconds.toULong())
-}
-
-private fun ULong.includesRights(requested: ULong): Boolean {
-    val effective = if (this and WasiRights.FD_SEEK != 0uL) this or WasiRights.FD_TELL else this
-    return requested and effective == requested
-}
-
-private sealed class Descriptor(
-    val fileType: WasiFileType,
-    var rightsBase: ULong,
-    var rightsInheriting: ULong = 0u,
-    var flags: Int = 0,
-) {
-    fun requireRight(right: ULong) {
-        if (!rightsBase.includesRights(right)) fail(WasiErrno.NOTCAPABLE)
-    }
-
-    open suspend fun close() = Unit
-
-    abstract val snapshotKind: WasiSnapshotDescriptorKind
-
-    fun toSnapshot(fd: Int, resourceKey: ByteArray): WasiSnapshotDescriptor =
-        WasiSnapshotDescriptor(
-            fd = fd,
-            kind = snapshotKind,
-            rightsBase = rightsBase,
-            rightsInheriting = rightsInheriting,
-            flags = flags,
-            position = (this as? FileDescriptor)?.position ?: 0L,
-            preopenName = (this as? DirectoryDescriptor)?.preopenName?.copyOf(),
-            resourceKey = resourceKey.copyOf(),
-        )
-}
-
-private fun Descriptor.regularFile(): FileDescriptor =
-    this as? FileDescriptor
-        ?: if (this is DirectoryDescriptor) fail(WasiErrno.ISDIR)
-        else fail(WasiErrno.SPIPE)
-
-private class InputDescriptor(
-    val input: WasiInput,
-    rightsBase: ULong = STANDARD_INPUT_RIGHTS,
-    flags: Int = 0,
-) : Descriptor(
-    fileType = WasiFileType.CHARACTER_DEVICE,
-    rightsBase = rightsBase,
-    flags = flags,
-) {
-    override val snapshotKind: WasiSnapshotDescriptorKind =
-        WasiSnapshotDescriptorKind.Input
-}
-
-private class OutputDescriptor(
-    val output: WasiOutput,
-    rightsBase: ULong = STANDARD_OUTPUT_RIGHTS,
-    flags: Int = 0,
-) : Descriptor(
-    fileType = WasiFileType.CHARACTER_DEVICE,
-    rightsBase = rightsBase,
-    flags = flags,
-) {
-    override val snapshotKind: WasiSnapshotDescriptorKind =
-        WasiSnapshotDescriptorKind.Output
-}
-
-private class FileDescriptor(
-    val file: WasiFileHandle,
-    rightsBase: ULong,
-    rightsInheriting: ULong,
-    flags: Int,
-) : Descriptor(
-    fileType = WasiFileType.REGULAR_FILE,
-    rightsBase = rightsBase,
-    rightsInheriting = rightsInheriting,
-    flags = flags,
-) {
-    override val snapshotKind: WasiSnapshotDescriptorKind =
-        WasiSnapshotDescriptorKind.File
-
-    var position: Long = 0
-
-    suspend fun read(maximumBytes: Int, offset: Long? = null): ByteArray {
-        val start = offset ?: position
-        if (start == Long.MAX_VALUE) return ByteArray(0)
-        val count = minOf(maximumBytes.toLong(), Long.MAX_VALUE - start).toInt()
-        return file.read(start, count).also { bytes ->
-            if (bytes.size > count) fail(WasiErrno.IO)
-            if (offset == null) position = start + bytes.size
-        }
-    }
-
-    suspend fun write(memory: GuestMemory, iovec: GuestIovec, offset: Long? = null): Int {
-        val start = offset ?: if (flags and WasiFdFlags.APPEND != 0) file.size() else position
-        if (start < 0) fail(WasiErrno.IO)
-        if (start == Long.MAX_VALUE) fail(WasiErrno.FBIG)
-        val count = minOf(iovec.length.toLong(), Long.MAX_VALUE - start).toInt()
-        val written = file.write(start, memory.read(iovec.address, count))
-        if (written !in 0..count) fail(WasiErrno.IO)
-        if (offset == null) position = start + written
-        return written
-    }
-
-    override suspend fun close() {
-        file.close()
-    }
-}
-
-private class DirectoryDescriptor(
-    val directory: WasiDirectory,
-    val preopenName: ByteArray?,
-    rightsBase: ULong,
-    rightsInheriting: ULong,
-    flags: Int = 0,
-) : Descriptor(
-    fileType = WasiFileType.DIRECTORY,
-    rightsBase = rightsBase,
-    rightsInheriting = rightsInheriting,
-    flags = flags,
-) {
-    override val snapshotKind: WasiSnapshotDescriptorKind =
-        WasiSnapshotDescriptorKind.Directory
 }
 
 private fun i32(arguments: List<Value>, index: Int): Int =

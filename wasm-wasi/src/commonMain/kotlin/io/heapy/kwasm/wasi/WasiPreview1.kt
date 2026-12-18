@@ -37,7 +37,7 @@ public class WasiPreview1(
                 hooks: HostSnapshotHooks?,
             ): ByteArray {
                 requireAttachedInstance(instance)
-                return process.captureDescriptorState(hooks)
+                return process.descriptors.capture(hooks)
             }
 
             override fun prepareRestore(
@@ -46,12 +46,12 @@ public class WasiPreview1(
                 hooks: HostSnapshotHooks?,
             ): HostSnapshotRestore {
                 requireAttachedInstance(instance)
-                return process.prepareDescriptorRestore(payload, hooks)
+                return process.descriptors.prepareRestore(payload, hooks)
             }
         }
 
     /** Names implemented by this host module. */
-    public val supportedImports: Set<String> get() = WasiProcess.operations.keys
+    public val supportedImports: Set<String> get() = WasiProcess.operations.keys.toSet()
 
     /** Bind memory and descriptor state to one caller for the process lifetime. */
     public fun attach(instance: Instance) {
