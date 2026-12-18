@@ -6,7 +6,9 @@ import io.heapy.kwasm.LinkException
 import io.heapy.kwasm.SnapshotStateException
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
+import io.heapy.kwasm.TrapKind
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.WasmTrap
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
@@ -16,6 +18,39 @@ import kotlinx.coroutines.runBlocking
 
 class WasiBindingTest {
     private fun module(contents: String) = Module.decode(WatComposer.compose("(module $contents)"))
+
+    @Test
+    fun onlyFaultsInTheCallingGuestsMemoryBecomeWasiErrors(): Unit = runBlocking {
+        val nested = Instance(module("""
+            (memory 0)
+            (func (export "sink") i32.const 0 i32.load drop)
+        """))
+        var writes = 0
+        val wasi = WasiPreview1(WasiConfig(standardOutput = WasiOutput { bytes ->
+            writes++
+            nested.invoke("sink")
+            bytes.size
+        }))
+        val store = Store()
+        try {
+            val guest = wasi.instantiate(store, module("""
+                (import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))
+                (memory 1)
+                (func (export "write") (param i32) (result i32)
+                  i32.const 1 i32.const 0 i32.const 1 local.get 0 call 0)
+            """))
+            guest.memories.single().iovec(0, 64, 1)
+            assertEquals(listOf(i32(WasiErrno.FAULT.code)), guest.invoke("write", listOf(i32(65535))))
+            assertEquals(0, writes)
+            val trap = assertFailsWith<WasmTrap> { guest.invoke("write", listOf(i32(32))) }
+            assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, trap.kind)
+            assertEquals(1, writes)
+        } finally {
+            store.cancel()
+            nested.store.cancel()
+            wasi.close()
+        }
+    }
 
     @Test
     fun failedInstantiationDoesNotRetainGuestRootsOrConsumeQuota() {

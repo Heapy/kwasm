@@ -1,60 +1,56 @@
 package io.heapy.kwasm.wasi
 
+import io.heapy.kwasm.ExecutionTrap
 import io.heapy.kwasm.MemoryInstance
 
 internal class GuestMemory(
     private val memory: MemoryInstance,
 ) {
+    // A host callback can run another guest. Only this process's memory accesses translate to FAULT.
+    private inline fun <T> access(block: MemoryInstance.() -> T): T =
+        try {
+            memory.block()
+        } catch (_: ExecutionTrap) {
+            fail(WasiErrno.FAULT)
+        }
+
     fun check(address: Long, length: Int) {
         if (length < 0) fail(WasiErrno.OVERFLOW)
-        memory.checkRange(address, length)
+        access { checkRange(address, length) }
     }
 
-    fun read(address: Long, length: Int): ByteArray {
-        check(address, length)
-        return memory.load(address, length)
-    }
+    fun read(address: Long, length: Int): ByteArray = access { load(address, length) }
 
     fun readUtf8(address: Long, length: Int): String {
-        check(address, length)
-        return try {
-            memory.readRegion(address, length) { bytes, start, count ->
-                bytes.decodeToString(start, start + count, throwOnInvalidSequence = true)
+        return access {
+            try {
+                readRegion(address, length) { bytes, start, count ->
+                    bytes.decodeToString(start, start + count, throwOnInvalidSequence = true)
+                }
+            } catch (_: CharacterCodingException) {
+                fail(WasiErrno.ILSEQ)
             }
-        } catch (_: CharacterCodingException) {
-            fail(WasiErrno.ILSEQ)
         }
     }
 
-    fun write(address: Long, bytes: ByteArray) {
-        check(address, bytes.size)
-        memory.store(address, bytes)
-    }
+    fun write(address: Long, bytes: ByteArray) = access { store(address, bytes) }
 
     fun writePrefix(address: Long, bytes: ByteArray, maximum: Int): Int {
         val count = minOf(bytes.size, maximum)
-        check(address, count)
-        memory.store(address, bytes, length = count)
+        access { store(address, bytes, length = count) }
         return count
     }
 
-    fun zero(address: Long, length: Int) {
-        check(address, length)
-        memory.fill(address, length, 0)
-    }
+    fun zero(address: Long, length: Int) = access { fill(address, length, 0) }
+    fun writeU8(address: Long, value: Int) = access { storeByte(address, value) }
+    fun writeU16(address: Long, value: Int) = access { storeI16(address, value) }
+    fun writeU32(address: Long, value: UInt) = access { storeI32(address, value.toInt()) }
+    fun writeU64(address: Long, value: ULong) = access { storeI64(address, value.toLong()) }
 
-    fun writeU8(address: Long, value: Int) {
-        memory.storeByte(address, value)
-    }
-
-    fun writeU16(address: Long, value: Int) = memory.storeI16(address, value)
-    fun writeU32(address: Long, value: UInt) = memory.storeI32(address, value.toInt())
-    fun writeU64(address: Long, value: ULong) = memory.storeI64(address, value.toLong())
-
-    fun readU8(address: Long): Int = memory.loadByte(address)
-    fun readU16(address: Long): Int = memory.loadU16(address)
-    fun readU32(address: Long): UInt = memory.loadI32(address).toUInt()
-    fun readU64(address: Long): ULong = memory.loadI64(address).toULong()
+    fun readU8(address: Long): Int = access { loadByte(address) }
+    fun readU16(address: Long): Int = access { loadU16(address) }
+    fun readU32(address: Long): UInt = access { loadI32(address).toUInt() }
+    fun readU64(address: Long): ULong = access { loadI64(address).toULong() }
 }
 
 internal fun ByteArray.writeU32(

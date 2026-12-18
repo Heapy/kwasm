@@ -1,6 +1,5 @@
 package io.heapy.kwasm.wasi
 
-import io.heapy.kwasm.ExecutionTrap
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.FuncType
@@ -25,8 +24,6 @@ internal fun WasiOperations.errno(
             body(GuestMemory(memory), arguments)
         } catch (failure: WasiFileSystemException) {
             failure.errno
-        } catch (_: ExecutionTrap) {
-            WasiErrno.FAULT
         }
         listOf(Value.I32(errno.code))
     }
