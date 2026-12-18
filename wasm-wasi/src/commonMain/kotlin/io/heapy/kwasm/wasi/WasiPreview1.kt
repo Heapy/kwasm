@@ -133,6 +133,9 @@ public class WasiPreview1(
         // The Preview 1 resolver supplies only functions. Check for local memory
         // before initializers can allocate guest objects or register the instance.
         if (module.memories.isEmpty()) throw LinkException("WASI requires guest memory 0")
+        if (store.hostSnapshotParticipant(snapshotParticipant.id) != null) {
+            throw SnapshotStateException("store-wide state already owns the WASI descriptor id")
+        }
         return Instance.instantiate(store, module, imports).also(::attach)
     }
 }

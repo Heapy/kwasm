@@ -31,7 +31,8 @@ internal class StorageBudget(limits: ExecutionLimits) {
     private var tables = 0
     private var elements = 0L
     private var capacity = 0L
-    private var restoring = false
+    var restoring = false
+        private set
     var revision = 0L
         private set
 

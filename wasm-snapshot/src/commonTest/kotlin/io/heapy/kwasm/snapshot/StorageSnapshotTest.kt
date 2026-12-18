@@ -6,7 +6,9 @@ import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.HostSnapshotParticipant
 import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.Instance
+import io.heapy.kwasm.InstantiationFailure
 import io.heapy.kwasm.ResolvedImports
+import io.heapy.kwasm.RuntimeHostSnapshot
 import io.heapy.kwasm.RuntimeStoreSnapshot
 import io.heapy.kwasm.SnapshotFormatException
 import io.heapy.kwasm.SnapshotStateException
@@ -141,6 +143,54 @@ class StorageSnapshotTest {
     }
 
     @Test
+    fun capturedHostStateAndInstallationAlwaysUseTheSelectedInstance(): Unit = runBlocking {
+        var captures = 0
+        var commits = 0
+        val participant = object : HostSnapshotParticipant {
+            override val id = "test.owner"
+            override fun capture(hooks: HostSnapshotHooks?): ByteArray {
+                captures++
+                return byteArrayOf(42)
+            }
+
+            override fun prepareRestore(payload: ByteArray, hooks: HostSnapshotHooks?): HostSnapshotRestore {
+                assertEquals(42, payload.single().toInt())
+                return HostSnapshotRestore { commits++ }
+            }
+        }
+        lateinit var host: List<RuntimeHostSnapshot>
+        val state = parked(pages = 2) { source ->
+            val owner = source.store
+            val sibling = Instance(owner, module, imports())
+            owner.registerHostSnapshotParticipant(participant)
+            owner.captureSnapshotState(source) { snapshot ->
+                assertFailsWith<SnapshotStateException> { owner.captureHostSnapshotState(sibling, null) }
+                assertFailsWith<InstantiationFailure> {
+                    Instance(owner, Module.decode(WatComposer.compose("(module)")), ResolvedImports())
+                }
+                assertEquals(0, captures)
+                host = owner.captureHostSnapshotState(source, null)
+                assertEquals(1, captures)
+                snapshot
+            }
+        }
+        val target = Instance(store(), module, imports())
+        val owner = target.store
+        owner.registerHostSnapshotParticipant(participant)
+        owner.addFuel(123)
+        val before = owner.storageStats()
+        val fuel = owner.fuel
+        assertFailsWith<SnapshotStateException> { owner.restoreSnapshotState(target, state) }
+        assertEquals(0, commits)
+        assertEquals(StoreStatus.Idle, owner.status.value)
+        assertEquals(fuel, owner.fuel)
+        assertEquals(before, owner.storageStats())
+        owner.restoreSnapshotState(target, state, host)
+        assertEquals(1, commits)
+        assertEquals(listOf(Value.I32(2), Value.I32(1)), target.resume())
+    }
+
+    @Test
     fun preparedHostStateCannotConsumeTheSpaceReservedForRestore(): Unit = runBlocking {
         var committed = false
         fun participant(target: Instance?) = object : HostSnapshotParticipant {
@@ -150,6 +200,8 @@ class StorageSnapshotTest {
                 val guest = checkNotNull(target)
                 assertEquals(-1, guest.memories.single().grow(1))
                 assertEquals(-1, guest.tables.single().grow(1, Value.NULL_FUNC))
+                assertFailsWith<IllegalStateException> { runBlocking { guest.invoke("run") } }
+                assertFailsWith<SnapshotStateException> { guest.store.registerHostSnapshotParticipant(this) }
                 committed = true
             }
         }

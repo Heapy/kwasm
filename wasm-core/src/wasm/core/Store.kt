@@ -83,7 +83,7 @@ public class Store(
     internal val gcHeap = GcHeap(this)
     internal val storage = StorageBudget(config.limits)
     private val ownedInstances = mutableListOf<Instance>()
-    private val hostSnapshotParticipants = mutableListOf<RegisteredHostSnapshotParticipant>()
+    private val participants = HostSnapshotRegistry()
     private val executionGate = StoreExecutionGate()
     internal val hostCalls = HostCallGate()
     private var currentPendingImport: RuntimePendingImportSnapshot? = null
@@ -99,7 +99,7 @@ public class Store(
     internal val storeCancellationPending: Boolean get() = controller.signals.storeCancelled
     internal val invocationCancellationPending: Boolean get() = controller.signals.invocationCancelled
     private var restoredInstance: Instance? = null
-    private var snapshotCaptureActive: Boolean = false
+    private var capturing: Instance? = null
     private var stateRevision: Long = 0
 
     internal val code = ExecutionCode()
@@ -139,6 +139,7 @@ public class Store(
     }
 
     internal fun requireNotRunning() {
+        check(!storage.restoring) { "cannot execute during snapshot restoration" }
         check(!running) { "store is already executing and is confined to one coroutine at a time" }
     }
 
@@ -192,6 +193,11 @@ public class Store(
         currentPendingImport?.let { trace.values(it.arguments()) }
     }
 
+    internal fun preflight(module: Module, imports: ResolvedImports) {
+        if (capturing != null) throw InstantiationFailure("cannot instantiate during snapshot capture")
+        storage.preflight(module, imports)
+    }
+
     internal fun register(instance: Instance) {
         storage.attach(instance)
         ownedInstances.add(instance)
@@ -201,8 +207,8 @@ public class Store(
     /**
      * Register host-owned state that must be captured with this store.
      *
-     * Registering the same participant instance more than once is harmless;
-     * replacing an identifier with a different owner is rejected.
+     * Register outside of snapshot callbacks. Repeated registration is harmless.
+     * A store-wide id cannot also be registered on an individual instance.
      */
     public fun registerHostSnapshotParticipant(participant: HostSnapshotParticipant) {
         registerHostSnapshotParticipantForInstance(instance = null, participant = participant)
@@ -227,27 +233,10 @@ public class Store(
         instance: Instance?,
         participant: HostSnapshotParticipant,
     ) {
-        val id = participant.id
-        require(id.isNotBlank()) { "host snapshot participant id must not be blank" }
-        require('\u0000' !in id) {
-            "host snapshot participant id must not contain NUL"
+        if (capturing != null || storage.restoring) {
+            throw SnapshotStateException("cannot register host state during snapshot capture or restore")
         }
-        val existing = hostSnapshotParticipants.firstOrNull {
-            it.participant.id == id && it.instance === instance
-        }
-        if (existing != null && existing.participant !== participant) {
-            throw SnapshotStateException(
-                "host snapshot participant '$id' is already registered by a different owner" +
-                    if (instance == null) "" else " for this instance",
-            )
-        }
-        if (existing == null) {
-            hostSnapshotParticipants += RegisteredHostSnapshotParticipant(
-                participant = participant,
-                instance = instance,
-            )
-            stateRevision++
-        }
+        if (participants.register(instance, participant)) stateRevision++
     }
 
     /**
@@ -263,178 +252,35 @@ public class Store(
         instance: Instance? = null,
     ): HostSnapshotParticipant? {
         if (instance != null) requireOwned(instance)
-        val applicable = hostSnapshotParticipants.filter {
-            it.participant.id == id &&
-                (it.instance === instance || (instance != null && it.instance == null))
-        }
-        if (applicable.size > 1) {
-            throw SnapshotStateException(
-                "multiple host snapshot participants '$id' apply to this instance",
-            )
-        }
-        return applicable.singleOrNull()?.participant
+        return participants.lookup(instance, id)
     }
 
-    /**
-     * Capture every registered host participant in stable identifier order.
-     *
-     * The runtime state must already have passed [captureSnapshotState], which
-     * establishes that the store is at a defined suspension point.
-     */
-    @io.heapy.kwasm.InternalKwasmApi
-    public fun captureHostSnapshotState(
-        hooks: HostSnapshotHooks?,
-    ): List<RuntimeHostSnapshot> =
-        captureHostSnapshotStateForInstance(instance = null, hooks = hooks)
-
-    /**
-     * Capture registered host state for the exact [instance] being
-     * snapshotted.
-     *
-     * Instance-scoped participants receive this ownership context; legacy
-     * store-scoped participants continue to use their context-free callback.
-     */
-    @io.heapy.kwasm.InternalKwasmApi
+    /** Check the directory before callbacks and each length before copying under the same gate. */
+    @InternalKwasmApi
     public fun captureHostSnapshotState(
         instance: Instance,
-        hooks: HostSnapshotHooks?,
-    ): List<RuntimeHostSnapshot> {
-        requireOwned(instance)
-        return captureHostSnapshotStateForInstance(instance = instance, hooks = hooks)
-    }
-
-    /** Let the codec check the directory before callbacks and each length before copying. */
-    @io.heapy.kwasm.InternalKwasmApi
-    public fun captureCheckedHostSnapshotState(
-        instance: Instance,
-        hooks: HostSnapshotHooks?,
-        beforeCapture: (List<String>) -> Unit,
-        beforeCopy: (String, Int) -> Unit,
-    ): List<RuntimeHostSnapshot> {
-        requireOwned(instance)
-        return captureHostSnapshotStateForInstance(instance, hooks, beforeCapture, beforeCopy)
-    }
-
-    private fun captureHostSnapshotStateForInstance(
-        instance: Instance?,
         hooks: HostSnapshotHooks?,
         beforeCapture: ((List<String>) -> Unit)? = null,
         beforeCopy: ((String, Int) -> Unit)? = null,
     ): List<RuntimeHostSnapshot> {
-        if (!snapshotCaptureActive) {
-            throw SnapshotStateException(
-                "host snapshot state can be captured only inside captureSnapshotState",
-            )
+        if (capturing !== instance) {
+            throw SnapshotStateException("host state requires an active capture of the same instance")
         }
-        val applicable = applicableHostSnapshotParticipants(instance)
-        requireUniqueHostParticipantIds(applicable)
-        val ordered = applicable.map { it.participant.id to it.participant }.sortedBy { it.first }
-        beforeCapture?.invoke(ordered.map { it.first })
-        return ordered.map { (id, participant) ->
-            val payload =
-                if (participant is InstanceScopedHostSnapshotParticipant) {
-                    val scopedInstance = instance
-                        ?: throw SnapshotStateException(
-                            "host snapshot participant '$id' requires an " +
-                                "instance-scoped capture",
-                        )
-                    participant.capture(scopedInstance, hooks)
-                } else {
-                    participant.capture(hooks)
-                }
-            beforeCopy?.invoke(id, payload.size)
-            RuntimeHostSnapshot(id, payload)
-        }
+        return participants.capture(instance, hooks, beforeCapture, beforeCopy)
     }
 
-    /**
-     * Resolve and validate all decoded host state before any live state is
-     * mutated. Commit after runtime validation and before runtime installation.
-     * Each prepared result is single-use, including when a callback throws.
-     */
-    @io.heapy.kwasm.InternalKwasmApi
-    public fun prepareHostSnapshotRestore(
+    /** Each preparation is valid for one store revision and expires on its first commit. */
+    internal fun prepareHostSnapshotRestore(
         snapshots: List<RuntimeHostSnapshot>,
         hooks: HostSnapshotHooks?,
-    ): HostSnapshotRestore =
-        prepareHostSnapshotRestoreForInstance(
-            snapshots = snapshots,
-            instance = null,
-            hooks = hooks,
-        )
-
-    /**
-     * Prepare registered host state for the exact restored [instance].
-     */
-    @io.heapy.kwasm.InternalKwasmApi
-    public fun prepareHostSnapshotRestore(
-        snapshots: List<RuntimeHostSnapshot>,
-        instance: Instance,
-        hooks: HostSnapshotHooks?,
+        instance: Instance? = null,
     ): HostSnapshotRestore {
-        requireOwned(instance)
-        return prepareHostSnapshotRestoreForInstance(
-            snapshots = snapshots,
-            instance = instance,
-            hooks = hooks,
-        )
-    }
-
-    private fun prepareHostSnapshotRestoreForInstance(
-        snapshots: List<RuntimeHostSnapshot>,
-        instance: Instance?,
-        hooks: HostSnapshotHooks?,
-    ): HostSnapshotRestore {
+        if (instance != null) requireOwned(instance)
         requireRestoreTarget()
         val preparedRevision = stateRevision
         val storageRevision = storage.revision
         val controlsUnchanged = controller.prepareRestoreGuard()
-        val snapshotIds = snapshots.map(RuntimeHostSnapshot::participantId)
-        if (snapshotIds.size != snapshotIds.toSet().size) {
-            throw SnapshotStateException("snapshot contains duplicate host participant identifiers")
-        }
-        val applicable = applicableHostSnapshotParticipants(instance)
-        requireUniqueHostParticipantIds(applicable)
-        val participantsById = applicable.associateBy { it.participant.id }
-        val registeredIds = participantsById.keys
-        val missing = snapshotIds.filterNot(registeredIds::contains)
-        val absentFromSnapshot = registeredIds.filterNot(snapshotIds::contains)
-        if (missing.isNotEmpty() || absentFromSnapshot.isNotEmpty()) {
-            throw SnapshotStateException(
-                buildString {
-                    append("host snapshot participants do not match the target store")
-                    if (missing.isNotEmpty()) {
-                        append("; unavailable in target: ")
-                        append(missing.sorted().joinToString())
-                    }
-                    if (absentFromSnapshot.isNotEmpty()) {
-                        append("; absent from snapshot: ")
-                        append(absentFromSnapshot.sorted().joinToString())
-                    }
-                },
-            )
-        }
-        val prepared = snapshots
-            .sortedBy(RuntimeHostSnapshot::participantId)
-            .map { snapshot ->
-                requireRestoreTarget()
-                val participant =
-                    participantsById.getValue(snapshot.participantId).participant
-                if (participant is InstanceScopedHostSnapshotParticipant) {
-                    val scopedInstance = instance
-                        ?: throw SnapshotStateException(
-                            "host snapshot participant '${snapshot.participantId}' " +
-                                "requires an instance-scoped restore",
-                        )
-                    participant.prepareRestore(
-                        snapshot.payload(),
-                        scopedInstance,
-                        hooks,
-                    )
-                } else {
-                    participant.prepareRestore(snapshot.payload(), hooks)
-                }
-            }
+        val prepared = participants.prepare(instance, snapshots, hooks, ::requireRestoreTarget)
         var committed = false
         return HostSnapshotRestore {
             if (committed) {
@@ -869,7 +715,7 @@ public class Store(
         beforeCopy: () -> Unit,
         encode: (RuntimeStoreSnapshot, List<MemoryInstance>?) -> ByteArray,
     ): ByteArray = withSnapshotCapture(instance, beforeCopy) {
-        val direct = hooks == null && hostSnapshotParticipants.isEmpty() &&
+        val direct = hooks == null && !participants.hasState &&
             instance.module.importedMemoryCount == 0
         val state = copySnapshotState(instance, copyMemories = !direct)
         encode(state, if (direct) instance.memories else null)
@@ -901,10 +747,10 @@ public class Store(
                 throw SnapshotStateException("the restored execution belongs to another instance")
             }
             beforeCopy()
-            snapshotCaptureActive = true
+            capturing = instance
             return capture()
         } finally {
-            snapshotCaptureActive = false
+            capturing = null
             executionGate.releaseCapture()
         }
     }
@@ -977,21 +823,6 @@ public class Store(
     }
 
     /**
-     * Install a decoded snapshot after validating the complete state graph.
-     *
-     * Validation precedes every mutation so a rejected hostile snapshot leaves
-     * the target instance and store unchanged.
-     */
-    @io.heapy.kwasm.InternalKwasmApi
-    public fun restoreSnapshotState(instance: Instance, snapshot: RuntimeStoreSnapshot) {
-        storage.duringRestore {
-            val expectedFuel = controller.fuelValue()
-            val controls = validateSnapshotForRestore(instance, snapshot)
-            installRuntimeSnapshot(instance, snapshot, controls, expectedFuel)
-        }
-    }
-
-    /**
      * Read linear memory and passive data directly from [bytes] for the
      * duration of synchronous restoration. The codec validates segment data
      * against the module and copies linear memory at installation. Views
@@ -1005,7 +836,7 @@ public class Store(
         restore: (readMemory: ((Int, Int) -> RuntimeMemorySnapshot)?) -> Instance,
     ): Instance {
         requireRestoreTarget()
-        if (hooks != null || hostSnapshotParticipants.isNotEmpty()) return restore(null)
+        if (hooks != null || participants.hasState) return restore(null)
         val input = RuntimeMemorySnapshot.RestoreInput(bytes)
         return try {
             restore(input::read)
@@ -1028,8 +859,8 @@ public class Store(
     public fun restoreSnapshotState(
         instance: Instance,
         snapshot: RuntimeStoreSnapshot,
-        hostSnapshots: List<RuntimeHostSnapshot>,
-        hooks: HostSnapshotHooks?,
+        hostSnapshots: List<RuntimeHostSnapshot> = emptyList(),
+        hooks: HostSnapshotHooks? = null,
     ) {
         restoreWithHostState(instance, snapshot, hostSnapshots, hooks, freshInstance = false)
     }
@@ -1260,42 +1091,11 @@ public class Store(
         return controls
     }
 
-    private fun applicableHostSnapshotParticipants(
-        instance: Instance?,
-    ): List<RegisteredHostSnapshotParticipant> =
-        hostSnapshotParticipants.filter { registration ->
-            if (instance == null) {
-                registration.instance == null
-            } else {
-                registration.instance == null || registration.instance === instance
-            }
-        }
-
-    private fun requireUniqueHostParticipantIds(
-        participants: List<RegisteredHostSnapshotParticipant>,
-    ) {
-        val duplicate = participants
-            .groupBy { it.participant.id }
-            .entries
-            .firstOrNull { it.value.size > 1 }
-            ?.key
-        if (duplicate != null) {
-            throw SnapshotStateException(
-                "multiple host snapshot participants '$duplicate' apply to this instance",
-            )
-        }
-    }
-
     private fun requireOwned(instance: Instance) {
         if (instance.store !== this || instance !in ownedInstances) {
             throw SnapshotStateException("instance is not owned by this store")
         }
     }
-
-    private data class RegisteredHostSnapshotParticipant(
-        val participant: HostSnapshotParticipant,
-        val instance: Instance?,
-    )
 }
 
 private val StoreStatus.acceptsSnapshotCapture: Boolean

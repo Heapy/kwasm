@@ -26,7 +26,7 @@ class StoreSnapshotParticipantTest {
         store.registerHostSnapshotParticipant(participant("test.capture"))
 
         val failure = assertFailsWith<SnapshotStateException> {
-            store.captureHostSnapshotState(hooks = null)
+            store.captureHostSnapshotState(Instance(store, emptyModule(), ResolvedImports()), hooks = null)
         }
 
         assertFalse(failure.message.orEmpty().contains("test.capture"))
@@ -166,9 +166,7 @@ class StoreSnapshotParticipantTest {
     @Test
     fun equalParticipantIdsAreIsolatedByInstance() {
         val store = Store()
-        val module = Module.decode(
-            byteArrayOf(0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00),
-        )
+        val module = emptyModule()
         val first = Instance(store, module, ResolvedImports())
         val second = Instance(store, module, ResolvedImports())
         val firstParticipant = scopedParticipant("test.scoped")
@@ -187,6 +185,29 @@ class StoreSnapshotParticipantTest {
         )
         assertNull(store.hostSnapshotParticipant("test.scoped"))
     }
+
+    @Test
+    fun conflictsBetweenStoreAndInstanceScopesFailAtRegistrationInEitherOrder() {
+        for (globalFirst in listOf(false, true)) {
+            val store = Store()
+            val guest = Instance(store, emptyModule(), ResolvedImports())
+            val shared = participant("test.owner")
+            val local = scopedParticipant(shared.id)
+            if (globalFirst) {
+                store.registerHostSnapshotParticipant(shared)
+                assertFailsWith<SnapshotStateException> { store.registerHostSnapshotParticipant(guest, local) }
+                assertSame(shared, store.hostSnapshotParticipant(shared.id, guest))
+            } else {
+                store.registerHostSnapshotParticipant(guest, local)
+                assertFailsWith<SnapshotStateException> { store.registerHostSnapshotParticipant(shared) }
+                assertSame(local, store.hostSnapshotParticipant(shared.id, guest))
+                assertNull(store.hostSnapshotParticipant(shared.id))
+            }
+        }
+    }
+
+    private fun emptyModule(): Module =
+        Module.decode(byteArrayOf(0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00))
 
     private fun participant(
         id: String,

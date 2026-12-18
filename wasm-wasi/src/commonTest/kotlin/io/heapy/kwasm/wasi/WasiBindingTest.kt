@@ -64,6 +64,27 @@ class WasiBindingTest {
     }
 
     @Test
+    fun storeWideDescriptorConflictIsRejectedBeforeAllocatingMemory() {
+        val store = Store()
+        val guest = module("(memory 1)")
+        val other = WasiPreview1().instantiate(store, guest)
+        val id = "io.heapy.kwasm.wasi.preview1-descriptors"
+        val descriptors = checkNotNull(store.hostSnapshotParticipant(id, other))
+        val conflicting = Store()
+        conflicting.registerHostSnapshotParticipant(descriptors)
+        val wasi = WasiPreview1()
+        try {
+            assertFailsWith<SnapshotStateException> { wasi.instantiate(conflicting, guest) }
+            assertEquals(0, conflicting.storageStats().memories)
+            wasi.instantiate(store, guest)
+            assertEquals(2, store.storageStats().memories)
+        } finally {
+            store.cancel()
+            conflicting.cancel()
+        }
+    }
+
+    @Test
     fun registrationFailureDoesNotPublishAnOwner(): Unit = runBlocking {
         val module = module("""
             (import "wasi_snapshot_preview1" "args_sizes_get" (func (param i32 i32) (result i32)))

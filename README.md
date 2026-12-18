@@ -532,6 +532,11 @@ fuel wait, or a suspended host import. `KwasmSnapshot.capture` refuses
 incompatible configuration and `restore` verifies the exact module hash before
 mutating runtime state.
 
+Register host participants before capture or restore. Instance-local ids may
+repeat across instances. A store-wide id applies to every instance and cannot
+also be registered locally. Restore checks the complete set of ids and prepares
+all participants before the first commit. A throwing commit poisons the store.
+
 Format 5 stores numeric WasmGC arrays as contiguous little-endian bytes at
 their declared width. Restore reads directly into primitive storage. The
 module supplies the element types. References still use graph IDs, so

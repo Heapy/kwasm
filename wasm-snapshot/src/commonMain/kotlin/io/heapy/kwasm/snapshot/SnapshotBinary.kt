@@ -1227,7 +1227,7 @@ internal object SnapshotBinary {
             supplied.forEach { checkPayload(it.participantId, it.size) }
             return supplied
         }
-        return store.captureCheckedHostSnapshotState(instance, hooks, ::checkDirectory, ::checkPayload)
+        return store.captureHostSnapshotState(instance, hooks, ::checkDirectory, ::checkPayload)
     }
 
     private data class ParsedHeader(

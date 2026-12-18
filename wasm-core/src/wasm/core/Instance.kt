@@ -59,7 +59,7 @@ public class Instance private constructor(
 
     init {
         validateResolvedImports()
-        store.storage.preflight(module, imports)
+        store.preflight(module, imports)
     }
 
     internal val flatDirectCalls: FlatDirectCallTable? =
