@@ -1494,10 +1494,9 @@ public class Store(
     /**
      * Instantiate a module whose mutable storage is local, then restore it.
      *
-     * Imported memories and tables are rejected because normal WebAssembly
-     * instantiation can initialize those host-owned objects before snapshot
-     * validation finishes. Embedders with imported mutable storage must
-     * instantiate explicitly and use the existing-instance restore path.
+     * The snapshot supplies all initial state, so do not allocate temporary
+     * guest objects or apply active segments. Imported memories and tables
+     * require an explicitly instantiated target with its own storage.
      */
     public fun instantiateAndRestoreSnapshot(
         module: Module,
@@ -1511,7 +1510,7 @@ public class Store(
                     "instantiate explicitly and restore into that instance",
             )
         }
-        val instance = Instance(this, module, imports)
+        val instance = Instance.forSnapshot(this, module, imports)
         try {
             restoreWithHostState(
                 instance = instance,

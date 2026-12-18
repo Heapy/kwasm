@@ -208,12 +208,11 @@ public object KwasmSnapshot {
     }
 
     /**
-     * Instantiate [module] with [imports], then restore the captured state.
-     * Keep [bytes] unchanged during this call.
+     * Link [module] with [imports] and install the captured state directly,
+     * skipping guest initializers. Keep [bytes] unchanged during this call.
      *
-     * Use the existing-instance overload when imported memories/tables/globals
-     * must not be initialized before snapshot validation. Host modules such as
-     * WASI that register snapshot participants during instance attachment also
+     * Imported memories and tables require the existing-instance overload.
+     * Host modules such as WASI that register snapshot participants during instance attachment also
      * require the existing-instance overload so the target participant exists
      * before restoration is prepared. This overload rejects snapshots with
      * host-participant state before rehydrating external references.

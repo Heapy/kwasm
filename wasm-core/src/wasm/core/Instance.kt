@@ -37,11 +37,15 @@ internal class FlatDirectCallTable(
  * plus the resolved function index space (imports followed by locals).
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
-public class Instance(
+public class Instance private constructor(
     public val store: Store,
     public val module: Module,
     public val imports: ResolvedImports,
+    initialize: Boolean,
 ) {
+    public constructor(store: Store, module: Module, imports: ResolvedImports) :
+        this(store, module, imports, initialize = true)
+
     public constructor(module: Module, imports: ResolvedImports = ResolvedImports()) :
         this(Store(), module, imports)
 
@@ -102,6 +106,12 @@ public class Instance(
     }
 
     init {
+        if (initialize) initializeState()
+        imports.globals.forEach { it.markImported() }
+        store.register(this)
+    }
+
+    private fun initializeState() {
         try {
             initializeGlobals()
             initializeTables()
@@ -113,8 +123,6 @@ public class Instance(
         } catch (failure: RuntimeException) {
             throw InstantiationFailure(failure.message ?: "runtime initialization failed", failure)
         }
-        imports.globals.forEach { it.markImported() }
-        store.register(this)
     }
 
     private fun validateResolvedImports() {
@@ -681,6 +689,10 @@ public class Instance(
     }
 
     public companion object {
+        /** Restore installs all globals, tables, memory and segments from the checked snapshot. */
+        internal fun forSnapshot(store: Store, module: Module, imports: ResolvedImports): Instance =
+            Instance(store, module, imports, initialize = false)
+
         public fun instantiate(
             store: Store,
             module: Module,
