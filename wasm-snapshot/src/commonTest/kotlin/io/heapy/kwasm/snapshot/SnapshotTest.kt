@@ -500,6 +500,91 @@ class SnapshotTest {
     }
 
     @Test
+    fun restoreRequiresALiveAvailableTargetBeforeRehydratingReferences(): Unit = runBlocking {
+        val module = Module.decode(suspendModuleBytes())
+        val source = Instance(snapshotStore(), module, noOpImports())
+        source.globals[0].set(Value.Ref.Extern(77))
+        val pause = source.store.requestPause()
+        val invocation = async { source.invoke("run") }
+        val codec = integerHooks()
+        var calls = 0
+        val hooks = object : SnapshotHooks by codec {
+            override fun rehydrateExternRef(key: ByteArray): Int? {
+                calls++
+                return codec.rehydrateExternRef(key)
+            }
+        }
+        val encoded = try {
+            pause.awaitPaused()
+            source.store.awaitSnapshotCapturable()
+            val bytes = KwasmSnapshot.capture(source, codec)
+            // A parked invocation still owns the store.
+            assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(bytes, source, hooks) }
+            assertEquals(0, calls)
+            bytes
+        } finally {
+            invocation.cancelAndJoin()
+            pause.resume()
+        }
+
+        val target = Instance(snapshotStore(), module, noOpImports())
+        val initial = target.globals[0].value
+        target.store.cancel()
+        assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(encoded, target, hooks) }
+        assertFailsWith<SnapshotStateException> {
+            KwasmSnapshot.restore(encoded, module, target.store, noOpImports(), hooks)
+        }
+        assertEquals(0, calls)
+        assertEquals(initial, target.globals[0].value)
+        assertFalse(target.store.hasRestoredExecution)
+
+        // Cancelling one caller leaves the store lifetime intact. Restore is
+        // the supported way to recover the poisoned store.
+        assertTrue(source.store.poisoned)
+        KwasmSnapshot.restore(encoded, source, hooks)
+        assertEquals(1, calls)
+        assertFailsWith<SnapshotStateException> {
+            KwasmSnapshot.restore(encoded, module, source.store, noOpImports(), hooks)
+        }
+        assertEquals(1, calls)
+        assertEquals(emptyList(), source.resume())
+    }
+
+    @Test
+    fun cancellationDuringHostCommitCannotInstallAnUnusableContinuation(): Unit = runBlocking {
+        val module = Module.decode(WatComposer.compose(straightLineModuleWat()))
+        val source = Instance(snapshotStore(), module, ResolvedImports())
+        source.store.registerHostSnapshotParticipant(
+            source,
+            snapshotParticipant("test.cancel") { HostSnapshotRestore {} },
+        )
+        val pause = source.store.requestPause()
+        val invocation = async { source.invoke("run") }
+        val encoded = try {
+            pause.awaitPaused()
+            source.store.awaitSnapshotCapturable()
+            KwasmSnapshot.capture(source)
+        } finally {
+            invocation.cancelAndJoin()
+        }
+        val target = Instance(snapshotStore(), module, ResolvedImports())
+        var commits = 0
+        target.store.registerHostSnapshotParticipant(
+            target,
+            snapshotParticipant("test.cancel") {
+                HostSnapshotRestore {
+                    commits++
+                    target.store.cancel()
+                }
+            },
+        )
+        assertFailsWith<SnapshotStateException> { KwasmSnapshot.restore(encoded, target) }
+        assertEquals(1, commits)
+        assertFalse(target.store.hasRestoredExecution)
+        assertTrue(target.store.poisoned)
+    }
+
+    @Test
     fun hostParticipantStateRequiresAnAttachedInstanceBeforeRehydration(): Unit = runBlocking {
         val module = Module.decode(suspendModuleBytes())
         val source = Instance(snapshotStore(), module, noOpImports())

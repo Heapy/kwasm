@@ -134,6 +134,36 @@ class StoreSnapshotParticipantTest {
     }
 
     @Test
+    fun closedStoreRefusesNewAndPreparedHostRestores() {
+        val store = Store()
+        store.registerHostSnapshotParticipant(participant("test.closed"))
+        val snapshots = listOf(RuntimeHostSnapshot("test.closed", byteArrayOf(1)))
+        val prepared = store.prepareHostSnapshotRestore(snapshots, hooks = null)
+        store.cancel()
+        assertFailsWith<SnapshotStateException> { prepared.commit() }
+        assertFailsWith<SnapshotStateException> { store.prepareHostSnapshotRestore(snapshots, hooks = null) }
+        assertEquals(0, commits)
+    }
+
+    @Test
+    fun cancellingDuringCommitStopsLaterHostCallbacks() {
+        val store = Store()
+        val calls = mutableListOf<String>()
+        val ids = listOf("test.first", "test.second")
+        for (id in ids) {
+            store.registerHostSnapshotParticipant(participant(id) {
+                calls += id
+                store.cancel()
+            })
+        }
+        val snapshots = ids.map { RuntimeHostSnapshot(it, byteArrayOf(1)) }
+        val prepared = store.prepareHostSnapshotRestore(snapshots, hooks = null)
+        assertFailsWith<SnapshotStateException> { prepared.commit() }
+        assertEquals(listOf(ids.first()), calls)
+        assertEquals(StoreStatus.Poisoned, store.status.value)
+    }
+
+    @Test
     fun equalParticipantIdsAreIsolatedByInstance() {
         val store = Store()
         val module = Module.decode(

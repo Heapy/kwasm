@@ -665,12 +665,7 @@ public class Store(
         instance: Instance?,
         hooks: HostSnapshotHooks?,
     ): HostSnapshotRestore {
-        if (running || statusState.value !in setOf(StoreStatus.Idle, StoreStatus.Poisoned)) {
-            throw SnapshotStateException(
-                "cannot prepare host-state restore while store status is ${statusState.value}; " +
-                    "the target store must be Idle or Poisoned",
-            )
-        }
+        requireRestoreTarget()
         val preparedRevision = stateRevision
         val controlsUnchanged = controller.prepareRestoreGuard()
         val snapshotIds = snapshots.map(RuntimeHostSnapshot::participantId)
@@ -701,6 +696,7 @@ public class Store(
         val prepared = snapshots
             .sortedBy(RuntimeHostSnapshot::participantId)
             .map { snapshot ->
+                requireRestoreTarget()
                 val participant =
                     participantsById.getValue(snapshot.participantId).participant
                 if (participant is InstanceScopedHostSnapshotParticipant) {
@@ -725,11 +721,8 @@ public class Store(
                     "prepared host snapshot restore has already been committed",
                 )
             }
-            if (
-                stateRevision != preparedRevision || !controlsUnchanged() ||
-                running ||
-                statusState.value !in setOf(StoreStatus.Idle, StoreStatus.Poisoned)
-            ) {
+            requireRestoreTarget()
+            if (stateRevision != preparedRevision || !controlsUnchanged()) {
                 throw SnapshotStateException(
                     "prepared host snapshot restore is stale; Store state changed after preparation",
                 )
@@ -739,7 +732,10 @@ public class Store(
             committed = true
             stateRevision++
             try {
-                prepared.forEach(HostSnapshotRestore::commit)
+                for (participant in prepared) {
+                    participant.commit()
+                    requireRestoreTarget()
+                }
             } catch (failure: Throwable) {
                 poison()
                 throw failure
@@ -1440,6 +1436,7 @@ public class Store(
         hooks: HostSnapshotHooks?,
         restore: (readMemory: ((Int, Int) -> RuntimeMemorySnapshot)?) -> Instance,
     ): Instance {
+        requireRestoreTarget()
         if (hooks != null || hostSnapshotParticipants.isNotEmpty()) return restore(null)
         val input = RuntimeMemorySnapshot.RestoreInput(bytes)
         return try {
@@ -1507,6 +1504,7 @@ public class Store(
         imports: ResolvedImports,
         snapshot: RuntimeStoreSnapshot,
     ): Instance {
+        requireRestoreTarget()
         if (module.importedMemoryCount != 0 || module.importedTableCount != 0) {
             throw SnapshotStateException(
                 "new-instance snapshot restore cannot use imported memories or tables; " +
@@ -1530,17 +1528,26 @@ public class Store(
         }
     }
 
+    // Check once before the codec can call external hooks, and again
+    // before applying a restore. Callbacks can end the store lifetime.
+    private fun requireRestoreTarget() {
+        if (storeCancellationPending || !job.isActive) {
+            throw SnapshotStateException("cannot restore after the store lifetime has ended")
+        }
+        val state = statusState.value
+        if (running || (state != StoreStatus.Idle && state != StoreStatus.Poisoned)) {
+            throw SnapshotStateException(
+                "cannot restore while store status is $state; the target store must be Idle or Poisoned",
+            )
+        }
+    }
+
     private fun validateSnapshotForRestore(
         instance: Instance,
         snapshot: RuntimeStoreSnapshot,
     ): List<RuntimeObjectStack<GuestControlFrame>> {
         requireOwned(instance)
-        if (running || statusState.value !in setOf(StoreStatus.Idle, StoreStatus.Poisoned)) {
-            throw SnapshotStateException(
-                "cannot restore while store status is ${statusState.value}; " +
-                    "the target store must be Idle or Poisoned",
-            )
-        }
+        requireRestoreTarget()
         instance.rebindAndValidateSnapshotGraph(snapshot)
         return validateRuntimeSnapshot(instance, snapshot)
     }
@@ -1552,6 +1559,7 @@ public class Store(
         expectedFuel: Long,
         freshInstance: Boolean = false,
     ) {
+        requireRestoreTarget()
         controller.restoreFuel(expectedFuel, snapshot.fuel)
         instance.restoreRuntimeSnapshot(snapshot.instance, freshInstance)
         clearGuestFrames()

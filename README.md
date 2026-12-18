@@ -370,6 +370,13 @@ fuel wait, or a suspended host import. `KwasmSnapshot.capture` refuses
 incompatible configuration and `restore` verifies the exact module hash before
 mutating runtime state.
 
+The target store must be idle or poisoned with its lifetime job still active.
+Cancelling an invocation leaves the store eligible for restore. Cancelling
+the store itself requires a fresh target. Restore checks availability before
+decoding host references and again around host commits. If a commit cancels
+the store, earlier host effects can remain. Restore stops, poisons the store
+and leaves the guest continuation uninstalled.
+
 Resume a restored continuation with `resume()` on the instance that received
 it. A second instance sharing the store cannot capture or resume that work.
 Starting a new invocation while a restored call is pending fails without
