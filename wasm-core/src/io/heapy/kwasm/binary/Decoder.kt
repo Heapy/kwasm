@@ -954,10 +954,8 @@ public class ModuleDecoder(
             9, 18 -> Gc(sub, firstIndex = index(), secondIndex = readDataIndex(r, allowDataIndices))
             10, 17, 19 -> Gc(sub, firstIndex = index(), secondIndex = index())
             15, 26, 27, 28, 29, 30 -> Gc(sub)
-            20 -> Gc(sub, targetType = RefType(readHeapType(r), nullable = false))
-            21 -> Gc(sub, targetType = RefType(readHeapType(r), nullable = true))
-            22 -> Gc(sub, targetType = RefType(readHeapType(r), nullable = false))
-            23 -> Gc(sub, targetType = RefType(readHeapType(r), nullable = true))
+            20, 21 -> RefTest(RefType(readHeapType(r), nullable = sub == 21))
+            22, 23 -> RefCast(RefType(readHeapType(r), nullable = sub == 23))
             24, 25 -> {
                 val flagsOffset = r.absolutePosition
                 val flags = r.readByte().toInt() and 0xFF
@@ -970,13 +968,7 @@ public class ModuleDecoder(
                 val depth = readIndex(r, "label")
                 val source = RefType(readHeapType(r), nullable = (flags and 1) != 0)
                 val target = RefType(readHeapType(r), nullable = (flags and 2) != 0)
-                Gc(
-                    subOpcode = sub,
-                    flags = flags,
-                    depth = depth,
-                    sourceType = source,
-                    targetType = target,
-                )
+                BrOnCast(depth, source, target, onFailure = sub == 25)
             }
             else -> throw WasmDecodeException("invalid GC opcode $sub", subOpcodeOffset)
         }

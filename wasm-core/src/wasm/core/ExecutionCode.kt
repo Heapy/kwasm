@@ -5,7 +5,6 @@ import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.Fusion
-import io.heapy.kwasm.ir.isIrCandidate
 
 /** Counts and primitive array payload sizes. All caches are local to one [Store]. */
 @ExperimentalKwasmApi
@@ -128,7 +127,7 @@ internal class ExecutionCode(
     }
 
     private fun build(body: FrozenInstructions): BodyPlan {
-        val ir = if (body.shouldLower() && budget.tryReserve(body.size)) ExecutableBody(body) else null
+        val ir = if (body.size <= MAX_IR_BODY_INSTRUCTIONS && budget.tryReserve(body.size)) ExecutableBody(body) else null
         return BodyPlan(body.id, ir)
     }
 }
@@ -138,13 +137,3 @@ internal const val MAX_IR_BODY_INSTRUCTIONS: Int = 65_536
 // limit also bounds the aggregate array-header overhead for tiny functions.
 internal const val MAX_IR_INSTRUCTIONS_PER_STORE: Int = 262_144
 internal const val MAX_IR_BODIES_PER_STORE: Int = 4_096
-private const val IR_DENSITY_DENOMINATOR: Int = 8
-
-private fun FrozenInstructions.shouldLower(): Boolean {
-    if (size > MAX_IR_BODY_INSTRUCTIONS) return false
-    var required = (size + IR_DENSITY_DENOMINATOR - 1) / IR_DENSITY_DENOMINATOR
-    for (pc in indices) {
-        if (this[pc].isIrCandidate() && --required == 0) return true
-    }
-    return false
-}

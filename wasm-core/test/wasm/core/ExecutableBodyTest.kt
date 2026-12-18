@@ -11,6 +11,7 @@ import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
+import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.lower
@@ -53,11 +54,34 @@ class ExecutableBodyTest {
         assertTrue(ir[8].mayTrap)
         assertFalse(ir[9].needsRuntime)
         assertTrue(ir[9].mayTrap)
-        assertTrue(lower(Instr.Gc(24)).needsRuntime)
-        assertTrue(lower(Instr.Gc(25)).needsRuntime)
         assertFalse(ir[10].needsRuntime)
         assertTrue(ir[10].mayTrap)
         assertFalse(ir[11].needsRuntime)
+    }
+
+    @Test
+    fun referenceChecksExposeNullabilityAndControlEffects() {
+        val source = RefType(HeapType.Any, nullable = true)
+        val target = RefType(HeapType.I31, nullable = false)
+        val branches = listOf(
+            Instr.BrOnNull(3), Instr.BrOnNonNull(3),
+            Instr.BrOnCast(3, source, target), Instr.BrOnCast(3, source, target, onFailure = true),
+        )
+        for (branch in branches) {
+            val op = lower(branch)
+            assertFalse(op.needsRuntime)
+            assertTrue(op.changesControl)
+            assertEquals(3, op.immediate)
+        }
+        val checks = listOf(Instr.RefTest(target), Instr.RefTest(source), Instr.RefCast(target), Instr.RefCast(source))
+        for ((i, check) in checks.withIndex()) {
+            val op = lower(check)
+            assertFalse(op.needsRuntime || op.changesControl)
+            assertEquals((20 + i) shl 8 or 0xFB, op.opcode)
+            assertEquals(check is Instr.RefCast, op.mayTrap)
+        }
+        assertTrue(lower(Instr.Unreachable).mayTrap)
+        assertFalse(lower(Instr.Nop).needsRuntime)
     }
 
     @Test

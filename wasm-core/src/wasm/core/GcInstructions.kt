@@ -5,7 +5,6 @@ import io.heapy.kwasm.binary.Instr.Gc
 import io.heapy.kwasm.binary.SlotKind
 import io.heapy.kwasm.binary.slotKind
 
-/** Cast branches run in the control dispatcher. All other WasmGC operations finish synchronously. */
 internal fun execGc(
     instance: Instance,
     stack: RuntimeValueStack,
@@ -115,17 +114,6 @@ internal fun execGc(
                     destination.putReference(destinationOffset + index, segment[sourceOffset + index], origin)
                 }
             }
-        }
-        20, 21 -> {
-            val value = stack.removeLast() as Value.Ref
-            val target = instruction.targetType!!
-            stack.addLastI32(if (module.referenceMatches(value, target)) 1 else 0)
-        }
-        22, 23 -> {
-            val value = stack.removeLast() as Value.Ref
-            val target = instruction.targetType!!
-            if (!module.referenceMatches(value, target)) throw ExecutionTrap.castFailure()
-            stack.addLast(value)
         }
         26 -> stack.addLast((stack.removeLast() as Value.Ref).internalizeExtern())
         27 -> stack.addLast((stack.removeLast() as Value.Ref).externalizeAny())

@@ -195,19 +195,16 @@ class ValidatorTest {
                     Gc(0, firstIndex = 1),
                     LocalSet(0),
                     LocalGet(0),
-                    Gc(20, targetType = derivedRef),
+                    RefTest(derivedRef),
                     Drop(),
                     LocalGet(0),
-                    Gc(22, targetType = derivedRef),
+                    RefCast(derivedRef),
                     Drop(),
                     RefNull(HeapType.None),
-                    Gc(21, targetType = baseRef),
+                    RefTest(baseRef),
                     Drop(),
                     RefNull(HeapType.Index(1)),
-                    Gc(
-                        20,
-                        targetType = RefType(HeapType.Index(0), nullable = false),
-                    ),
+                    RefTest(RefType(HeapType.Index(0), nullable = false)),
                     Drop(),
                 ),
             )
@@ -222,7 +219,7 @@ class ValidatorTest {
                 emptyList(),
                 listOf(
                     RefNull(HeapType.Index(0)),
-                    Gc(20, targetType = RefType(HeapType.Index(99), nullable = false)),
+                    RefTest(RefType(HeapType.Index(99), nullable = false)),
                     Drop(),
                 ),
             )
@@ -237,10 +234,7 @@ class ValidatorTest {
                 emptyList(),
                 listOf(
                     RefNull(HeapType.Index(0)),
-                    Gc(
-                        20,
-                        targetType = RefType(HeapType.Func, nullable = false),
-                    ),
+                    RefTest(RefType(HeapType.Func, nullable = false)),
                     Drop(),
                 ),
             )
@@ -285,7 +279,7 @@ class ValidatorTest {
                         listOf(
                             I32Const(1),
                             RefNull(HeapType.Index(0)),
-                            Gc(24, depth = 0, sourceType = source, targetType = cast),
+                            BrOnCast(0, source, cast),
                             Drop(),
                             Drop(),
                             I32Const(0),
@@ -312,8 +306,7 @@ class ValidatorTest {
                         BlockType.TypeIndex(2),
                         listOf(
                             RefNull(HeapType.Index(1)),
-                            Gc(
-                                24,
+                            BrOnCast(
                                 depth = 0,
                                 sourceType = RefType(HeapType.Index(1), nullable = true),
                                 targetType = RefType(HeapType.Index(0), nullable = false),
@@ -338,8 +331,7 @@ class ValidatorTest {
                         BlockType.TypeIndex(1),
                         listOf(
                             RefNull(HeapType.Index(0)),
-                            Gc(
-                                24,
+                            BrOnCast(
                                 depth = 0,
                                 sourceType = RefType(HeapType.Index(0), nullable = true),
                                 targetType = RefType(HeapType.Index(0), nullable = false),

@@ -1,8 +1,11 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.FrozenList
+import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.binary.heapTypeSubtypeAcross
 
 /**
  * Interpreter value stack with unboxed numeric and i31 reference slots.
@@ -172,6 +175,19 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         }
         size = index
         return bits[index].toInt()
+    }
+
+    fun lastMatchesReference(module: Module, target: RefType): Boolean {
+        val index = checkedLastIndex()
+        if (tags[index] == I31) return heapTypeSubtypeAcross(null, HeapType.I31, module.typeSpace, target.heap)
+        return (valueAt(index) as Value.Ref).matchesReference(target, module)
+    }
+
+    /** Both null branches consume a null and preserve a non-null reference. */
+    fun branchOnNull(onNull: Boolean): Boolean {
+        val isNull = lastIsNullRef()
+        if (isNull) dropLast(1)
+        return isNull == onNull
     }
 
     fun lastIsNullRef(): Boolean {

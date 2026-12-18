@@ -21,6 +21,24 @@ public sealed class Instr {
     public data class BrOnNull(public val depth: Int) : Instr() { override val opcode: Int = 0xD5 }
     public data class BrOnNonNull(public val depth: Int) : Instr() { override val opcode: Int = 0xD6 }
 
+    public sealed class RefCheck : Instr() {
+        public abstract val targetType: RefType
+    }
+    public data class RefTest(override val targetType: RefType) : RefCheck() {
+        override val opcode: Int get() = if (targetType.nullable) 0x15_FB else 0x14_FB
+    }
+    public data class RefCast(override val targetType: RefType) : RefCheck() {
+        override val opcode: Int get() = if (targetType.nullable) 0x17_FB else 0x16_FB
+    }
+    public data class BrOnCast(
+        public val depth: Int,
+        public val sourceType: RefType,
+        public val targetType: RefType,
+        public val onFailure: Boolean = false,
+    ) : Instr() {
+        override val opcode: Int get() = if (onFailure) 0x19_FB else 0x18_FB
+    }
+
     // --- Parametric ---
     public object Unreachable : Instr() { override val opcode: Int = 0x00 }
     public object Nop : Instr() { override val opcode: Int = 0x01 }
@@ -215,20 +233,11 @@ public sealed class Instr {
         }
     }
 
-    /**
-     * Instruction in the 0xFB GC opcode space. The immediate fields are named
-     * generically because their meaning is selected by [subOpcode]; unlike a
-     * raw byte catch-all, this retains typed heap/ref immediates for validation.
-     */
     public data class Gc(
         public val subOpcode: Int,
         public val firstIndex: Int = -1,
         public val secondIndex: Int = -1,
         public val count: Int = -1,
-        public val flags: Int = 0,
-        public val depth: Int = -1,
-        public val sourceType: RefType? = null,
-        public val targetType: RefType? = null,
     ) : Instr() {
         override val opcode: Int = 0xFB
     }

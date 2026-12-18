@@ -229,6 +229,8 @@ internal object Interpreter {
     ) {
         val immediate = op.immediate
         when (val opcode = op.opcode) {
+            0x00 -> throw ExecutionTrap.unreachable()
+            0x01 -> Unit
             0x1A -> stack.dropLast(immediate)
             0x1B, 0x1C -> select(stack)
             0x20 -> locals.copyTo(
@@ -259,6 +261,7 @@ internal object Interpreter {
             0xD2 -> stack.addLast(Value.Ref.Func(immediate, instance))
             0xD3 -> stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
             0xD4 -> if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
+            0x14_FB, 0x15_FB, 0x16_FB, 0x17_FB -> checkReference(instance, stack, body[pc] as RefCheck)
             0xFB -> execGc(instance, stack, body[pc] as Gc)
             in 0x08FC..0x11FC -> execBulk(instance, body[pc] as Bulk, stack)
             else -> execTruncSat(opcode, stack)
@@ -280,6 +283,12 @@ internal object Interpreter {
             0x0D -> return stack.removeLastI32() != 0 && branch(store, frame, op.immediate)
             0x0E -> return branch(store, frame, (body[pc] as BrTable).depthFor(stack.removeLastI32()))
             0x0F -> finishFunction(store, frame)
+            0xD5, 0xD6 -> return stack.branchOnNull(op.opcode == 0xD5) && branch(store, frame, op.immediate)
+            0x18_FB, 0x19_FB -> {
+                val cast = body[pc] as BrOnCast
+                val matches = stack.lastMatchesReference(frame.instance.module, cast.targetType)
+                return matches != cast.onFailure && branch(store, frame, op.immediate)
+            }
             else -> error("invalid control transfer")
         }
         return false
@@ -303,6 +312,17 @@ internal object Interpreter {
         }
     }
 
+    private fun checkReference(instance: Instance, stack: RuntimeValueStack, instruction: RefCheck) {
+        val matches = stack.lastMatchesReference(instance.module, instruction.targetType)
+        when (instruction) {
+            is RefCast -> if (!matches) throw ExecutionTrap.castFailure()
+            is RefTest -> {
+                stack.dropLast(1)
+                stack.addLastI32(if (matches) 1 else 0)
+            }
+        }
+    }
+
     private fun refIsNull(stack: RuntimeValueStack) {
         val isNull = stack.lastIsNullRef()
         stack.dropLast(1)
@@ -321,32 +341,10 @@ internal object Interpreter {
             Else, End, Nop -> Unit
             Unreachable -> throw ExecutionTrap.unreachable()
             Return -> finishFunction(store, frame)
-            is Br -> {
-                if (branch(store, frame, instruction.depth)) {
-                    store.checkpoint(
-                        handleFuel = false,
-                        listenerAlreadyNotified = true,
-                    )
-                }
-            }
-            is BrIf -> {
-                if (
-                    stack.removeLastI32() != 0 &&
-                    branch(store, frame, instruction.depth)
-                ) {
-                    store.checkpoint(
-                        handleFuel = false,
-                        listenerAlreadyNotified = true,
-                    )
-                }
-            }
-            is BrTable -> {
-                val depth = instruction.depthFor(stack.removeLastI32())
-                if (branch(store, frame, depth)) {
-                    store.checkpoint(
-                        handleFuel = false,
-                        listenerAlreadyNotified = true,
-                    )
+            is Br, is BrIf, is BrTable, is BrOnNull, is BrOnNonNull, is BrOnCast -> {
+                val control = frame.controls.last()
+                if (executeIrControl(store, frame, lower(instruction), control.body, control.pc - 1)) {
+                    store.checkpoint(handleFuel = false, listenerAlreadyNotified = true)
                 }
             }
             is CallSite -> {
@@ -375,43 +373,13 @@ internal object Interpreter {
             RefAsNonNull -> {
                 if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
             }
-            is BrOnNull -> {
-                if (stack.lastIsNullRef()) {
-                    stack.removeLast()
-                    if (branch(store, frame, instruction.depth)) {
-                        store.checkpoint(
-                            handleFuel = false,
-                            listenerAlreadyNotified = true,
-                        )
-                    }
-                }
-            }
-            is BrOnNonNull -> {
-                if (stack.lastIsNullRef()) {
-                    stack.removeLast()
-                } else {
-                    if (branch(store, frame, instruction.depth)) {
-                        store.checkpoint(
-                            handleFuel = false,
-                            listenerAlreadyNotified = true,
-                        )
-                    }
-                }
-            }
             is Throw, ThrowRef, is Rethrow -> {
                 if (dispatchGuestException(store, frame, lower(instruction))) {
                     store.checkpoint(handleFuel = false, listenerAlreadyNotified = true)
                 }
             }
-            is Gc -> if (instruction.subOpcode in 24..25) {
-                val value = stack.last() as Value.Ref
-                val matches = instance.module.referenceMatches(value, instruction.targetType!!)
-                if (matches == (instruction.subOpcode == 24) && branch(store, frame, instruction.depth)) {
-                    store.checkpoint(handleFuel = false, listenerAlreadyNotified = true)
-                }
-            } else {
-                execGc(instance, stack, instruction)
-            }
+            is RefCheck -> checkReference(instance, stack, instruction)
+            is Gc -> execGc(instance, stack, instruction)
             is LocalGet -> store.stack.locals.copyTo(frame.localsBase + instruction.index, stack)
             is LocalSet -> stack.moveLastTo(store.stack.locals, frame.localsBase + instruction.index)
             is LocalTee -> stack.copyTo(stack.lastIndex, store.stack.locals, frame.localsBase + instruction.index)

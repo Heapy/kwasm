@@ -182,7 +182,7 @@ private fun Instance.snapshotGraphValueMatches(value: Value, expected: ValType):
                 objectValue.owner = gcOwner
             }
         }
-        module.referenceMatches(reference, referenceType)
+        reference.matchesReference(referenceType, module)
     }
 }
 

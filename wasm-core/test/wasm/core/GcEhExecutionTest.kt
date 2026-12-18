@@ -34,6 +34,42 @@ import kotlinx.coroutines.withTimeout
 
 class GcEhExecutionTest {
     @Test
+    fun i31ChecksPreserveTheSignedPayloadAndCastTrapPc(): Unit = runBlocking {
+        val typesToCheck = listOf(HeapType.I31, HeapType.Eq, HeapType.Any, HeapType.Struct)
+        val module = validatedModule {
+            types += FuncType(emptyList(), List(5) { ValType.I32 })
+            types += FuncType(emptyList(), emptyList())
+            functions += Function(0, emptyList(), buildList {
+                for (heap in typesToCheck) {
+                    add(I32Const(-7))
+                    add(Gc(28))
+                    add(RefTest(RefType(heap, nullable = false)))
+                }
+                add(I32Const(-7))
+                add(Gc(28))
+                add(RefCast(RefType(HeapType.I31, nullable = false)))
+                add(Gc(29))
+            })
+            functions += Function(1, emptyList(), listOf(
+                I32Const(3), Gc(28), RefCast(RefType(HeapType.Struct, nullable = true)), Drop(),
+            ))
+        }
+        val metered = StoreConfig(fuelEnabled = true, initialFuel = 100, instructionCosts = InstructionCostTable { 1L })
+        for (config in listOf(StoreConfig(), metered)) {
+            val store = Store(config)
+            try {
+                val instance = Instance(store, module, ResolvedImports())
+                assertEquals(listOf(1, 1, 1, 0, -7).map { Value.I32(it) }, instance.invokeFunction(0))
+                val trap = assertFailsWith<ExecutionTrap> { instance.invokeFunction(1) }
+                assertEquals(TrapKind.CAST_FAILURE, trap.kind)
+                assertEquals(2, trap.guestStack.single().instructionIndex)
+            } finally {
+                store.cancel()
+            }
+        }
+    }
+
+    @Test
     fun aCatchToALoopParksWithItsPayloadAndNoTryFrame(): Unit = runBlocking {
         val module = validatedModule {
             types += FuncType(listOf(ValType.I32), emptyList())
@@ -308,16 +344,16 @@ class GcEhExecutionTest {
                     Gc(0, firstIndex = 1),
                     LocalSet(0),
                     LocalGet(0),
-                    Gc(20, targetType = cast),
+                    RefTest(cast),
                     LocalGet(0),
-                    Gc(22, targetType = cast),
+                    RefCast(cast),
                     RefIsNull,
                     Block(
                         BlockType.TypeIndex(2),
                         listOf(
                             I32Const(7),
                             LocalGet(0),
-                            Gc(24, depth = 0, sourceType = source, targetType = cast),
+                            BrOnCast(0, source, cast),
                             Drop(),
                             Drop(),
                             I32Const(9),
@@ -332,7 +368,7 @@ class GcEhExecutionTest {
                         listOf(
                             I32Const(11),
                             LocalGet(0),
-                            Gc(25, depth = 0, sourceType = source, targetType = cast),
+                            BrOnCast(0, source, cast, onFailure = true),
                             Drop(),
                             Drop(),
                             I32Const(13),

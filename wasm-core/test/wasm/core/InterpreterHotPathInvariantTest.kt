@@ -130,8 +130,8 @@ class InterpreterHotPathInvariantTest {
         assertSame(first, planner.planFor(body))
         assertEquals(2, planner.plannedBodies)
         assertEquals(2, planner.plannedInstructions)
-        assertEquals(1, planner.irBodies)
-        assertEquals(1, planner.irInstructions)
+        assertEquals(2, planner.irBodies)
+        assertEquals(2, planner.irInstructions)
         assertEquals(0, planner.fusionBytes)
     }
 
@@ -237,35 +237,15 @@ class InterpreterHotPathInvariantTest {
     }
 
     @Test
-    fun sparseBodyExecutesWithoutCachedIr(): Unit = runBlocking {
-        val module = moduleReturning(
-            List<Instr>(80) { index ->
-                if (index == 0) I32Const(7) else Instr.Nop
-            },
-        )
+    fun nopsKeepTheirSourcePcsAndEachConsumeOneUnitOfFuel(): Unit = runBlocking {
+        val module = moduleReturning(listOf(I32Const(7)) + List(79) { Instr.Nop })
         val body = module.functions.single().body
-
-        for (mode in CheckpointMode.entries) {
-            val store = Store(StoreConfig(checkpointMode = mode))
-            assertNull(store.code.planFor(body).ir)
-            assertEquals(
-                listOf(Value.I32(7)),
-                Instance(store, module, ResolvedImports()).invoke("value"),
-            )
-        }
-    }
-
-    @Test
-    fun loweringDensityIncludesTheOneEighthBoundary() {
-        val atBoundary = List<Instr>(16) { index ->
-            if (index < 2) I32Const(index) else Instr.Nop
-        }
-        val belowBoundary = List<Instr>(17) { index ->
-            if (index < 2) I32Const(index) else Instr.Nop
-        }
-
-        assertNotNull(Store().code.planFor(freezeInstructions(atBoundary)).ir)
-        assertNull(Store().code.planFor(freezeInstructions(belowBoundary)).ir)
+        val store = Store(StoreConfig(fuelEnabled = true, initialFuel = 80, checkpointInterval = 7))
+        val ir = assertNotNull(store.code.planFor(body).ir)
+        assertEquals(80, ir.size)
+        assertEquals(0x01, ir[79].opcode)
+        assertEquals(listOf(Value.I32(7)), Instance(store, module, ResolvedImports()).invoke("value"))
+        assertEquals(0L, store.fuel)
     }
 
     @Test

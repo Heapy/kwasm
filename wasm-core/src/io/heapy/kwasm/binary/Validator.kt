@@ -1028,6 +1028,8 @@ private class Validator(
                     }
                     markUnreachable()
                 }
+                is RefCheck -> validateRefTestOrCast(instruction, instructionIndex)
+                is BrOnCast -> validateBrOnCast(instruction, instructionIndex)
                 is Gc -> validateGc(instruction, instructionIndex)
             }
         }
@@ -1270,9 +1272,6 @@ private class Validator(
                     repeat(3) { pop(ValType.I32) }
                     pop(objectRef(instruction.firstIndex))
                 }
-                20, 21 -> validateRefTestOrCast(instruction, cast = false, instructionIndex)
-                22, 23 -> validateRefTestOrCast(instruction, cast = true, instructionIndex)
-                24, 25 -> validateBrOnCast(instruction, instructionIndex)
                 26 -> {
                     val ref = popReference()
                     if (ref != null && !owner.heapSubtype(ref.heap, HeapType.Extern)) {
@@ -1362,13 +1361,8 @@ private class Validator(
             }
         }
 
-        private fun validateRefTestOrCast(
-            instruction: Gc,
-            cast: Boolean,
-            instructionIndex: Int,
-        ) {
+        private fun validateRefTestOrCast(instruction: RefCheck, instructionIndex: Int) {
             val target = instruction.targetType
-                ?: invalidInstruction("reference cast is missing its target type", instructionIndex)
             owner.validateReferenceType(target, instructionLocation(instructionIndex))
             val actual = popAny()
             val source = actual as? RefType
@@ -1392,14 +1386,12 @@ private class Validator(
                     instructionIndex,
                 )
             }
-            push(if (cast) target else ValType.I32)
+            push(if (instruction is RefCast) target else ValType.I32)
         }
 
-        private fun validateBrOnCast(instruction: Gc, instructionIndex: Int) {
+        private fun validateBrOnCast(instruction: BrOnCast, instructionIndex: Int) {
             val source = instruction.sourceType
-                ?: invalidInstruction("br_on_cast is missing its source type", instructionIndex)
             val castType = instruction.targetType
-                ?: invalidInstruction("br_on_cast is missing its target type", instructionIndex)
             val location = instructionLocation(instructionIndex)
             owner.validateReferenceType(source, location)
             owner.validateReferenceType(castType, location)
@@ -1418,7 +1410,7 @@ private class Validator(
                     instructionIndex,
                 )
             val difference = referenceTypeDifference(source, castType)
-            val branchType = if (instruction.subOpcode == 24) castType else difference
+            val branchType = if (instruction.onFailure) difference else castType
             if (!owner.isSubtype(branchType, labelRef)) {
                 invalidInstruction(
                     "br_on_cast branch type $branchType does not match label type $labelRef",
@@ -1430,7 +1422,7 @@ private class Validator(
             val prefix = target.labelTypes.dropLast(1)
             popAll(prefix)
             pushAll(prefix)
-            push(if (instruction.subOpcode == 24) difference else castType)
+            push(if (instruction.onFailure) castType else difference)
         }
 
         private fun referenceTypeDifference(source: RefType, removed: RefType): RefType =

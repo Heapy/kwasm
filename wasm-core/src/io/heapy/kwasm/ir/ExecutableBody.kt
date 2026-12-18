@@ -53,6 +53,9 @@ internal value class IrInstruction(val bits: Long) {
 private val scalarEffects = IntArray(256) { opcode ->
     when (opcode) {
         in 0x02..0x04, 0x06, in 0x0C..0x0F, 0x1F -> CONTROL
+        0x00 -> TRAP
+        0x01 -> 0
+        0xD5, 0xD6 -> CONTROL
         in 0x08..0x0A -> CONTROL or TRAP
         in 0x10..0x15 -> CONTROL or CALL or TRAP
         in 0x1A..0x1C, in 0x20..0x24, in 0x41..0x44, in 0xD0..0xD3, 0xFC -> 0
@@ -72,11 +75,11 @@ internal fun Instr.requiresCallCheckpoint(): Boolean = effects(opcode) and CALL 
 private fun Instr.loweredEffects(): Int = when {
     this is Instr.RawImmediate -> RUNTIME or TRAP
     this is Instr.Bulk -> TRAP
-    this is Instr.Gc && subOpcode !in 24..25 -> TRAP
+    this is Instr.Gc || this is Instr.RefCast -> TRAP
+    this is Instr.RefTest -> 0
+    this is Instr.BrOnCast -> CONTROL
     else -> effects(opcode)
 }
-
-internal fun Instr.isIrCandidate(): Boolean = loweredEffects() and RUNTIME == 0
 
 internal fun lower(instruction: Instr): IrInstruction {
     val opcode = instruction.opcode
@@ -95,6 +98,9 @@ internal fun lower(instruction: Instr): IrInstruction {
             val descriptor = opcode or effects or (instruction.tableIndex shl INDEX_SHIFT)
             return IrInstruction((instruction.typeIndex.toLong() shl 32) or descriptor.toUInt().toLong())
         }
+        is Instr.BrOnCast -> instruction.depth
+        is Instr.BrOnNull -> instruction.depth
+        is Instr.BrOnNonNull -> instruction.depth
         is Instr.Br -> instruction.depth
         is Instr.BrIf -> instruction.depth
         is Instr.Drop -> instruction.n
