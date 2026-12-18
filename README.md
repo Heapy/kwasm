@@ -36,7 +36,7 @@ The implementation contract and requirement IDs live in
   explicit pause requests produce coordinated safe points, and fuel can be
   used as a scheduling primitive.
 - **State is portable data.** Memories, tables, globals, value/call stacks,
-  segment state, pending imports, and completed bindgen `begin` results have a
+  segment state, pending imports and bindgen calls in both directions have a
   versioned snapshot format bound to the SHA-256 of the exact module bytes.
 - **The runtime is common Kotlin.** Core semantics do not delegate to a
   browser engine or use JVM reflection.
@@ -532,8 +532,10 @@ decoding host references and again around host commits. If a commit cancels
 the store, earlier host effects can remain. Restore stops, poisons the store
 and leaves the guest continuation uninstalled.
 
-Resume a restored continuation with `resume()` on the instance that received
-it. A second instance sharing the store cannot capture or resume that work.
+For ordinary guest calls, resume the instance that received the snapshot with
+`instance.resume()`. A non-null `store.restoredHostProtocol` requires the matching
+[host adapter](wasm-bindgen-runtime/RUNTIME_ABI.md#restoring-a-host-to-guest-call)
+to complete the call. A sibling instance cannot capture or resume that work.
 Starting a new invocation while a restored call is pending fails without
 discarding the continuation. A snapshot with a pending host call requires a
 local host binding at that index on restore. Resuming calls the binding again

@@ -76,6 +76,22 @@ queued caller leaves the active guest alone. Nested calls into the same store
 and blocking calls on a busy store fail immediately. Dispatch follow-up UI
 events after the current call returns.
 
+## Restoring a host-to-guest call
+
+During dispatch, keep the borrowed request intact until return. Capturing a
+parked dispatch records the return protocol `kwasm.bindgen.invoke.v1` and two
+little-endian u32 values, request pointer and length. Capture during allocation
+or release fails. The host's Kotlin continuation and queued calls stay local.
+
+After either `KwasmSnapshot.restore` overload, route a store with
+`restoredHostProtocol == KwasmInstanceHostInvoker.PROTOCOL` to
+`instance.asBindgenHostInvoker(limits).resume()`. It validates the saved request
+under the destination limits before replaying the guest, returns the same
+encoded bytes as `invokeSuspend` and releases both allocations. A rejected
+request leaves the execution parked for a retry. Once dispatch returns, even
+an oversized valid result is released. The raw `Instance.resume()` rejects
+adapter-owned executions.
+
 ## Generated Kotlin/Wasm guest glue
 
 For `wasmJs` and `wasmWasi` compilations, KSP emits real top-level

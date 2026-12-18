@@ -165,7 +165,7 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 
 `[SNAP-1]` A snapshot MAY be taken only when the instance is *suspended at a defined point*: (a) inside a `suspend` host import (captured as "pending import: function index + already-popped args"), (b) fuel-exhaustion suspension, (c) explicit pause `[SUSP-2c]`. Never mid-instruction; never from another thread while running.
 
-`[SNAP-2]` Captured state: all memories, tables, globals, the GC heap reachable from roots, the frame stack + value stack + per-frame pc/locals, pending-import descriptor. NOT captured: host objects behind `externref` (replaced by host-supplied rehydration keys via a `SnapshotHooks` callback; absent hooks → snapshot fails with a diagnostic listing offending refs), open WASI resources (same mechanism, provided by `:wasi`).
+`[SNAP-2]` Capture the instance storage, reachable guest heap, frames, value stack, pending import and optional host return protocol. A portable adapter supplies its return state during dispatch and exclusively owns resumption. Reject capture during adapter setup or cleanup. Host objects behind `externref` and open WASI resources require portable keys supplied through snapshot hooks.
 
 `[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 4 requires identical alias groups for imported memories, tables, globals and tags. It uses little-endian sections and stores numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
 

@@ -1,6 +1,7 @@
 package io.heapy.kwasm.bindgen.runtime
 
 import io.heapy.kwasm.ExportedFunction
+import io.heapy.kwasm.HostCall
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.Value
@@ -107,42 +108,57 @@ public class KwasmInstanceHostInvoker(
         function: String,
         arguments: ByteArray,
     ): ByteArray = blockingBridge.execute {
-        instance.withHostCall(blocking = true) { invokeLocked(boundary, function, arguments) }
+        instance.withHostCall(PROTOCOL, blocking = true) {
+            invokeLocked(boundary, function, arguments)
+        }
     }
 
     override suspend fun invokeSuspend(
         boundary: String,
         function: String,
         arguments: ByteArray,
-    ): ByteArray = instance.withHostCall {
+    ): ByteArray = instance.withHostCall(PROTOCOL) {
         invokeLocked(boundary, function, arguments)
     }
 
-    private suspend fun invokeLocked(
+    /** Complete a restored dispatch, copy its result and release both guest allocations. */
+    public suspend fun resume(): ByteArray = instance.withHostCall(PROTOCOL, resume = true) {
+        val reader = BindgenStateReader(checkNotNull(restoredPayload))
+        val request = GuestRegion(reader.nonNegativeInt("request pointer"), reader.positiveInt("request length"))
+        reader.requireEnd()
+        requireRegionInMemory(request, "restored request")
+        WasmGuestRuntimeRequestCodec.validateRegion(memory.data(), request.pointer, request.length, limits)
+        complete(request) { resumeDispatch() }
+    }
+
+    private suspend fun HostCall.invokeLocked(
         boundary: String,
         function: String,
         arguments: ByteArray,
     ): ByteArray {
         val request = WasmGuestRuntimeRequestCodec.encode(boundary, function, arguments, limits)
-        var requestRegion: GuestRegion? = null
+        val region = allocate(request.size, "request allocation")
+        return complete(region) {
+            request.copyInto(memory.data(), destinationOffset = region.pointer)
+            dispatch(invokeFunction, listOf(Value.I32(region.pointer), Value.I32(region.length))) {
+                val state = BindgenStateWriter(8)
+                state.u32(region.pointer)
+                state.u32(region.length)
+                state.result()
+            }
+        }
+    }
+
+    private suspend inline fun complete(requestRegion: GuestRegion, execute: () -> List<Value>): ByteArray {
         var resultRegion: GuestRegion? = null
         var primaryFailure: Throwable? = null
-
         try {
-            requestRegion = allocate(request.size, "request allocation")
-            request.copyInto(
-                destination = memory.data(),
-                destinationOffset = requestRegion.pointer,
-            )
-
-            val packedResult = requireI64Result(
-                function = invokeFunction,
-                arguments = listOf(
-                    Value.I32(requestRegion.pointer),
-                    Value.I32(requestRegion.length),
-                ),
-                contractElement = WasmGuestRuntimeAbi.INVOKE_EXPORT,
-            )
+            val results = execute()
+            val packedResult = (results.singleOrNull() as? Value.I64)?.v
+                ?: throw KwasmBindgenContractException(
+                    WasmGuestRuntimeAbi.INVOKE_EXPORT,
+                    "expected one i64 result, received ${results.describe()}",
+                )
             val candidate = decodeResultRegion(packedResult)
             requireDisjointAllocations(requestRegion, candidate)
             requireRegionInMemory(candidate, "result allocation")
@@ -157,30 +173,24 @@ public class KwasmInstanceHostInvoker(
             primaryFailure = failure
             throw failure
         } finally {
-            val cleanupFailures = mutableListOf<Throwable>()
-            resultRegion?.let { region ->
-                try {
-                    release(region)
-                } catch (failure: Throwable) {
-                    cleanupFailures += failure
-                }
-            }
-            requestRegion?.let { region ->
-                try {
-                    release(region)
-                } catch (failure: Throwable) {
-                    cleanupFailures += failure
-                }
-            }
-
-            if (primaryFailure != null) {
-                cleanupFailures.forEach(primaryFailure::addSuppressed)
-            } else if (cleanupFailures.isNotEmpty()) {
-                val cleanupFailure = cleanupFailures.first()
-                cleanupFailures.drop(1).forEach(cleanupFailure::addSuppressed)
-                throw cleanupFailure
+            // A rejected resume still belongs to the parked execution and may be retried.
+            if (!instance.store.hasRestoredExecution && !instance.store.poisoned) {
+                val failure = releaseSafely(requestRegion, releaseSafely(resultRegion, primaryFailure))
+                if (primaryFailure == null && failure != null) throw failure
             }
         }
+    }
+
+    private suspend fun releaseSafely(region: GuestRegion?, primary: Throwable?): Throwable? {
+        if (region != null && !instance.store.poisoned) {
+            try {
+                release(region)
+            } catch (failure: Throwable) {
+                if (primary == null) return failure
+                if (failure !== primary) primary.addSuppressed(failure)
+            }
+        }
+        return primary
     }
 
     private suspend fun allocate(size: Int, contractElement: String): GuestRegion {
@@ -224,19 +234,6 @@ public class KwasmInstanceHostInvoker(
             )
         }
         return result.v
-    }
-
-    private suspend fun requireI64Result(
-        function: ExportedFunction,
-        arguments: List<Value>,
-        contractElement: String,
-    ): Long {
-        val results = function.invoke(arguments)
-        return (results.singleOrNull() as? Value.I64)?.v
-            ?: throw KwasmBindgenContractException(
-                contractElement,
-                "expected one i64 result, received ${results.describe()}",
-            )
     }
 
     private fun decodeResultRegion(packed: Long): GuestRegion {
@@ -320,8 +317,9 @@ public class KwasmInstanceHostInvoker(
             get() = pointer.toLong() + length
     }
 
-    private companion object {
-        val UINT32_MASK: ULong = 0xFFFF_FFFFuL
+    public companion object {
+        public const val PROTOCOL: String = "kwasm.bindgen.invoke.v1"
+        private val UINT32_MASK: ULong = 0xFFFF_FFFFuL
     }
 }
 

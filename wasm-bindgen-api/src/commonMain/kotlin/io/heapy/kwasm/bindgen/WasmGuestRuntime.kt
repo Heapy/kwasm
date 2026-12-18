@@ -124,7 +124,26 @@ public object WasmGuestRuntimeRequestCodec {
         start: Int,
         length: Int,
         limits: WasmGuestRuntimeLimits,
-    ): WasmGuestRuntimeRequest {
+    ): WasmGuestRuntimeRequest = readRegion(request, start, length, limits) { boundary, function, offset, size ->
+        WasmGuestRuntimeRequest(boundary, function, request.copyOfRange(offset, offset + size))
+    }
+
+    /** Recheck a suspended request under the destination limits without copying its arguments. */
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun validateRegion(
+        request: ByteArray,
+        start: Int,
+        length: Int,
+        limits: WasmGuestRuntimeLimits,
+    ): Unit = readRegion(request, start, length, limits) { _, _, _, _ -> }
+
+    private inline fun <T> readRegion(
+        request: ByteArray,
+        start: Int,
+        length: Int,
+        limits: WasmGuestRuntimeLimits,
+        finish: (String, String, Int, Int) -> T,
+    ): T {
         if (start < 0 || length < 0 || start > request.size || length > request.size - start) {
             throw WasmGuestRuntimeProtocolException("request region is outside the supplied buffer")
         }
@@ -177,11 +196,7 @@ public object WasmGuestRuntimeRequestCodec {
         offset += boundarySize
         val function = request.decodeWireName(offset, functionSize, "function")
         offset += functionSize
-        return WasmGuestRuntimeRequest(
-            boundary = boundary,
-            function = function,
-            arguments = request.copyOfRange(offset, offset + argumentsSize),
-        )
+        return finish(boundary, function, offset, argumentsSize)
     }
 
     private fun encodeWireName(value: String, field: String): ByteArray {

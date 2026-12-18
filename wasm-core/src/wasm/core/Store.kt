@@ -395,6 +395,8 @@ public class Store(
     public val pendingImport: PendingImport?
         get() = currentPendingImport?.let { PendingImport(it.functionIndex, it.arguments()) }
     public val hasRestoredExecution: Boolean get() = restoredInstance != null
+    /** When present, only the matching adapter can finish the restored call. */
+    public val restoredHostProtocol: String? get() = hostCalls.restored?.participantId
 
     private val statusState = MutableStateFlow(StoreStatus.Idle)
     internal val gcHeap = GcHeap(this)
@@ -779,7 +781,7 @@ public class Store(
     internal fun beginInvocation(callerJob: Job?) {
         if (poisoned) throw PoisonedStoreException()
         requireNotRunning()
-        if (hasRestoredExecution && (frames.isNotEmpty() || currentPendingImport != null)) {
+        if (hasRestoredExecution && (frames.isNotEmpty() || currentPendingImport != null || hostCalls.restored != null)) {
             throw SnapshotStateException("resume the restored execution before starting a new invocation")
         }
         running = true
@@ -799,15 +801,20 @@ public class Store(
         stateRevision++
     }
 
-    internal fun beginRestoredInvocation(instance: Instance, callerJob: Job?): RuntimePendingImportSnapshot? {
-        if (poisoned) throw PoisonedStoreException()
-        requireNotRunning()
+    internal fun requireRestoredInstance(instance: Instance) {
         if (!hasRestoredExecution) {
             throw SnapshotStateException("store has no restored execution to resume")
         }
         if (restoredInstance !== instance) {
             throw SnapshotStateException("the restored execution belongs to another instance")
         }
+    }
+
+    internal fun beginRestoredInvocation(instance: Instance, callerJob: Job?): RuntimePendingImportSnapshot? {
+        if (poisoned) throw PoisonedStoreException()
+        requireNotRunning()
+        requireRestoredInstance(instance)
+        hostCalls.beginResume()
         running = true
         observeInvocationCancellation(callerJob)
         restoredInstance = null
@@ -1371,7 +1378,6 @@ public class Store(
             if (restoredInstance != null && restoredInstance !== instance) {
                 throw SnapshotStateException("the restored execution belongs to another instance")
             }
-            if (hostCalls.busy) throw SnapshotStateException("cannot snapshot an incomplete host call")
             beforeCopy()
             snapshotCaptureActive = true
             return capture()
@@ -1389,6 +1395,7 @@ public class Store(
     }
 
     private fun copySnapshotState(instance: Instance, copyMemories: Boolean): RuntimeStoreSnapshot {
+        val hostCall = hostCalls.capture(instance)
         if (framesSpanOtherInstance(instance)) {
             throw SnapshotStateException(
                 "the suspended frame stack spans an instance not being snapshotted",
@@ -1441,6 +1448,7 @@ public class Store(
             valueStack = valueStack.toList(),
             frames = frameSnapshots,
             pendingImport = currentPendingImport,
+            hostCall = hostCall,
             fuel = fuel,
             instructionsUntilCheckpoint = instructionsUntilCheckpoint,
         )
@@ -1638,6 +1646,7 @@ public class Store(
         fuelSliceSize = instructionsUntilCheckpoint
         running = false
         restoredInstance = instance
+        hostCalls.restored = snapshot.hostCall
         statusState.value = StoreStatus.Paused
         stateRevision++
     }
@@ -1657,6 +1666,9 @@ public class Store(
                 "checkpoint countdown ${snapshot.instructionsUntilCheckpoint} is outside " +
                     "0..${config.checkpointInterval}",
             )
+        }
+        if (snapshot.hostCall != null && snapshot.frames.isEmpty() && snapshot.pendingImport == null) {
+            throw SnapshotStateException("a host call needs a suspended guest dispatch")
         }
         val values = snapshot.valueStack(instance)
         if (values.size > config.limits.maxValueStackSlots) {

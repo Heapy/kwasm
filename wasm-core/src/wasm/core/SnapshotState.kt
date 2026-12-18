@@ -332,6 +332,7 @@ public class RuntimeStoreSnapshot(
     public val pendingImport: RuntimePendingImportSnapshot?,
     public val fuel: Long,
     public val instructionsUntilCheckpoint: Int,
+    public val hostCall: RuntimeHostSnapshot? = null,
 ) {
     private val values = SnapshotValues(valueStack)
     public val frames: List<RuntimeFrameSnapshot> = frames.frozen()

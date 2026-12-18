@@ -68,11 +68,12 @@ internal object SnapshotBinary {
     private val FLAG_HOST_STATE: ULong = 1uL shl 8
     private val FLAG_EXTERNALIZED_GUEST_REFS: ULong = 1uL shl 9
     private val FLAG_ELEMENT_VALUES: ULong = 1uL shl 10
+    private val FLAG_HOST_RETURN: ULong = 1uL shl 11
     private val KNOWN_FLAGS: ULong =
         FLAG_CANONICAL_NANS or FLAG_PENDING_IMPORT or FLAG_EXECUTION_STACKS or
             FLAG_EXTERN_REFS or FLAG_HEAP_GRAPH or FLAG_HOST_EXTERN_REFS or
             FLAG_CONVERTED_REFS or FLAG_CAUGHT_EXCEPTIONS or FLAG_HOST_STATE or
-            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES
+            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES or FLAG_HOST_RETURN
 
     private const val SECTION_CONFIGURATION = 1
     private const val SECTION_MEMORIES = 2
@@ -108,6 +109,7 @@ internal object SnapshotBinary {
         externs.throwIfMissing()
 
         var flags = FLAG_CANONICAL_NANS
+        if (state.hostCall != null) flags = flags or FLAG_HOST_RETURN
         if (state.pendingImport != null) flags = flags or FLAG_PENDING_IMPORT
         if (state.frames.isNotEmpty() || state.valueStack().isNotEmpty()) {
             flags = flags or FLAG_EXECUTION_STACKS
@@ -220,6 +222,7 @@ internal object SnapshotBinary {
                 u32(pending.functionIndex)
                 values(pending.arguments(), "pending import argument", externs, graph)
             }
+            state.hostCall?.let { hostSnapshot(it, limits) }
         }
         writer.section(SECTION_SEGMENTS) {
             u32(state.instance.elementSegmentsDropped.size)
@@ -276,14 +279,7 @@ internal object SnapshotBinary {
             writer.patchU16(countOffset, otherSections + 1)
             writer.section(SECTION_HOST_STATE) {
                 u32(hostStates.size)
-                hostStates.forEach { snapshot ->
-                    utf8U16(
-                        snapshot.participantId,
-                        limits.maxHostParticipantIdBytes,
-                        "host participant id",
-                    )
-                    bytePayload(snapshot.size, snapshot::copyInto)
-                }
+                hostStates.forEach { hostSnapshot(it, limits) }
             }
         }
         return writer.finish(destination)
@@ -466,6 +462,10 @@ internal object SnapshotBinary {
             decodeCaughtExceptions(it, baseFrames, externs, graph, limits)
         } ?: baseFrames
         val pending = decodePendingImport(pendingPayload!!, externs, graph, limits)
+        val hostCall = if (header.featureFlags and FLAG_HOST_RETURN != 0uL) {
+            pendingPayload.hostSnapshot(limits, "host return")
+        } else null
+        pendingPayload.requireEof("pending import section")
         val segments = decodeSegments(
             segmentsPayload!!, externs, graph, limits,
             hasValues = header.featureFlags and FLAG_ELEMENT_VALUES != 0uL,
@@ -500,6 +500,7 @@ internal object SnapshotBinary {
             valueStack = valueStack,
             frames = frames,
             pendingImport = pending,
+            hostCall = hostCall,
             fuel = fuel,
             instructionsUntilCheckpoint = checkpointCountdown,
         )
@@ -753,7 +754,6 @@ internal object SnapshotBinary {
         } else {
             null
         }
-        reader.requireEof("pending import section")
         return result
     }
 
@@ -959,6 +959,24 @@ internal object SnapshotBinary {
         return Segments(dropped, data, values)
     }
 
+    private fun SnapshotWriter.hostSnapshot(snapshot: RuntimeHostSnapshot, limits: SnapshotLimits) {
+        if (snapshot.size > limits.maxHostParticipantStateBytes) {
+            throw SnapshotStateException("host payload exceeds limit ${limits.maxHostParticipantStateBytes}")
+        }
+        utf8U16(snapshot.participantId, limits.maxHostParticipantIdBytes, "host participant id")
+        bytePayload(snapshot.size, snapshot::copyInto)
+    }
+
+    private fun SnapshotReader.hostSnapshot(limits: SnapshotLimits, label: String): RuntimeHostSnapshot {
+        val id = utf8U16(limits.maxHostParticipantIdBytes, "$label id")
+        if (id.isBlank() || '\u0000' in id) {
+            throw SnapshotFormatException("$label id must be non-blank and contain no NUL")
+        }
+        val description = "$label '$id' state"
+        val size = length(description, limits.maxHostParticipantStateBytes)
+        return RuntimeHostSnapshot(id, memory(size, description))
+    }
+
     private fun decodeHostStates(
         reader: SnapshotReader,
         limits: SnapshotLimits,
@@ -967,26 +985,11 @@ internal object SnapshotBinary {
         val seen = mutableSetOf<String>()
         val snapshots = ArrayList<RuntimeHostSnapshot>(count)
         repeat(count) { index ->
-            val id = reader.utf8U16(
-                limits.maxHostParticipantIdBytes,
-                "host participant $index id",
-            )
-            if (id.isBlank() || '\u0000' in id) {
-                throw SnapshotFormatException(
-                    "host participant $index id must be non-blank and contain no NUL",
-                )
+            val snapshot = reader.hostSnapshot(limits, "host participant $index")
+            if (!seen.add(snapshot.participantId)) {
+                throw SnapshotFormatException("duplicate host participant '${snapshot.participantId}'")
             }
-            if (!seen.add(id)) {
-                throw SnapshotFormatException("duplicate host participant '$id'")
-            }
-            val size = reader.length(
-                "host participant '$id' state",
-                limits.maxHostParticipantStateBytes,
-            )
-            snapshots += RuntimeHostSnapshot(
-                id,
-                reader.memory(size, "host participant '$id' state"),
-            )
+            snapshots += snapshot
         }
         reader.requireEof("host-state section")
         return snapshots

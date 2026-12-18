@@ -211,7 +211,7 @@ public class Linker {
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class ExportedFunction internal constructor(
     public val type: FuncType,
-    private val instance: Instance,
+    internal val instance: Instance,
     private val functionIndex: Int,
 ) {
     public suspend fun invoke(
