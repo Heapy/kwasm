@@ -1,9 +1,11 @@
-"""Compare the same workload in two prebuilt checkouts consecutively on one host."""
+"""Compare two prebuilt checkouts or the two checkpoint modes on one host."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
+import shutil
 import statistics
 import subprocess
 import sys
@@ -65,42 +67,78 @@ def scores(path, target):
     return results
 
 
+def mean_row(name, values):
+    if len(values) != 8:
+        raise ValueError(f"{name}: expected eight process means")
+    return {"benchmark": name, "primaryMetric": {
+        "scoreUnit": "ms/op",
+        "score": statistics.mean(values),
+        # Approximate 95% half-width across eight process means (t, df=7).
+        "scoreError": 2.364624252 * statistics.stdev(values) / math.sqrt(len(values)),
+    }}
+
+
 def average(runs, version, target):
     if len(runs) != len(ORDER) or any(row.keys() != runs[0].keys() for row in runs):
         raise ValueError("all sixteen profiles must contain identical workloads")
     rows = []
     for name in sorted(runs[0]):
         values = [run[name] for key, run in zip(ORDER, runs) if key == version]
-        rows.append({"benchmark": name, "primaryMetric": {
-            "scoreUnit": "ms/op",
-            "score": statistics.mean(values),
-            # Approximate 95% half-width across eight process means (t, df=7).
-            "scoreError": 2.364624252 * statistics.stdev(values) / math.sqrt(len(values)),
-        }})
+        rows.append(mean_row(name, values))
     return gate.normalize_report(rows, target, f"mean of eight {version} runs in {OUTPUT}/history/{target}/rounds")
 
 
-def collect(target, workload, key, dest):
-    project = Path("build/history-main") if key == "A" else Path(".")
+def collect(target, workload, project, dest, *, preserve_existing=False):
     source = project / RAW
-    if source.exists():
+    if source.exists() and not preserve_existing:
         raise ValueError(f"refusing to reuse reports in {source}")
+    previous = {p: p.stat().st_mtime_ns for p in source.rglob(f"{target}.json")}
     # Excluding the other known rows also exposes any newly added workload.
     # An include-only filter would silently drop a new row from the gate.
     exclude = ",".join(name for name in WORKLOADS if name != workload)
-    print(f"{target} history {dest.name} round {dest.parent.name}", flush=True)
+    print(f"{target} {workload} round {dest.parent.name}", flush=True)
     subprocess.run([
         "./gradlew", "--stacktrace", "--no-build-cache", "--daemon", "--init-script", str(INIT),
         f"-Pkwasm.history.exclude={exclude}", f":benchmarks:{target}Benchmark",
     ], cwd=project, check=True)
-    source.rename(dest)
-    reports = list(dest.rglob(f"{target}.json"))
+    reports = [
+        p for p in source.rglob(f"{target}.json") if previous.get(p) != p.stat().st_mtime_ns
+    ]
     if len(reports) != 1:
-        raise ValueError(f"expected exactly one {target}.json in {dest}")
-    values = scores(reports[0], target)
+        raise ValueError(f"expected exactly one fresh {target}.json in {source}")
+    report = dest / reports[0].relative_to(source)
+    if preserve_existing:
+        report.parent.mkdir(parents=True)
+        shutil.copyfile(reports[0], report)
+    else:
+        source.rename(dest)
+    values = scores(report, target)
     if len(values) != 1 or not next(iter(values)).endswith("." + workload):
         raise ValueError(f"{dest}: expected only {workload}, found {list(values)}")
     return values
+
+
+def checkpoints(target):
+    """Balance time drift between modes in this checkout, using the history profile."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    folder = OUTPUT / "checkpoints" / target / stamp
+    folder.mkdir(parents=True)
+    by_name = {}
+    for _, enabled, disabled in gate.CHECKPOINT_PAIRS:
+        for index, key in enumerate(ORDER, 1):
+            workload = enabled if key == "B" else disabled
+            dest = folder / "rounds" / f"{index:02d}-{key}" / workload
+            values = collect(target, workload, Path("."), dest, preserve_existing=True)
+            for name, value in values.items():
+                by_name.setdefault(name, []).append(value)
+    current = gate.normalize_report(
+        [mean_row(name, values) for name, values in sorted(by_name.items())], target, str(folder / "rounds"),
+    )
+    result = gate.checkpoint_gate(current)
+    for name, data in (("current", current), ("gate", result)):
+        (folder / f"{name}.json").write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    print(f"SUSP-5 {result['status']}: {result['geomeanOverheadPercent']:.2f}% ({folder / 'gate.json'})")
+    return 0 if result["limitMet"] else 1
 
 
 def main(target):
@@ -115,7 +153,8 @@ def main(target):
     for workload in WORKLOADS:
         for index, key in enumerate(ORDER, 1):
             dest = rounds / f"{index:02d}-{key}" / workload
-            runs[index - 1].update(collect(target, workload, key, dest))
+            project = Path("build/history-main") if key == "A" else Path(".")
+            runs[index - 1].update(collect(target, workload, project, dest))
 
     baseline = history / "baseline.json"
     current = OUTPUT / f"current-{target}.json"
@@ -131,4 +170,6 @@ def main(target):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=("jvm", "linuxX64", "macosArm64"))
-    sys.exit(main(parser.parse_args().target))
+    parser.add_argument("--checkpoints", action="store_true", help="compare modes in the current checkout")
+    args = parser.parse_args()
+    sys.exit(checkpoints(args.target) if args.checkpoints else main(args.target))

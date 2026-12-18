@@ -324,6 +324,15 @@ The hosted Performance workflow reports checkpoint overhead as advisory
 on shared runners. Locally the same setting is available with
 `-Pkwasm.benchmark.enforceCheckpointOverhead=false`.
 
+To investigate a close checkpoint result, run
+`python3 scripts/measure_benchmark_history.py jvm --checkpoints` in one
+checkout on a quiet machine. Substitute `macosArm64` or `linuxX64` for Native.
+This measures the same four pairs in [balanced order](baselines/README.md),
+A with checkpoints compiled out and B enabled. It starts eight processes per
+mode and workload, 64 total. JMH runs with `-Xbatch`. The command applies
+the same 5% threshold and saves the raw rounds, means and gate under
+`benchmarks/build/performance/checkpoints/<target>/<UTC time>/`.
+
 For a same-runner comparison on GitHub, dispatch the Performance workflow on
 the candidate branch with `compare_with_main` selected. Each runner builds
 the same `main` commit and the candidate after checking that the benchmark

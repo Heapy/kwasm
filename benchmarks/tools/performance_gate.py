@@ -349,11 +349,10 @@ def _find_suffix(scores: dict[str, float], suffix: str) -> tuple[str, float]:
     return matches[0]
 
 
-def _checkpoint_gate(
-    scores: dict[str, float],
-    relative_errors: dict[str, float],
-    enforced: bool,
-) -> dict[str, Any]:
+def checkpoint_gate(current: dict[str, Any], enforced: bool = True) -> dict[str, Any]:
+    """Evaluate the four pairs in a normalized report, including a checkpoint-only run."""
+    scores = _scores(current)
+    relative_errors = _relative_errors(current)
     rows = []
     ratios = []
     uncertainties = []
@@ -720,12 +719,11 @@ def verify_report(
     if not math.isfinite(max_regression_percent) or max_regression_percent < 0:
         raise GateInputError("max regression percent must be finite and non-negative")
     scores = _scores(current)
-    relative_errors = _relative_errors(current)
     for suffix in REQUIRED_SUFFIXES:
         _find_suffix(scores, suffix)
 
     gates = [
-        _checkpoint_gate(scores, relative_errors, enforce_checkpoint_overhead),
+        checkpoint_gate(current, enforce_checkpoint_overhead),
         _startup_gate(scores, str(current.get("target"))),
         _snapshot_gate(scores, enforce_snapshot_target),
         _history_gate(current, baseline, max_regression_percent),

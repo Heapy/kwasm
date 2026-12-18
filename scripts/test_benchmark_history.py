@@ -155,7 +155,51 @@ class HistoryTest(unittest.TestCase):
 
                 with patch.object(history.subprocess, "run", side_effect=changed), contextlib.redirect_stdout(io.StringIO()):
                     with self.assertRaisesRegex(ValueError, "expected only"):
-                        history.collect("macosArm64", history.WORKLOADS[0], "A", folder / "test")
+                        history.collect("macosArm64", history.WORKLOADS[0], Path("build/history-main"), folder / "test")
+
+    def test_checkpoint_rounds_share_one_checkout_and_preserve_earlier_reports(self):
+        for target, ratio in (("jvm", 1.06), ("macosArm64", 1.04)):
+            with self.subTest(target=target):
+                previous = history.RAW / "older" / f"{target}.json"
+                previous.parent.mkdir(parents=True, exist_ok=True)
+                previous.write_text("unrelated")
+                calls = []
+
+                def run(args, cwd, check):
+                    self.assertTrue(check)
+                    self.assertEqual(Path("."), cwd)
+                    _, enabled, disabled = history.gate.CHECKPOINT_PAIRS[len(calls) // len(history.ORDER)]
+                    exclusion = next(a for a in args if a.startswith("-Pkwasm.history.exclude="))
+                    workload, = set(history.WORKLOADS) - set(exclusion.split("=")[1].split(","))
+                    self.assertIn(workload, (enabled, disabled))
+                    calls.append("B" if workload == enabled else "A")
+                    position = (len(calls) - 1) % len(history.ORDER) + 1
+                    value = (1 + 0.1 * position) * (ratio if workload == enabled else 1)
+                    data = [row for row in profile(value, target) if row["benchmark"] == "test." + workload]
+                    report = history.RAW / str(len(calls)) / f"{target}.json"
+                    report.parent.mkdir(parents=True, exist_ok=True)
+                    report.write_text(json.dumps(data))
+
+                with patch.object(history.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+                    code = history.checkpoints(target)
+                self.assertEqual("ABBABAABBAABABBA" * 4, "".join(calls))
+                self.assertEqual("unrelated", previous.read_text())
+                folder, = (history.OUTPUT / "checkpoints" / target).iterdir()
+                self.assertEqual(64, len(list((folder / "rounds").rglob(f"{target}.json"))))
+                result = json.loads((folder / "gate.json").read_text())
+                self.assertEqual(4, len(result["pairs"]))
+                self.assertAlmostEqual(ratio, result["geomeanRatio"])
+                self.assertGreater(result["geomeanUncertaintyPercentagePoints"], 0)
+                self.assertEqual(ratio <= 1.05, result["limitMet"])
+                self.assertEqual(int(ratio > 1.05), code)
+
+    def test_checkpoint_round_rejects_stale_measurements(self):
+        report = history.RAW / "older" / "jvm.json"
+        report.parent.mkdir(parents=True)
+        report.write_text(json.dumps(profile(1, "jvm")[:1]))
+        with patch.object(history.subprocess, "run"), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "exactly one fresh"):
+                history.checkpoints("jvm")
 
     def test_two_reports_for_one_round_are_rejected(self):
         target = "linuxX64"
