@@ -188,7 +188,7 @@ to run a different guest. Recompile only the Wasm guest when editing the script.
 The [host](samples/wasi-cli/src/nativeMain/kotlin/io/heapy/kwasm/cli/Main.kt)
 limits the logical GC heap and linear memory to 64 MiB each and tables to
 one million live slots in total. It forwards standard output, standard
-error and the process exit code. `--stats` reports heap, storage and code cache
+error and the process exit code. `--stats` reports heap, quota, storage and code cache
 counters on standard error. Standard input is empty, with no inherited environment or preopened
 directories. Use this example with trusted commands. It sets no fuel or
 wall-clock limit.
@@ -383,6 +383,9 @@ Call `store.gcHeapStats()` when the store is idle or parked to get
 cumulative `allocatedObjects` and `allocatedBytes` from guest execution
 and initialization. Restored and imported objects count toward the live
 budget. Only new guest allocations increase the cumulative counters.
+`store.gcTraceStats()` reads the number of quota checks, actual boundary
+and allocation-pressure traces, and visited nodes without walking the heap.
+Manual inspections and snapshot validation are excluded.
 To count the types and lengths being allocated, implement
 `ExecutionListener.onStructAllocated` and `onArrayAllocated` and pass the
 listener to `StoreConfig`.

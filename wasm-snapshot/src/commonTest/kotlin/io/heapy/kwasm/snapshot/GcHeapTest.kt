@@ -2,6 +2,7 @@ package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.GcHeapStats
+import io.heapy.kwasm.GcTraceStats
 import io.heapy.kwasm.HostImport
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.InstantiationFailure
@@ -80,6 +81,24 @@ class GcHeapTest {
         (func (export "import") (param (ref 0))
           (drop (array.new_default 0 (i32.const 4))))
     """)
+
+    @Test
+    fun quotaCountersDistinguishAllocationPressureFromManualInspection(): Unit = runBlocking {
+        val limited = store(32)
+        val instance = Instance(limited, arrays, ResolvedImports())
+        instance.invoke("temporary")
+        val work = limited.gcTraceStats()
+        assertEquals(99, work.pressureTraces)
+        assertEquals(0, work.visitedNodes)
+        assertEquals(0, limited.gcHeapStats().liveBytes)
+        assertEquals(work, limited.gcTraceStats())
+        instance.invoke("save")
+        assertEquals(32, limited.gcHeapStats().liveBytes)
+        assertEquals(0, limited.gcTraceStats().visitedNodes)
+        val unlimited = Instance(arrays)
+        unlimited.invoke("temporary")
+        assertEquals(GcTraceStats(0, 0, 0, 0), unlimited.store.gcTraceStats())
+    }
 
     @Test
     fun pressureCountsOnlyReachableObjectsAcrossInstancesAndHostReentry(): Unit = runBlocking {

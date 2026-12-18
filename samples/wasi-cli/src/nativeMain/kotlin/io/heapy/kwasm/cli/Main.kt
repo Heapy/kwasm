@@ -80,7 +80,8 @@ private suspend fun runCommand(command: List<String>, stats: Boolean, errors: Wa
     } finally {
         try {
             if (stats) {
-                val report = "${store.gcHeapStats()}\n${store.storageStats()}\n${store.codeCacheStats()}\n"
+                val report = "${store.gcHeapStats()}\n${store.gcTraceStats()}\n" +
+                    "${store.storageStats()}\n${store.codeCacheStats()}\n"
                 errors.write(report.encodeToByteArray())
             }
         } finally {

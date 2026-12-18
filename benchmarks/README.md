@@ -34,6 +34,9 @@ times `startUnitTests` in microseconds on a fresh instance, after running a
 second instance, and on an immediate repeat. Decoding, linking, starting and
 checking the guest's output are outside the timer. These diagnostic test
 binaries use the normal test build settings, including Native debug mode.
+`KWASM_GUEST_LIMIT` reports a separate fresh run with a 256 MiB WasmGC
+quota. Trace counters include initialization and the test suite. Compare
+the number of graph visits, since this row has only one timing sample.
 
 For interpreter changes run `./gradlew :benchmarks:jvmDispatchBenchmark
 :benchmarks:macosArm64DispatchBenchmark --no-parallel` on an idle Apple

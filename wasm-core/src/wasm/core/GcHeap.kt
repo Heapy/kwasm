@@ -34,12 +34,27 @@ public data class GcHeapStats(
     public val allocatedBytes: Long,
 )
 
+/** Cumulative work enforcing a finite WasmGC quota. Excludes inspection and snapshot validation. */
+@ExperimentalKwasmApi
+public data class GcTraceStats(
+    public val boundaryChecks: Long,
+    public val boundaryTraces: Long,
+    public val pressureTraces: Long,
+    public val visitedNodes: Long,
+)
+
 /** Count new allocations cheaply. Trace only on pressure, explicit inspection and bounded host ingress. */
 internal class GcHeap(private val store: Store) {
     private val limit = store.config.limits.maxGcHeapBytes
     private var upperBound = 0L
     private var allocatedObjects = 0L
     private var allocatedBytes = 0L
+    private var boundaryChecks = 0L
+    private var boundaryTraces = 0L
+    private var pressureTraces = 0L
+    private var visitedNodes = 0L
+
+    fun traceStats(): GcTraceStats = GcTraceStats(boundaryChecks, boundaryTraces, pressureTraces, visitedNodes)
 
     fun reserve(bytes: Long, instance: Instance, constants: List<Value>? = null) {
         if (limit != Long.MAX_VALUE) {
@@ -50,7 +65,8 @@ internal class GcHeap(private val store: Store) {
                     trace.instance(instance)
                     trace.values(constants)
                 }
-                checkLimit(trace.finish(), bytes)
+                pressureTraces++
+                checkLimit(trace, bytes)
             }
             upperBound += bytes
         }
@@ -61,13 +77,17 @@ internal class GcHeap(private val store: Store) {
     /** Hosts can return a previously exported graph or replace imported table/global contents. */
     fun checkBoundary(values: List<Value> = emptyList(), initializing: Instance? = null) {
         if (limit == Long.MAX_VALUE) return
+        boundaryChecks++
+        boundaryTraces++
         val trace = liveGraph()
         if (initializing != null) trace.instance(initializing)
         trace.values(values)
-        checkLimit(trace.finish(), 0)
+        checkLimit(trace, 0)
     }
 
-    private fun checkLimit(live: Long, requested: Long) {
+    private fun checkLimit(trace: HeapTrace, requested: Long) {
+        val live = trace.finish()
+        visitedNodes += trace.arrays.toLong() + trace.structs + trace.exceptions
         upperBound = live
         if (requested > limit - live) {
             throw ExecutionTrap(TrapKind.GC_HEAP_EXHAUSTED, "live $live + requested $requested exceeds $limit bytes")

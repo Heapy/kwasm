@@ -164,6 +164,9 @@ public class Store(
     /** Trace this store while idle or parked. This does not trigger a host GC. */
     public fun gcHeapStats(): GcHeapStats = inspectParked { gcHeap.stats() }
 
+    /** Quota work so far. Reading the counters does not walk the heap. */
+    public fun gcTraceStats(): GcTraceStats = inspectParked { gcHeap.traceStats() }
+
     /** Live linear pages, table slots and table capacity, counted once per physical resource. */
     public fun storageStats(): StorageStats = inspectParked { storage.stats() }
 

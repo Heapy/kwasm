@@ -1,5 +1,6 @@
 package io.heapy.kwasm.bindgen.runtime
 
+import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.ExternalValue
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.Linker
@@ -92,6 +93,7 @@ internal object CompilerGuest {
         version: String,
         name: String,
         profile: GuestHeapProfile? = null,
+        limits: ExecutionLimits = ExecutionLimits(),
         onBindgen: () -> Unit = {},
     ): LinkedGuest {
         val standardOutput = BufferWasiOutput()
@@ -147,7 +149,7 @@ internal object CompilerGuest {
             "Kotlin $version output introduced an unsupported import module",
         )
 
-        val instance = linker.instantiate(module, Store(StoreConfig(listener = profile)))
+        val instance = linker.instantiate(module, Store(StoreConfig(listener = profile, limits = limits)))
         wasi.attach(instance)
         instance.runStart()
         return LinkedGuest(instance, version, standardOutput, standardError)
@@ -214,6 +216,15 @@ internal object CompilerGuest {
         } finally {
             first.instance.store.cancel()
             second.instance.store.cancel()
+        }
+        val limits = ExecutionLimits(maxGcHeapBytes = 256L * 1024 * 1024)
+        val limited = link(module, version, name, limits = limits)
+        try {
+            val elapsed = limited.runSuite()
+            val store = limited.instance.store
+            println("KWASM_GUEST_LIMIT coldUs=$elapsed ${store.gcTraceStats()} ${store.gcHeapStats()}")
+        } finally {
+            limited.instance.store.cancel()
         }
     }
 

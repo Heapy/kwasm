@@ -230,6 +230,7 @@ jobs:
           output=$("$cli" --stats "$guest" 10 -3 35 2>"$stats")
           test "$output" = "sum = 42"
           grep -E '^GcHeapStats\(.*allocatedObjects=[1-9]' "$stats"
+          grep -E '^GcTraceStats\(boundaryChecks=[1-9]' "$stats"
           grep -E '^StorageStats\(.*memoryPages=[1-9]' "$stats"
           grep -E '^CodeCacheStats\(.*plannedBodies=[1-9]' "$stats"
 
