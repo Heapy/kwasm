@@ -1,5 +1,8 @@
 # kwasm performance suite
 
+[Execution measurements](EXECUTION.md) compare module reuse, interpreter
+changes and real Kotlin/WASI calls on JVM and Native.
+
 This module supplies the evidence and gates for `TCK-9`, `SUSP-5`, `SNAP-6`,
 and the measurable parts of `NFR-1`. It uses
 `org.jetbrains.kotlinx.benchmark` 0.5.0 on JVM and the host Kotlin/Native
