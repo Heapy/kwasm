@@ -460,7 +460,8 @@ public class Store(
      * Completes the common no-pause checkpoint path synchronously. Returning
      * true delegates the uncommon suspending pause path to [checkpoint].
      */
-    internal fun checkpointRequiresSlowCheckpoint(pendingInstruction: Boolean): Boolean {
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun checkpointRequiresSlowCheckpoint(pendingInstruction: Boolean): Boolean {
         if (storeCancellationPending) job.ensureActive()
         if (invocationCancellationPending) invocationJob?.ensureActive()
         config.listener?.let { listener ->
@@ -472,7 +473,7 @@ public class Store(
             )
         }
         if (budgetFuelEnabled && settleFuelRequiresSlowPath(pendingInstruction)) return true
-        if (controller.hasPauseRequest()) return true
+        if (controller.pausePending) return true
         if (budgetFuelEnabled) {
             takeFuelSlice()
         } else {
@@ -550,7 +551,7 @@ public class Store(
     internal suspend fun entryCheckpoint() {
         if (config.fuelEnabled || config.listener != null) return checkpoint(handleFuel = false)
         ensureInvocationActive()
-        if (controller.hasPauseRequest()) pauseIfRequested()
+        if (controller.pausePending) pauseIfRequested()
     }
 
     internal suspend fun checkpoint(
@@ -589,7 +590,7 @@ public class Store(
     // The guest already paid for the call. A new pause before replay must
     // preserve its pending arguments, fuel balance and checkpoint countdown.
     internal suspend fun pauseBeforeImportReplay(instance: Instance, pending: RuntimePendingImportSnapshot) {
-        if (config.checkpointMode != CheckpointMode.Enabled || !controller.hasPauseRequest()) return
+        if (config.checkpointMode != CheckpointMode.Enabled || !controller.pausePending) return
         enterHostImport(instance, pending)
         val frame = stack.frames.lastOrNull()
         config.listener?.onCheckpoint(this, frame?.functionIndex, frame?.currentInstructionIndex)
@@ -597,7 +598,7 @@ public class Store(
     }
 
     private suspend fun pauseIfRequested() {
-        if (!controller.hasPauseRequest()) return
+        if (!controller.pausePending) return
         statusState.value = StoreStatus.Paused
         controller.awaitResume()
         ensureInvocationActive()

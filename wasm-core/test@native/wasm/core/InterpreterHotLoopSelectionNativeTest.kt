@@ -26,8 +26,7 @@ import kotlinx.coroutines.runBlocking
 
 class InterpreterHotLoopSelectionNativeTest {
     @Test
-    fun nativeSelectsHoistedLinearHotLoop() {
-        assertTrue(USE_HOISTED_LINEAR_HOT_LOOP)
+    fun nativeSelectsDirectCallsAndBitExtraction() {
         assertTrue(USE_FLAT_DIRECT_CALL_METADATA)
         assertFalse(USE_TWO_SLOT_I32_EXPRESSION_PLAN)
         assertTrue(USE_I32_BIT_EXTRACTION)

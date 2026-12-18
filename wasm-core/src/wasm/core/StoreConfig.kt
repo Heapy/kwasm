@@ -15,9 +15,8 @@ public enum class FuelExhaustionPolicy {
  * Optional instruction-cost override. The default cost is one for every
  * instruction.
  *
- * A cost table cannot be expressed by the checkpoint countdown, so supplying
- * one selects the per-instruction metered interpreter loop. Leaving it unset
- * keeps fuel on the checkpoint-budget path.
+ * A cost table selects the scalar interpreter path. The default uses the
+ * checkpoint countdown to meter a slice of unit-cost instructions.
  */
 @ExperimentalKwasmApi
 public fun interface InstructionCostTable {
@@ -28,7 +27,7 @@ public fun interface InstructionCostTable {
  * Selects whether cooperative checkpoint code participates in execution.
  *
  * [CompiledOutEquivalent] exists only to measure the `SUSP-5` cost. It
- * selects a separate interpreter loop without the per-instruction checkpoint
+ * inlines the IR loop without the per-instruction checkpoint
  * countdown and suppresses call-entry and loop-back-edge checkpoints. It
  * therefore disables cancellation observation, pausing, snapshots, and fuel;
  * embedders must never use it for untrusted or production guests.

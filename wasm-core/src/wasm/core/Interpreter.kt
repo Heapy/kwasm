@@ -10,41 +10,75 @@ import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.functionTypeMatches
-import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.IrInstruction
 import io.heapy.kwasm.ir.operation
 import io.heapy.kwasm.ir.requiresCallCheckpoint
 import kotlin.math.*
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ensureActive
 
 /**
  * Suspendable interpreter whose value stack, call frames, and control frames
  * are heap data owned by [Store]. Guest calls never recurse on the host stack.
  */
 internal object Interpreter {
-    private enum class LinearHotLoopResult {
-        Complete,
-        RequiresSlowCheckpointBeforeInstruction,
-        RequiresSlowCheckpointAfterInstruction,
-    }
+    private enum class DispatchExit { Redispatch, Source, BeforeInstruction, AfterInstruction }
 
+    /** The only suspension points in the dispatch loop are checkpoints and source instructions. */
     suspend fun run(store: Store) {
-        if (store.config.fuelEnabled && !store.budgetFuelEnabled) {
-            runMetered(store)
-        } else if (store.config.checkpointMode == CheckpointMode.CompiledOutEquivalent) {
-            runWithoutCheckpoints(store)
-        } else {
-            runUnmetered(store)
+        val customCosts = store.config.fuelEnabled && !store.budgetFuelEnabled
+        val checkpoints = store.config.checkpointMode == CheckpointMode.Enabled
+        dispatch@ while (store.stack.frames.isNotEmpty()) {
+            val frame = store.stack.frames.last()
+            val control = frame.controls.lastOrNull()
+                ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
+            if (control.pc >= control.body.size) {
+                finishControl(store, frame, control)
+                continue
+            }
+            if (!customCosts && control.bodyPlan !== EMPTY_BODY_PLAN) {
+                if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
+                    continue
+                }
+                var paid = false
+                while (true) {
+                    val exit = if (checkpoints) {
+                        runChecked(store, frame, control, paid)
+                    } else {
+                        runUnchecked(store, frame, control)
+                    }
+                    if (exit == DispatchExit.Redispatch) continue@dispatch
+                    if (exit == DispatchExit.Source) break
+                    paid = exit == DispatchExit.BeforeInstruction
+                    store.checkpoint(handleFuel = false, listenerAlreadyNotified = true, pendingInstruction = paid)
+                    // A backedge may have popped the control that issued it.
+                    if (!paid) continue@dispatch
+                }
+            }
+            val instruction = control.body[control.pc]
+            if (customCosts) {
+                store.beforeMeteredInstruction(instruction, instruction.requiresCallCheckpoint())
+            } else if (checkpoints && store.beforeUnmeteredInstructionRequiresSlowCheckpoint(
+                    forceCheckpoint = instruction.requiresCallCheckpoint(),
+                )
+            ) {
+                store.checkpoint(handleFuel = false, listenerAlreadyNotified = true, pendingInstruction = true)
+            }
+            control.pc++
+            try {
+                executeInstruction(store, frame, instruction)
+            } catch (thrown: GuestThrown) {
+                if (!handleGuestException(store, thrown.exception)) throw UncaughtWasmException(thrown.exception)
+            }
+            if (store.config.canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
+            store.stack.ensureValueLimit()
         }
     }
 
-    /**
-     * Only enter a fresh function or loop with no pending operands in its scope. A failed
-     * fast path leaves the next instruction to the normal dispatcher. Resolve
-     * the frame and control again if the exit reconstructed a nested scope.
-     */
+    private fun ExecutionStack.left(frame: GuestCallFrame, control: GuestControlFrame): Boolean =
+        frames.lastOrNull() !== frame || frame.controls.lastOrNull() !== control
+
+    /** On a side exit the slot program may have reconstructed a nested frame or control. */
     private fun runI32Entry(store: Store, frame: GuestCallFrame, control: GuestControlFrame): Boolean {
         if (store.config.fuelEnabled || store.config.listener != null || store.stack.values.size != control.stackBase) {
             return false
@@ -54,777 +88,132 @@ internal object Interpreter {
             finishControl(store, frame, control)
             return true
         }
-        return store.stack.frames.last() !== frame || frame.controls.last() !== control
+        return store.stack.left(frame, control)
     }
 
-    /**
-     * Benchmark-only control loop representing a build with checkpoint calls
-     * compiled out. Keep this structurally parallel to [runUnmetered]: the
-     * absence of [Store.beforeUnmeteredInstructionRequiresSlowCheckpoint] is the behavior under
-     * measurement, not a different execution implementation.
-     */
-    private suspend fun runWithoutCheckpoints(store: Store) {
-        while (store.stack.frames.isNotEmpty()) {
-            val frame = store.stack.frames.last()
-            val control = frame.controls.lastOrNull()
-                ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
-            if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
-                continue
-            }
-
-            if (control.pc >= control.body.size) {
-                finishControl(store, frame, control)
-                continue
-            }
-
-            if (control.bodyPlan !== EMPTY_BODY_PLAN) {
-                if (USE_HOISTED_LINEAR_HOT_LOOP) {
-                    runLinearHotSequenceWithoutCheckpointsHoisted(store, frame, control)
-                } else {
-                    runLinearHotSequenceWithoutCheckpointsOriginal(store, frame, control)
-                }
-            }
-            if (
-                store.stack.frames.lastOrNull() !== frame ||
-                frame.controls.lastOrNull() !== control
-            ) {
-                continue
-            }
-            if (control.pc >= control.body.size) {
-                finishControl(store, frame, control)
-                continue
-            }
-
-            val instruction = control.body[control.pc]
-            control.pc++
-            dispatchInstruction(store, frame, instruction)
-        }
-    }
-
-    private suspend fun runUnmetered(store: Store) {
-        while (store.stack.frames.isNotEmpty()) {
-            val frame = store.stack.frames.last()
-            val control = frame.controls.lastOrNull()
-                ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
-            if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
-                continue
-            }
-
-            if (control.pc >= control.body.size) {
-                finishControl(store, frame, control)
-                continue
-            }
-
-            var checkpointCompletedForFirstInstruction = false
-            while (control.bodyPlan !== EMPTY_BODY_PLAN) {
-                val result =
-                    if (USE_HOISTED_LINEAR_HOT_LOOP) {
-                        runLinearHotSequenceUnmeteredHoisted(
-                            store,
-                            frame,
-                            control,
-                            checkpointCompletedForFirstInstruction,
-                        )
-                    } else {
-                        runLinearHotSequenceUnmeteredOriginal(
-                            store,
-                            frame,
-                            control,
-                            checkpointCompletedForFirstInstruction,
-                        )
-                    }
-                if (result == LinearHotLoopResult.Complete) break
-                val beforeInstruction =
-                    result == LinearHotLoopResult.RequiresSlowCheckpointBeforeInstruction
-                store.checkpoint(
-                    handleFuel = false,
-                    listenerAlreadyNotified = true,
-                    pendingInstruction = beforeInstruction,
-                )
-                checkpointCompletedForFirstInstruction = beforeInstruction
-            }
-            if (
-                store.stack.frames.lastOrNull() !== frame ||
-                frame.controls.lastOrNull() !== control
-            ) {
-                continue
-            }
-            if (control.pc >= control.body.size) {
-                finishControl(store, frame, control)
-                continue
-            }
-
-            val instruction = control.body[control.pc]
-            if (
-                store.beforeUnmeteredInstructionRequiresSlowCheckpoint(
-                    forceCheckpoint = instruction.requiresCallCheckpoint(),
-                )
-            ) {
-                store.checkpoint(
-                    handleFuel = false,
-                    listenerAlreadyNotified = true,
-                    pendingInstruction = true,
-                )
-            }
-            control.pc++
-            dispatchInstruction(store, frame, instruction)
-        }
-    }
-
-    /** Source interpreter for metering, uncached bodies and exits from the IR loop. */
-    private suspend inline fun dispatchInstruction(
-        store: Store,
-        frame: GuestCallFrame,
-        instruction: Instr,
-    ) {
-        try {
-            executeInstruction(store, frame, instruction)
-        } catch (thrown: GuestThrown) {
-            if (!handleGuestException(store, thrown.exception)) {
-                throw UncaughtWasmException(thrown.exception)
-            }
-        }
-        if (store.config.canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
-        store.stack.ensureValueLimit()
-    }
-
-    /** Custom costs require the full source instruction. Unit fuel uses the checkpoint countdown. */
-    private suspend fun runMetered(store: Store) {
-        while (store.stack.frames.isNotEmpty()) {
-            val frame = store.stack.frames.last()
-            val control = frame.controls.lastOrNull()
-                ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
-
-            if (control.pc >= control.body.size) {
-                finishControl(store, frame, control)
-                continue
-            }
-
-            val instruction = control.body[control.pc]
-            store.beforeMeteredInstruction(
-                instruction,
-                forceCheckpoint = instruction.requiresCallCheckpoint(),
-            )
-            control.pc++
-            dispatchInstruction(store, frame, instruction)
-        }
-    }
-
-    /**
-     * Runs straight-line numeric/variable/memory instructions without
-     * repeatedly resolving the unchanged call and control frames.
-     */
-    private fun runLinearHotSequenceWithoutCheckpointsHoisted(
+    private fun runChecked(
         store: Store,
         frame: GuestCallFrame,
         control: GuestControlFrame,
-    ) {
-        val config = store.config
-        val canonicalizeNaNs = config.canonicalizeNaNs
-        val maxValueStackSlots = config.limits.maxValueStackSlots
+        paid: Boolean,
+    ): DispatchExit = runLinear(store, frame, control, checkpoints = true, firstPaid = paid)
+
+    /** Benchmark the same loop with cooperative polling compiled out. */
+    private fun runUnchecked(store: Store, frame: GuestCallFrame, control: GuestControlFrame): DispatchExit =
+        runLinear(store, frame, control, checkpoints = false, firstPaid = false)
+
+    /**
+     * Both entry points inline this loop with a constant checkpoint policy. Keep PC
+     * and countdown in locals between observable instructions.
+     * [firstPaid] prevents double charging an instruction that parked at its checkpoint.
+     */
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun runLinear(
+        store: Store,
+        frame: GuestCallFrame,
+        control: GuestControlFrame,
+        checkpoints: Boolean,
+        firstPaid: Boolean,
+    ): DispatchExit {
+        val canonicalizeNaNs = store.config.canonicalizeNaNs
+        val maxSlots = store.config.limits.maxValueStackSlots
         val body = control.body
-        val bodySize = body.size
-        val bodyPlan = control.bodyPlan
-        val fusions = bodyPlan.fusions
-        val ir = bodyPlan.ir
+        val ir = control.bodyPlan.ir
+        val fusions = control.bodyPlan.fusions
         val stack = store.stack.values
         val locals = store.stack.locals
-        val i32ExpressionScratch = store.code.expressionScratch
-        val localsBase = frame.localsBase
+        val scratch = store.code.expressionScratch
+        val base = frame.localsBase
         val instance = frame.instance
         var pc = control.pc
-        while (pc < bodySize) {
+        var remaining = if (checkpoints) store.instructionsUntilCheckpoint else 0
+        var paid = firstPaid
+        val size = body.size
+        while (pc < size) {
             val op = ir.operation(body, pc)
-            if (
-                op.needsRuntime ||
-                op.callCheckpoint && instance.isImportedFunction(op.immediate)
-            ) {
+            if (op.needsRuntime || op.callCheckpoint && instance.isImportedFunction(op.immediate)) {
                 control.pc = pc
-                return
+                if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                return DispatchExit.Source
             }
             val fusion = fusions?.get(pc)?.toInt() ?: 0
-            val sourceCount = Fusion.length(fusion)
-            if (
-                fusion != 0 &&
-                stack.size + Fusion.stackGrowth(fusion) <= maxValueStackSlots
+            val count = Fusion.length(fusion)
+            if (fusion != 0 && (!checkpoints || !paid && remaining > count) &&
+                Fusion.stackGrowth(fusion) <= maxSlots - stack.size
             ) {
-                if (Fusion.kind(fusion) == Fusion.COMPARE_BRANCH) {
-                    when (
-                        val outcome = compareBranch(
-                            frame,
-                            locals,
-                            localsBase,
-                            ir!!,
-                            pc,
-                        )
-                    ) {
-                        DEFER_BRANCH -> Unit
-                        FALL_THROUGH -> {
-                            pc += sourceCount
-                            continue
-                        }
-                        else -> {
-                            control.pc = pc + sourceCount
-                            check(!branch(store, frame, outcome.toInt())) {
-                                "non-loop planned branch unexpectedly requested a checkpoint"
-                            }
-                            return
-                        }
+                val kind = Fusion.kind(fusion)
+                val code = checkNotNull(ir)
+                if (kind == Fusion.COMPARE_BRANCH) {
+                    val outcome = compareBranch(frame, locals, base, code, pc)
+                    if (outcome != DEFER_BRANCH) {
+                        pc += count
+                        if (checkpoints) remaining -= count
+                        if (outcome == FALL_THROUGH) continue
+                        control.pc = pc
+                        if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                        check(!branch(store, frame, outcome.toInt()))
+                        return DispatchExit.Redispatch
                     }
                 } else {
-                    // Preserve the pre-existing trap location for a planned
-                    // group containing division or memory operations.
                     control.pc = pc
-                    if (
-                        executeFusion(
-                            instance,
-                            control,
-                            stack,
-                            locals,
-                            localsBase,
-                            i32ExpressionScratch,
-                            ir!!,
-                            pc,
-                            fusion,
-                        )
-                    ) {
-                        pc += sourceCount
-                        if (stack.size > maxValueStackSlots) {
+                    if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                    if (executeFusion(instance, control, stack, locals, base, scratch, code, pc, fusion)) {
+                        pc += count
+                        if (checkpoints) remaining -= count
+                        if (kind == Fusion.UPDATE_BRANCH) {
                             control.pc = pc
-                            store.stack.ensureValueLimit()
-                        }
-                        if (Fusion.kind(fusion) == Fusion.UPDATE_BRANCH) {
-                            control.pc = pc
-                            check(!branch(store, frame, ir[pc - 1].immediate)) {
-                                "checkpoint-free planned branch requested a checkpoint"
-                            }
-                            if (
-                                store.stack.frames.lastOrNull() !== frame ||
-                                frame.controls.lastOrNull() !== control
-                            ) {
-                                return
-                            }
+                            if (checkpoints) store.instructionsUntilCheckpoint = remaining
+                            if (branch(store, frame, code[pc - 1].immediate)) return DispatchExit.AfterInstruction
+                            if (store.stack.left(frame, control)) return DispatchExit.Redispatch
                             pc = control.pc
+                            if (checkpoints) remaining = store.instructionsUntilCheckpoint
                         }
                         continue
                     }
                 }
             }
-            val nextPc = pc + 1
-            if (op.changesControl) {
-                control.pc = nextPc
-                executeIrControl(store, frame, op, body, pc)
-                if (
-                    store.stack.frames.lastOrNull() !== frame ||
-                    frame.controls.lastOrNull() !== control
-                ) {
-                    return
-                }
-                pc = control.pc
-            } else {
-                if (op.mayTrap) control.pc = nextPc
-                executeLinearHotInstruction(
-                    stack,
-                    locals,
-                    localsBase,
-                    instance,
-                    op,
-                    body,
-                    pc,
-                )
-                pc = nextPc
-            }
-            if (canonicalizeNaNs) stack.canonicalizeTopNaN()
-            if (stack.size > maxValueStackSlots) {
-                control.pc = pc
-                store.stack.ensureValueLimit()
-            }
-        }
-        control.pc = pc
-    }
 
-    /**
-     * Runs the default checkpoint-enabled hot loop without a coroutine state
-     * machine. A true result asks the outer suspend loop to service the rare
-     * pause checkpoint before this method resumes at the same instruction.
-     */
-    private fun runLinearHotSequenceUnmeteredHoisted(
-        store: Store,
-        frame: GuestCallFrame,
-        control: GuestControlFrame,
-        checkpointCompletedForFirstInstruction: Boolean,
-    ): LinearHotLoopResult {
-        val config = store.config
-        val canonicalizeNaNs = config.canonicalizeNaNs
-        val maxValueStackSlots = config.limits.maxValueStackSlots
-        val body = control.body
-        val bodySize = body.size
-        val bodyPlan = control.bodyPlan
-        val fusions = bodyPlan.fusions
-        val ir = bodyPlan.ir
-        val stack = store.stack.values
-        val locals = store.stack.locals
-        val i32ExpressionScratch = store.code.expressionScratch
-        val localsBase = frame.localsBase
-        val instance = frame.instance
-        var pc = control.pc
-        var instructionsUntilCheckpoint = store.instructionsUntilCheckpoint
-        var checkpointCompleted = checkpointCompletedForFirstInstruction
-        while (pc < bodySize) {
-            val op = ir.operation(body, pc)
-            if (
-                op.needsRuntime ||
-                op.callCheckpoint && instance.isImportedFunction(op.immediate)
-            ) {
-                control.pc = pc
-                store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                return LinearHotLoopResult.Complete
-            }
-            val fusion = fusions?.get(pc)?.toInt() ?: 0
-            val sourceCount = Fusion.length(fusion)
-            val canFuse =
-                !checkpointCompleted &&
-                fusion != 0 &&
-                instructionsUntilCheckpoint > sourceCount &&
-                stack.size + Fusion.stackGrowth(fusion) <= maxValueStackSlots
-            if (canFuse) {
-                if (Fusion.kind(fusion) == Fusion.COMPARE_BRANCH) {
-                    when (
-                        val outcome = compareBranch(
-                            frame,
-                            locals,
-                            localsBase,
-                            ir!!,
-                            pc,
-                        )
-                    ) {
-                        DEFER_BRANCH -> Unit
-                        FALL_THROUGH -> {
-                            instructionsUntilCheckpoint -= sourceCount
-                            pc += sourceCount
-                            continue
-                        }
-                        else -> {
-                            instructionsUntilCheckpoint -= sourceCount
-                            control.pc = pc + sourceCount
-                            store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                            check(!branch(store, frame, outcome.toInt())) {
-                                "non-loop planned branch unexpectedly requested a checkpoint"
-                            }
-                            return LinearHotLoopResult.Complete
-                        }
-                    }
+            if (checkpoints) {
+                if (paid) {
+                    paid = false
                 } else {
-                    // Preserve the pre-existing trap location and countdown
-                    // for a planned group containing trapping operations.
-                    control.pc = pc
-                    store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                    if (
-                        executeFusion(
-                            instance,
-                            control,
-                            stack,
-                            locals,
-                            localsBase,
-                            i32ExpressionScratch,
-                            ir!!,
-                            pc,
-                            fusion,
-                        )
-                    ) {
-                        instructionsUntilCheckpoint -= sourceCount
-                        pc += sourceCount
-                        if (stack.size > maxValueStackSlots) {
-                            control.pc = pc
-                            store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                            store.stack.ensureValueLimit()
+                    remaining--
+                    if (op.callCheckpoint || remaining <= 0) {
+                        control.pc = pc
+                        store.instructionsUntilCheckpoint = remaining
+                        if (store.checkpointRequiresSlowCheckpoint(pendingInstruction = true)) {
+                            return DispatchExit.BeforeInstruction
                         }
-                        if (Fusion.kind(fusion) == Fusion.UPDATE_BRANCH) {
-                            control.pc = pc
-                            store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                            if (branch(store, frame, ir[pc - 1].immediate)) {
-                                return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
-                            }
-                            if (
-                                store.stack.frames.lastOrNull() !== frame ||
-                                frame.controls.lastOrNull() !== control
-                            ) {
-                                return LinearHotLoopResult.Complete
-                            }
-                            pc = control.pc
-                            instructionsUntilCheckpoint = store.instructionsUntilCheckpoint
-                        }
-                        continue
+                        remaining = store.instructionsUntilCheckpoint
                     }
                 }
             }
-            if (checkpointCompleted) {
-                checkpointCompleted = false
-            } else {
-                instructionsUntilCheckpoint--
-                if (
-                    op.callCheckpoint || instructionsUntilCheckpoint <= 0
-                ) {
-                    control.pc = pc
-                    store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                    if (checkpointRequiresSlowCheckpoint(store, pendingInstruction = true)) {
-                        return LinearHotLoopResult.RequiresSlowCheckpointBeforeInstruction
-                    }
-                    instructionsUntilCheckpoint = store.instructionsUntilCheckpoint
-                }
+
+            if (op.changesControl || op.mayTrap) {
+                control.pc = pc + 1
+                if (checkpoints) store.instructionsUntilCheckpoint = remaining
             }
-            val nextPc = pc + 1
             if (op.changesControl) {
-                control.pc = nextPc
-                store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                if (executeIrControl(store, frame, op, body, pc)) {
-                    return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
-                }
-                if (
-                    store.stack.frames.lastOrNull() !== frame ||
-                    frame.controls.lastOrNull() !== control
-                ) {
-                    return LinearHotLoopResult.Complete
-                }
+                if (executeIrControl(store, frame, op, body, pc)) return DispatchExit.AfterInstruction
+                if (store.stack.left(frame, control)) return DispatchExit.Redispatch
                 pc = control.pc
-                instructionsUntilCheckpoint = store.instructionsUntilCheckpoint
+                if (checkpoints) remaining = store.instructionsUntilCheckpoint
             } else {
-                if (op.mayTrap) {
-                    control.pc = nextPc
-                    store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-                }
-                executeLinearHotInstruction(
-                    stack,
-                    locals,
-                    localsBase,
-                    instance,
-                    op,
-                    body,
-                    pc,
-                )
-                pc = nextPc
+                executeLinearHotInstruction(stack, locals, base, instance, op, body, pc)
+                pc++
             }
             if (canonicalizeNaNs) stack.canonicalizeTopNaN()
-            if (stack.size > maxValueStackSlots) {
+            if (stack.size > maxSlots) {
                 control.pc = pc
-                store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
+                if (checkpoints) store.instructionsUntilCheckpoint = remaining
                 store.stack.ensureValueLimit()
             }
         }
         control.pc = pc
-        store.instructionsUntilCheckpoint = instructionsUntilCheckpoint
-        return LinearHotLoopResult.Complete
+        if (checkpoints) store.instructionsUntilCheckpoint = remaining
+        finishControl(store, frame, control)
+        return DispatchExit.Redispatch
     }
-
-    /**
-     * JVM/Android variant retained from the pre-hoist interpreter. Publishing
-     * the PC directly on every instruction preserves the managed-runtime code
-     * shape; the Native-specific state hoist is selected separately.
-     */
-    private fun runLinearHotSequenceWithoutCheckpointsOriginal(
-        store: Store,
-        frame: GuestCallFrame,
-        control: GuestControlFrame,
-    ) {
-        val canonicalizeNaNs = store.config.canonicalizeNaNs
-        val body = control.body
-        val bodyPlan = control.bodyPlan
-        val ir = bodyPlan.ir
-        while (control.pc < body.size) {
-            val pc = control.pc
-            val op = ir.operation(body, pc)
-            if (
-                op.needsRuntime ||
-                op.callCheckpoint && frame.instance.isImportedFunction(op.immediate)
-            ) {
-                return
-            }
-            val fusion = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
-            if (
-                fusion != 0 &&
-                store.stack.values.size + Fusion.stackGrowth(fusion) <=
-                    store.config.limits.maxValueStackSlots
-            ) {
-                if (
-                    Fusion.kind(fusion) == Fusion.COMPARE_BRANCH &&
-                    executeCompareBranch(
-                        store,
-                        frame,
-                        control,
-                        ir!!,
-                        pc,
-                        meterCheckpoint = false,
-                    )
-                ) {
-                    store.stack.ensureValueLimit()
-                    if (
-                        store.stack.frames.lastOrNull() !== frame ||
-                        frame.controls.lastOrNull() !== control
-                    ) {
-                        return
-                    }
-                    continue
-                } else if (
-                    Fusion.kind(fusion) != Fusion.COMPARE_BRANCH &&
-                    executeFrameFusion(
-                        store,
-                        frame,
-                        control,
-                        ir!!,
-                        pc,
-                        fusion,
-                    )
-                ) {
-                    control.pc += Fusion.length(fusion)
-                    store.stack.ensureValueLimit()
-                    if (Fusion.kind(fusion) == Fusion.UPDATE_BRANCH) {
-                        check(
-                            !branch(
-                                store,
-                                frame,
-                                ir[control.pc - 1].immediate,
-                            ),
-                        ) {
-                            "checkpoint-free planned branch requested a checkpoint"
-                        }
-                        if (
-                            store.stack.frames.lastOrNull() !== frame ||
-                            frame.controls.lastOrNull() !== control
-                        ) {
-                            return
-                        }
-                    }
-                    continue
-                }
-            }
-            control.pc++
-            if (op.changesControl) {
-                executeIrControl(store, frame, op, body, pc)
-                if (
-                    store.stack.frames.lastOrNull() !== frame ||
-                    frame.controls.lastOrNull() !== control
-                ) {
-                    return
-                }
-            } else {
-                executeLinearHotInstructionOriginal(
-                    store,
-                    frame,
-                    op,
-                    body,
-                    pc,
-                )
-            }
-            if (canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
-            store.stack.ensureValueLimit()
-        }
-    }
-
-    /**
-     * Checkpoint-enabled counterpart of
-     * [runLinearHotSequenceWithoutCheckpointsOriginal].
-     */
-    private fun runLinearHotSequenceUnmeteredOriginal(
-        store: Store,
-        frame: GuestCallFrame,
-        control: GuestControlFrame,
-        checkpointCompletedForFirstInstruction: Boolean,
-    ): LinearHotLoopResult {
-        val canonicalizeNaNs = store.config.canonicalizeNaNs
-        val body = control.body
-        val bodyPlan = control.bodyPlan
-        val ir = bodyPlan.ir
-        var checkpointCompleted = checkpointCompletedForFirstInstruction
-        while (control.pc < body.size) {
-            val pc = control.pc
-            val op = ir.operation(body, pc)
-            if (
-                op.needsRuntime ||
-                op.callCheckpoint && frame.instance.isImportedFunction(op.immediate)
-            ) {
-                return LinearHotLoopResult.Complete
-            }
-            val fusion = bodyPlan.fusions?.get(pc)?.toInt() ?: 0
-            val sourceCount = Fusion.length(fusion)
-            val canFuse =
-                !checkpointCompleted &&
-                fusion != 0 &&
-                store.instructionsUntilCheckpoint > sourceCount &&
-                store.stack.values.size + Fusion.stackGrowth(fusion) <=
-                    store.config.limits.maxValueStackSlots
-            if (Fusion.kind(fusion) == Fusion.COMPARE_BRANCH) {
-                if (
-                    canFuse &&
-                    executeCompareBranch(
-                        store,
-                        frame,
-                        control,
-                        ir!!,
-                        pc,
-                        meterCheckpoint = true,
-                    )
-                ) {
-                    store.stack.ensureValueLimit()
-                    if (
-                        store.stack.frames.lastOrNull() !== frame ||
-                        frame.controls.lastOrNull() !== control
-                    ) {
-                        return LinearHotLoopResult.Complete
-                    }
-                    continue
-                }
-            } else if (
-                canFuse &&
-                executeFrameFusion(
-                    store,
-                    frame,
-                    control,
-                    ir!!,
-                    pc,
-                    fusion,
-                )
-            ) {
-                store.instructionsUntilCheckpoint -= sourceCount
-                control.pc += sourceCount
-                store.stack.ensureValueLimit()
-                if (Fusion.kind(fusion) == Fusion.UPDATE_BRANCH) {
-                    if (
-                        branch(
-                            store,
-                            frame,
-                            ir[control.pc - 1].immediate,
-                        )
-                    ) {
-                        return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
-                    }
-                    if (
-                        store.stack.frames.lastOrNull() !== frame ||
-                        frame.controls.lastOrNull() !== control
-                    ) {
-                        return LinearHotLoopResult.Complete
-                    }
-                }
-                continue
-            }
-            if (checkpointCompleted) {
-                checkpointCompleted = false
-            } else {
-                store.instructionsUntilCheckpoint--
-                if (
-                    (op.callCheckpoint || store.instructionsUntilCheckpoint <= 0) &&
-                    checkpointRequiresSlowCheckpoint(store, pendingInstruction = true)
-                ) {
-                    return LinearHotLoopResult.RequiresSlowCheckpointBeforeInstruction
-                }
-            }
-            control.pc++
-            if (op.changesControl) {
-                if (executeIrControl(store, frame, op, body, pc)) {
-                    return LinearHotLoopResult.RequiresSlowCheckpointAfterInstruction
-                }
-                if (
-                    store.stack.frames.lastOrNull() !== frame ||
-                    frame.controls.lastOrNull() !== control
-                ) {
-                    return LinearHotLoopResult.Complete
-                }
-            } else {
-                executeLinearHotInstructionOriginal(
-                    store,
-                    frame,
-                    op,
-                    body,
-                    pc,
-                )
-            }
-            if (canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
-            store.stack.ensureValueLimit()
-        }
-        return LinearHotLoopResult.Complete
-    }
-
-    private fun executeCompareBranch(
-        store: Store,
-        frame: GuestCallFrame,
-        control: GuestControlFrame,
-        body: ExecutableBody,
-        pc: Int,
-        meterCheckpoint: Boolean,
-    ): Boolean {
-        val outcome = compareBranch(frame, store.stack.locals, frame.localsBase, body, pc)
-        if (outcome == DEFER_BRANCH) return false
-        if (meterCheckpoint) store.instructionsUntilCheckpoint -= 4
-        control.pc = pc + 4
-        if (outcome != FALL_THROUGH) {
-            check(!branch(store, frame, outcome.toInt())) {
-                "non-loop planned branch unexpectedly requested a checkpoint"
-            }
-        }
-        return true
-    }
-
-    private fun executeFrameFusion(
-        store: Store,
-        frame: GuestCallFrame,
-        control: GuestControlFrame,
-        body: ExecutableBody,
-        pc: Int,
-        code: Int,
-    ): Boolean = executeFusion(
-        frame.instance, control, store.stack.values, store.stack.locals, frame.localsBase,
-        store.code.expressionScratch, body, pc, code,
-    )
-
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun checkpointRequiresSlowCheckpoint(
-        store: Store,
-        pendingInstruction: Boolean,
-    ): Boolean {
-        if (store.storeCancellationPending) store.job.ensureActive()
-        if (store.invocationCancellationPending) {
-            store.invocationJob?.ensureActive()
-        }
-        store.config.listener?.let { listener ->
-            val frame = store.stack.frames.lastOrNull()
-            listener.onCheckpoint(
-                store,
-                frame?.functionIndex,
-                frame?.currentInstructionIndex,
-            )
-        }
-        if (
-            store.budgetFuelEnabled &&
-            store.settleFuelRequiresSlowPath(pendingInstruction)
-        ) return true
-        if (store.controller.pausePending) return true
-        if (store.budgetFuelEnabled) {
-            store.takeFuelSlice()
-        } else {
-            store.instructionsUntilCheckpoint = store.config.checkpointInterval
-        }
-        return false
-    }
-
-    /**
-     * Kept inline so the dominant scalar opcodes stay inside the straight-line
-     * loop instead of crossing the large general-dispatch method twice.
-     */
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun executeLinearHotInstructionOriginal(
-        store: Store,
-        frame: GuestCallFrame,
-        op: IrInstruction,
-        body: List<Instr>,
-        pc: Int,
-    ): Unit = executeLinearHotInstruction(
-        store.stack.values,
-        store.stack.locals,
-        frame.localsBase,
-        frame.instance,
-        op,
-        body,
-        pc,
-    )
 
     @Suppress("NOTHING_TO_INLINE")
     private inline fun executeLinearHotInstruction(
@@ -1527,7 +916,7 @@ internal object Interpreter {
             ControlKind.Loop -> {
                 target.pc = 0
                 if (store.config.checkpointMode == CheckpointMode.Enabled) {
-                    return checkpointRequiresSlowCheckpoint(store, pendingInstruction = false)
+                    return store.checkpointRequiresSlowCheckpoint(pendingInstruction = false)
                 }
             }
             ControlKind.Function -> finishFunction(store, frame)

@@ -430,10 +430,10 @@ class ExecutionTest {
         val second = store.requestPause()
 
         first.resume()
-        assertTrue(store.controller.hasPauseRequest())
+        assertTrue(store.controller.pausePending)
 
         second.resume()
-        assertFalse(store.controller.hasPauseRequest())
+        assertFalse(store.controller.pausePending)
     }
 
     @Test

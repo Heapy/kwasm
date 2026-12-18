@@ -141,10 +141,10 @@ class SuspensionSemanticsTest {
                 newest.awaitPaused()
                 first.resume()
                 assertEquals(StoreStatus.Paused, store.status.value)
-                assertTrue(store.controller.hasPauseRequest())
+                assertTrue(store.controller.pausePending)
                 newest.resume()
                 assertEquals(listOf(Value.I32(7)), invocation.await())
-                assertTrue(!store.controller.hasPauseRequest())
+                assertTrue(!store.controller.pausePending)
             }
         } finally {
             invocation.cancel()
@@ -193,7 +193,7 @@ class SuspensionSemanticsTest {
             val failure = assertFailsWith<IllegalStateException> { first.awaitPaused() }
             assertTrue("resumed" in failure.message.orEmpty())
         }
-        assertTrue(!store.controller.hasPauseRequest())
+        assertTrue(!store.controller.pausePending)
     }
 
     @Test
@@ -209,7 +209,7 @@ class SuspensionSemanticsTest {
             assertTrue("lifetime" in failure.message.orEmpty())
             assertFailsWith<IllegalStateException> { store.requestPause() }
             handle.resume()
-            assertTrue(!store.controller.hasPauseRequest())
+            assertTrue(!store.controller.pausePending)
             assertTrue(store.controller.signals.storeCancelled)
         } finally {
             observer.cancel()
@@ -237,7 +237,7 @@ class SuspensionSemanticsTest {
         }
         start.complete(Unit)
         writers.forEach { it.await() }
-        assertTrue(!controller.hasPauseRequest())
+        assertTrue(!controller.pausePending)
         signals.invocationCancelled = false
         assertTrue(!signals.pending)
     }

@@ -139,8 +139,6 @@ public class StoreController internal constructor(initialFuel: Long) {
         fuelState.first { it >= minimum }
     }
 
-    internal fun hasPauseRequest(): Boolean = pausePending
-
     internal suspend fun awaitPaused(generation: Long) {
         val state = pauses.first { it.parked || it.resumed >= generation }
         check(!state.closed) { "store lifetime has ended" }

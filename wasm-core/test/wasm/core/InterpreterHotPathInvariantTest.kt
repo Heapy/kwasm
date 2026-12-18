@@ -996,7 +996,7 @@ class InterpreterHotPathInvariantTest {
                 result = result,
                 checkpoints = checkpoints.toList(),
                 status = store.status.value,
-                pausePending = store.controller.hasPauseRequest(),
+                pausePending = store.controller.pausePending,
             )
         } finally {
             pause.resume()

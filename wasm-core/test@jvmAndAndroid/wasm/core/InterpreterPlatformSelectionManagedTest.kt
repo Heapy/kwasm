@@ -5,8 +5,7 @@ import kotlin.test.assertFalse
 
 class InterpreterPlatformSelectionManagedTest {
     @Test
-    fun managedTargetsKeepOriginalInterpreterPaths() {
-        assertFalse(USE_HOISTED_LINEAR_HOT_LOOP)
+    fun managedTargetsResolveDirectCallsFromTheModule() {
         assertFalse(USE_FLAT_DIRECT_CALL_METADATA)
     }
 }

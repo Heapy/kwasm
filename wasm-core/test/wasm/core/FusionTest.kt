@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
@@ -19,7 +20,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 class FusionTest {
     private val get = Instr.FcIndex(0x20, 0)
@@ -66,6 +70,46 @@ class FusionTest {
                 assertEquals(8, store.fuel)
             }
         }
+    }
+
+    @Test
+    fun pauseOnBackedgePublishesTheOuterLoopAndResumesWithoutRecharging(): Unit = runBlocking {
+        val update = listOf(get, Instr.I32Const(42), Instr.Simple(0x6A), set, Instr.Br(1), Instr.Unreachable)
+        val loop = listOf(get, Instr.Simple(0x45), Instr.If(BlockType.Empty, update, emptyList()))
+        val module = ModuleBuilder().apply {
+            types += FuncType(emptyList(), listOf(ValType.I32))
+            functions += Function(0, listOf(ValType.I32), listOf(Instr.Loop(BlockType.Empty, loop), get))
+        }.build(ByteArray(0)).also(ModuleValidator::validate)
+        val requested = CompletableDeferred<PauseHandle>()
+        val config = StoreConfig(fuelEnabled = true, initialFuel = 20)
+        val listener = object : ExecutionListener {
+            override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
+                if (store.stack.frames.lastOrNull()?.controls?.lastOrNull()?.kind == ControlKind.Loop) {
+                    requested.complete(store.requestPause())
+                }
+            }
+        }
+        val store = Store(config.copy(listener = listener))
+        val instance = Instance(store, module, ResolvedImports())
+        val invocation = async { instance.invokeFunction(0, emptyList()) }
+        val handle = withTimeout(5_000) { requested.await().also { it.awaitPaused() } }
+        val snapshot = try {
+            store.captureSnapshotState(instance)
+        } finally {
+            handle.resume()
+        }
+        assertEquals(11, snapshot.fuel)
+        val controls = snapshot.frames.single().controls
+        assertEquals(2, controls.size)
+        assertEquals(0, controls.last().pc)
+        val expected = listOf(Value.I32(42))
+        assertEquals(expected, invocation.await())
+        assertEquals(7, store.fuel)
+
+        val target = Instance(Store(config), module, ResolvedImports())
+        target.store.restoreSnapshotState(target, snapshot)
+        assertEquals(expected, target.resume())
+        assertEquals(store.fuel, target.store.fuel)
     }
 
     @Test
