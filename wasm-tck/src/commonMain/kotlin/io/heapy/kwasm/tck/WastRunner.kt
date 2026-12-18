@@ -77,18 +77,20 @@ private class TckAssertionFailure(message: String) : AssertionError(message)
 public class WastRunner(
     private val assets: TckAssetLoader,
     private val exclusions: TckExclusions = TckExclusions.Empty,
-    private val registry: TckModuleRegistry = TckModuleRegistry.withSpectest(),
-    private val linker: TckLinker = TckLinker(),
     private val storeFactory: () -> Store = ::Store,
     private val failFast: Boolean = false,
 ) {
     public suspend fun run(script: WastScript): TckReport {
-        val results = mutableListOf<TckCommandResult>()
-        // A spec script has one store. Registrations therefore retain guest
-        // function/tag/reference identity across every module in the command
-        // stream instead of being adapted through unrelated per-module stores.
         val store = storeFactory()
-        val definitions = mutableMapOf<String?, Module>()
+        return try {
+            ScriptModules(store).runScript(script)
+        } finally {
+            store.cancel()
+        }
+    }
+
+    private suspend fun ScriptModules.runScript(script: WastScript): TckReport {
+        val results = mutableListOf<TckCommandResult>()
         for (command in script.commands) {
             val commandName = command.commandName()
             val exclusion = exclusions.find(script.sourceFilename, command.line)
@@ -103,7 +105,7 @@ public class WastRunner(
                 continue
             }
             try {
-                execute(command, store, definitions)
+                execute(command)
                 results += TckCommandResult(command.line, commandName, TckOutcome.Passed)
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -120,11 +122,7 @@ public class WastRunner(
         return TckReport(script.sourceFilename, results)
     }
 
-    private suspend fun execute(
-        command: WastCommand,
-        store: Store,
-        definitions: MutableMap<String?, Module>,
-    ) {
+    private suspend fun ScriptModules.execute(command: WastCommand) {
         fun define(name: String?, filename: String): Module {
             val module = decode(filename)
             definitions[null] = module
@@ -133,9 +131,9 @@ public class WastRunner(
         }
 
         suspend fun instantiate(name: String?, module: Module) {
-            val instance = instantiateForScript(module, store)
+            val instance = instantiateForScript(module)
             instance.runStart()
-            registry.installInstance(name, instance)
+            installInstance(name, instance)
         }
 
         when (command) {
@@ -146,7 +144,7 @@ public class WastRunner(
                     ?: throw LinkException("unknown module definition '${command.module}'")
                 instantiate(command.instance, module)
             }
-            is WastCommand.Register -> registry.register(command.alias, command.name)
+            is WastCommand.Register -> register(command.alias, command.name)
             is WastCommand.Action -> executeAction(command.action)
             is WastCommand.AssertReturn -> {
                 val actual = executeAction(command.action)
@@ -194,13 +192,14 @@ public class WastRunner(
             }
             is WastCommand.AssertUnlinkable -> {
                 val module = decode(command.filename)
-                val failure = captureFailure { instantiateForScript(module, store) }
+                val failure = captureFailure { instantiateForScript(module) }
                 if (failure !is LinkException) {
                     throw TckAssertionFailure("expected unlinkable module, got ${failure.describe()}")
                 }
                 // Compare the failed binding, independent of the wording of a linker diagnostic.
-                val namespace = failure.importModule?.let(registry::resolveImportModule)
-                val missing = namespace == null || failure.importName !in namespace.exports
+                val moduleName = failure.importModule
+                val field = failure.importName
+                val missing = moduleName == null || field == null || !linker.isDefined(moduleName, field)
                 val matched = when (command.text.normalizeDiagnostic()) {
                     "unknown import" -> missing
                     "incompatible import", "incompatible import type" -> !missing
@@ -213,7 +212,7 @@ public class WastRunner(
             is WastCommand.AssertUninstantiable -> {
                 val module = decode(command.filename)
                 val failure = captureFailure {
-                    val instance = instantiateForScript(module, store)
+                    val instance = instantiateForScript(module)
                     instance.runStart()
                 }
                 val trap = when (failure) {
@@ -231,7 +230,7 @@ public class WastRunner(
     private fun decode(filename: String): Module =
         ModuleDecoder(ByteReader(assets.load(filename)), specLimits).decodeWithTableLimit(ULong.MAX_VALUE)
 
-    private fun instantiateForScript(module: Module, store: Store): Instance {
+    private fun ScriptModules.instantiateForScript(module: Module): Instance {
         // Validate the full address space but never allocate these theoretical maxima.
         if (module.memories.any { it.type.limits.min > allocationLimits.maxMemoryPages.toULong() }) {
             throw TckAssertionFailure("memory minimum exceeds the harness allocation limit")
@@ -239,7 +238,7 @@ public class WastRunner(
         if (module.tables.any { it.type.limits.min > allocationLimits.maxTableElements.toULong() }) {
             throw TckAssertionFailure("table minimum exceeds the harness allocation limit")
         }
-        return linker.instantiate(module, registry, store)
+        return linker.instantiate(module, store)
     }
 
     private companion object {
@@ -260,8 +259,8 @@ public class WastRunner(
         throw TckAssertionFailure("expected malformed text, but WAT composition succeeded")
     }
 
-    private suspend fun executeAction(action: WastAction): List<Value> {
-        val instance = registry.resolveActionInstance(action.module)
+    private suspend fun ScriptModules.executeAction(action: WastAction): List<Value> {
+        val instance = resolveActionInstance(action.module)
         return when (action) {
             is WastAction.Invoke -> {
                 val export = instance.export(action.field)

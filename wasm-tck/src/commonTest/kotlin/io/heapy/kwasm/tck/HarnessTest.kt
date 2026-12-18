@@ -430,6 +430,41 @@ class HarnessTest {
     }
 
     @Test
+    fun repeatedScriptsOwnTheirStoreSpectestStorageAndRegistrations() = runBlocking {
+        val assets = mapOf(
+            "guest" to WatComposer.compose("""
+                (module
+                  (import "spectest" "memory" (memory 1 2))
+                  (func (export "increment") (result i32)
+                    i32.const 0 i32.load
+                    i32.const 0 i32.const 1 i32.store))
+            """.trimIndent()),
+            "consumer" to WatComposer.compose("""(module (import "state" "increment" (func (result i32))))"""),
+        )
+        val stores = mutableListOf<Store>()
+        val runner = WastRunner(
+            TckAssetLoader(assets::getValue),
+            storeFactory = { Store().also { stores += it } },
+        )
+        fun increment(module: String?) = WastAction.Invoke(module, "increment", emptyList())
+        val script = WastScript("own.wast", listOf(
+            WastCommand.AssertUnlinkable(1, "consumer", "unknown import"),
+            WastCommand.Module(2, "guest", name = "guest"),
+            WastCommand.Register(3, "guest", "state"),
+            WastCommand.Module(4, "consumer"),
+            WastCommand.AssertReturn(5, increment("guest"), listOf(WastValue("i32", "0"))),
+        ))
+        repeat(2) { runner.run(script).requireSuccess() }
+        val stale = runner.run(WastScript("empty.wast", listOf(
+            WastCommand.Action(1, increment("guest")),
+            WastCommand.Action(2, increment(null)),
+        )))
+        assertEquals(2, stale.failed)
+        assertEquals(3, stores.size)
+        assertTrue(stores.all { it.job.isCancelled })
+    }
+
+    @Test
     fun registrationsLinkGuestExportsIntoLaterModules() = runBlocking {
         val producer = WatComposer.compose(
             """

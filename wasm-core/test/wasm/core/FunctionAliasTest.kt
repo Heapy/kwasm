@@ -80,6 +80,29 @@ class FunctionAliasTest {
     }
 
     @Test
+    fun namespaceReplacementRemovesOldNamesOnlyForFutureLinks(): Unit = runBlocking {
+        val store = Store()
+        try {
+            val first = Instance(store, target(), ResolvedImports())
+            val next = Instance(store, module {
+                functions += Function(0, emptyList(), listOf(Instr.I32Const(8)))
+                exports += Export("f", ExportDesc.Function(0))
+            }, ResolvedImports())
+            val linker = Linker().defineInstance("m", first)
+                .defineFunction("m", "stale", signature) { listOf(Value.I32(-1)) }
+            val old = linker.instantiate(caller(), store)
+            assertFailsWith<LinkException> { linker.defineInstance("m", next) }
+            assertTrue(linker.isDefined("m", "stale"))
+            linker.defineInstance("m", next, replaceNamespace = true)
+            assertTrue(!linker.isDefined("m", "stale"))
+            assertEquals(listOf(Value.I32(42)), old.invoke("run"))
+            assertEquals(listOf(Value.I32(8)), linker.instantiate(caller(), store).invoke("run"))
+        } finally {
+            store.cancel()
+        }
+    }
+
+    @Test
     fun callerAwareReexportsUseTheOriginalImportOwnerOnBothLinkPaths(): Unit = runBlocking {
         val owners = mutableListOf<Instance>()
         val host = HostImport(signature, CallerAwareHostFunction { context, _ ->

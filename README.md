@@ -435,6 +435,8 @@ Supply a `HostImport` for a host callback or `provider.functionAddress(index)`
 for direct guest calls inside one `Store`. Re-exports preserve the defining
 instance and its type context. `Linker.defineInstance` also supports functions
 from another store by entering that store through a suspendable host call.
+Use `replaceNamespace = true` to publish a new export set for future links.
+Existing instances keep their resolved functions and storage.
 
 ```kotlin
 import io.heapy.kwasm.HostFunction

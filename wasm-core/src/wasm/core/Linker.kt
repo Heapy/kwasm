@@ -73,18 +73,26 @@ public class Linker {
     public fun defineTag(module: String, name: String, tag: TagInstance): Linker =
         define(module, name, ExternalValue.Tag(tag))
 
-    /** Register every export of [instance] under [module], or none if a name conflicts. */
+    /** Check whether an import name is defined, independently of its kind or signature. */
+    public fun isDefined(module: String, name: String): Boolean = definitions[module]?.containsKey(name) == true
+
+    /**
+     * Publish exports as one batch. A name conflict rejects the whole batch unless
+     * [replaceNamespace] is set, in which case all old names are removed. Already
+     * linked instances keep their original bindings.
+     */
     public fun defineInstance(
         module: String,
         instance: Instance,
+        replaceNamespace: Boolean = false,
     ): Linker = apply {
-        // Validation guarantees that the instance's own export names are unique.
-        // Check the whole batch against existing names before publishing any.
-        definitions[module]?.let { namespace ->
+        val namespace = if (replaceNamespace) null else definitions[module]
+        if (namespace != null) {
             instance.module.exports.firstOrNull { it.name in namespace }?.let { conflict ->
                 throw LinkException("duplicate linker definition", module, conflict.name)
             }
         }
+        val exports = namespace ?: mutableMapOf()
         instance.module.exports.forEach { export ->
             val value = when (val desc = export.desc) {
                 is ExportDesc.Function -> ExternalValue.Function(instance.functionAddress(desc.index))
@@ -93,8 +101,9 @@ public class Linker {
                 is ExportDesc.Global -> ExternalValue.Global(instance.globals[desc.index])
                 is ExportDesc.Tag -> ExternalValue.Tag(instance.tags[desc.index])
             }
-            define(module, export.name, value)
+            exports[export.name] = value
         }
+        definitions[module] = exports
     }
 
     public fun instantiate(
