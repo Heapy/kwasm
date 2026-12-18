@@ -31,6 +31,14 @@ every range against the current memory size, copies the result, and releases
 the result and request in that order. Guest traps and cancellation propagate
 unchanged.
 
+Generated Kotlin/Wasm callers request positive sizes. The generated allocator
+keeps an allocation live until a matching `free(pointer, size)` succeeds.
+A wrong size leaves the original region available for a correct retry.
+The generated guest-to-host transport skips those regions when it needs
+scratch space. A raw handler returning zero bytes still owns a distinct
+address. The host passes the returned pointer and logical size zero to
+`free` in the usual release order.
+
 The `i64` dispatch result packs two unsigned wasm32 fields:
 
 - bits 0–31: result pointer;
@@ -55,7 +63,7 @@ Every multi-byte value is little-endian.
 | 16 | 4 | Argument-message byte length |
 | 20 | … | Strict UTF-8 boundary name, strict UTF-8 function name, then argument message |
 
-The argument bytes and returned result bytes are complete messages in the
+For typed bindings, arguments and results are complete messages in the
 `KWAB` format documented by
 [`wasm-bindgen-api/ABI.md`](../wasm-bindgen-api/ABI.md). Keeping routing in the
 outer envelope lets a guest expose one stable dispatch function without
@@ -92,9 +100,10 @@ module `kwasm:bindgen/v1`:
 | `finish` | `(i32 callId, i32 resultPointer, i32 resultCapacity) -> i32` | Copies the pending result into caller memory, consumes it, and returns the exact number of bytes written |
 
 `finish(callId, 0, 0)` cancels and releases a pending result. A legitimate
-zero-byte result is distinguished by passing a non-zero allocation pointer
-with capacity zero. Any failure in the guest after `begin` attempts this
-cancellation.
+zero-byte result can use a nonzero pointer and capacity zero. The generated
+guest client reserves one byte and passes capacity one, so even address zero
+is unambiguous. Any failure in the guest before completion after `begin`
+attempts this cancellation.
 
 These imports require caller-instance linear-memory context on the host side;
 they do not re-enter the guest allocator.

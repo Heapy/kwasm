@@ -18,6 +18,13 @@ behavior, text and collections, recursion, JSON serialization round-trip,
 typed catch/rethrow/finally control flow, and the generated `@WasmBoundary`
 sample.
 
+The current fixture also installs a typed addition handler and a raw echo
+handler for calls from the host. The JVM test dispatches both through the
+generated guest exports. It checks empty replies, a rejected free followed by
+a correct retry, and the contents of a host-owned buffer across a guest call
+to the host. Optional older prebuilt fixtures without the installation export
+still run the original checks.
+
 Run the complete local gate from the repository root:
 
 ```shell

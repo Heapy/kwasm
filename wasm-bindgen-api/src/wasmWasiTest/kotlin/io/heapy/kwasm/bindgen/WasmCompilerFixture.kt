@@ -20,6 +20,14 @@ public fun installWasmCompilerFixture() {
 public fun createWasmCompilerFixtureHostClient(): WasmCompilerFixtureGuestClient =
     WasmCompilerFixtureGuestClient()
 
+@WasmExport("__kwasm_bindgen_install_test_routes_v1")
+private fun installRawBindings() {
+    installWasmCompilerFixture()
+    WasmGuestExportRegistry.install(
+        listOf(WasmExportBinding("test:raw", "echo", isSuspend = false) { it }),
+    )
+}
+
 /**
  * Compiler-output compatibility probe used by kwasm's JVM runtime test.
  *

@@ -27,6 +27,7 @@ internal class WasmGuestRuntimeRenderer {
         import io.heapy.kwasm.bindgen.WasmGuestRuntimeRequestCodec
         import kotlin.wasm.WasmExport
         import kotlin.wasm.WasmImport
+        import kotlin.wasm.unsafe.MemoryAllocator
         import kotlin.wasm.unsafe.Pointer
         import kotlin.wasm.unsafe.withScopedMemoryAllocator
 
@@ -73,7 +74,7 @@ internal class WasmGuestRuntimeRenderer {
                     limits = limits,
                 )
                 return withScopedMemoryAllocator { allocator ->
-                    val requestPointer = allocator.allocate(request.size).address.toInt()
+                    val requestPointer = allocator.allocateAfterGuestRegions(request.size)
                     request.copyToLinearMemory(requestPointer)
                     val packed = kwasmBindgenHostBegin(requestPointer, request.size)
                     val callId = packed.toInt()
@@ -120,37 +121,46 @@ internal class WasmGuestRuntimeRenderer {
         @WasmExport(WasmGuestRuntimeAbi.ALLOCATE_EXPORT)
         private fun kwasmBindgenAllocate(size: Int): Int {
             require(size > 0) { "kwasm guest allocation size must be positive" }
-            val nextAddress = kwasmGuestAllocations.entries.maxOfOrNull {
-                val (pointer, allocatedSize) = it
-                check(pointer <= Int.MAX_VALUE - allocatedSize) {
+            return reserveGuestRegion(size)
+        }
+
+        // A raw handler may return zero bytes. Keep its logical size for
+        // free(pointer, 0), but reserve a distinct address until that call.
+        private fun reserveGuestRegion(size: Int): Int {
+            val pointer = withScopedMemoryAllocator { allocator ->
+                allocator.allocateAfterGuestRegions(maxOf(1, size))
+            }
+            kwasmGuestAllocations[pointer] = size
+            return pointer
+        }
+
+        // Every new scope, including a guest-to-host call, can start at the
+        // same address. Keep the host's outstanding requests and results live.
+        private fun MemoryAllocator.allocateAfterGuestRegions(capacity: Int): Int {
+            val nextAddress = kwasmGuestAllocations.entries.maxOfOrNull { (pointer, length) ->
+                pointer + maxOf(1, length)
+            } ?: 0
+            if (nextAddress > 0) {
+                val prefix = allocate(nextAddress)
+                check(prefix.address.toLong() + nextAddress + capacity <= Int.MAX_VALUE) {
                     "kwasm guest allocation address overflow"
                 }
-                pointer + allocatedSize
-            } ?: 0
-            val pointer = withScopedMemoryAllocator { allocator ->
-                if (nextAddress > 0) {
-                    // Replay the live prefix so the returned region is
-                    // disjoint from every allocation still owned by the host.
-                    allocator.allocate(nextAddress)
-                }
-                allocator.allocate(size).address.toInt()
             }
-            check(pointer >= nextAddress) {
-                "kwasm guest allocator returned overlapping pointer ${'$'}pointer"
-            }
-            check(kwasmGuestAllocations.put(pointer, size) == null) {
-                "kwasm guest allocator reused live pointer ${'$'}pointer"
+            val pointer = allocate(capacity).address.toInt()
+            check(pointer >= nextAddress && pointer <= Int.MAX_VALUE - capacity) {
+                "kwasm guest allocator returned an invalid region at ${'$'}pointer"
             }
             return pointer
         }
 
         @WasmExport(WasmGuestRuntimeAbi.FREE_EXPORT)
         private fun kwasmBindgenFree(pointer: Int, size: Int) {
-            val allocatedSize = kwasmGuestAllocations.remove(pointer)
+            val allocatedSize = kwasmGuestAllocations[pointer]
                 ?: error("kwasm guest free references unknown pointer ${'$'}pointer")
             check(allocatedSize == size) {
                 "kwasm guest free size ${'$'}size does not match allocation ${'$'}allocatedSize"
             }
+            kwasmGuestAllocations.remove(pointer)
         }
 
         @WasmExport(WasmGuestRuntimeAbi.INVOKE_EXPORT)
@@ -171,7 +181,7 @@ internal class WasmGuestRuntimeRenderer {
                 function = request.function,
                 arguments = request.arguments,
             )
-            val resultPointer = kwasmBindgenAllocate(result.size)
+            val resultPointer = reserveGuestRegion(result.size)
             result.copyToLinearMemory(resultPointer)
             return (result.size.toLong() shl 32) or
                 (resultPointer.toLong() and 0xFFFF_FFFFL)
