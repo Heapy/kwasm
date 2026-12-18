@@ -22,6 +22,7 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.binary.freezeInstructions
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -32,6 +33,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
@@ -55,8 +57,8 @@ class InterpreterHotPathInvariantTest {
 
     @Test
     fun hotCodeCacheUsesBodyIdentityAndKeepsArraysAligned() {
-        val body = plannedExpressionBody()
-        val equalBody = plannedExpressionBody()
+        val body = freezeInstructions(plannedExpressionBody())
+        val equalBody = freezeInstructions(plannedExpressionBody())
         assertEquals(body, equalBody)
         assertTrue(body !== equalBody)
 
@@ -97,6 +99,70 @@ class InterpreterHotPathInvariantTest {
     }
 
     @Test
+    fun bodyOrdinalsAreDenseAcrossFunctionsAndDistinctEmptyArms() {
+        val module = validatedModule {
+            types += FuncType(emptyList(), emptyList())
+            repeat(2) {
+                functions += Function(0, emptyList(), listOf(
+                    I32Const(1), Instr.If(BlockType.Empty, emptyList(), emptyList()),
+                ))
+            }
+        }
+        val bodies = module.functions.flatMap { function ->
+            val branch = function.body.last() as Instr.If
+            listOf(function.body, branch.thenBody, branch.elseBody)
+        }.map { (it as FrozenInstructions).id }
+        assertEquals((0..5).toList(), bodies.map { it.ordinal })
+        assertEquals(6, bodies.toSet().size)
+    }
+
+    @Test
+    fun planCapacityBoundsBothObjectsAndBytesAndPreservesEarlierEntries() {
+        val planner = LinearCodePlanner(maxInstructions = 3, maxBodies = 2)
+        val body = freezeInstructions(listOf(I32Const(7)))
+        val first = planner.planFor(body)
+        assertSame(EMPTY_LINEAR_HOT_CODE, planner.planFor(freezeInstructions(List(3) { Instr.Nop })))
+        planner.planFor(freezeInstructions(listOf(Instr.Nop)))
+        assertSame(EMPTY_LINEAR_HOT_CODE, planner.planFor(freezeInstructions(body)))
+        assertSame(first, planner.planFor(body))
+        assertEquals(2, planner.plannedBodies)
+        assertEquals(2, planner.plannedInstructions)
+        assertEquals(1, planner.packedBodies)
+        assertEquals(1, planner.packedInstructions)
+    }
+
+    @Test
+    fun exhaustedPlanBudgetStillExecutesWithAndWithoutCheckpoints(): Unit = runBlocking {
+        val module = moduleReturning(listOf(I32Const(40), I32Const(2), Simple(0x6a)))
+        for (mode in CheckpointMode.entries) {
+            val store = Store(StoreConfig(checkpointMode = mode, checkpointInterval = 1))
+            val bodies = FrozenInstructions.Builder()
+            repeat(MAX_PLANNED_BODIES_PER_STORE) { store.linearHotCode(bodies.freeze(listOf(Instr.Nop))) }
+            assertSame(EMPTY_LINEAR_HOT_CODE, store.linearHotCode(module.functions.single().body))
+            val guest = Instance(store, module, ResolvedImports())
+            assertEquals(listOf(Value.I32(42)), guest.invoke("value"))
+        }
+    }
+
+    @Test
+    fun sharingAModuleAcrossConcurrentStoresKeepsPlansLocal(): Unit = runBlocking {
+        val module = moduleReturning(listOf(I32Const(40), I32Const(2), Simple(0x6a)))
+        val body = module.functions.single().body
+        val plans = List(4) {
+            async(Dispatchers.Default) {
+                val guest = Instance(module)
+                val plan = guest.store.linearHotCode(body)
+                repeat(100) {
+                    assertEquals(listOf(Value.I32(42)), guest.invoke("value"))
+                    assertSame(plan, guest.store.linearHotCode(body))
+                }
+                plan
+            }
+        }
+        assertEquals(4, plans.map { it.await() }.toSet().size)
+    }
+
+    @Test
     fun packedInstructionBudgetRejectsOverflowWithoutOvercommitting() {
         val budget = PackedLinearCodeBudget(maxInstructions = 3, maxBodies = 2)
 
@@ -117,11 +183,11 @@ class InterpreterHotPathInvariantTest {
         val store = Store()
         repeat(MAX_PACKED_LINEAR_INSTRUCTIONS_PER_STORE / MAX_PACKED_LINEAR_BODY_INSTRUCTIONS) {
             val body = List<Instr>(MAX_PACKED_LINEAR_BODY_INSTRUCTIONS) { I32Const(it) }
-            assertNotNull(store.linearHotCode(body).packedInstructions)
+            assertNotNull(store.linearHotCode(freezeInstructions(body)).packedInstructions)
         }
         val overflowBody = List<Instr>(MAX_PACKED_LINEAR_BODY_INSTRUCTIONS) { I32Const(it) }
 
-        assertNull(store.linearHotCode(overflowBody).packedInstructions)
+        assertNull(store.linearHotCode(freezeInstructions(overflowBody)).packedInstructions)
     }
 
     @Test
@@ -174,8 +240,8 @@ class InterpreterHotPathInvariantTest {
             if (index < 2) I32Const(index) else Instr.Nop
         }
 
-        assertNotNull(Store().linearHotCode(atBoundary).packedInstructions)
-        assertNull(Store().linearHotCode(belowBoundary).packedInstructions)
+        assertNotNull(Store().linearHotCode(freezeInstructions(atBoundary)).packedInstructions)
+        assertNull(Store().linearHotCode(freezeInstructions(belowBoundary)).packedInstructions)
     }
 
     @Test
@@ -201,15 +267,15 @@ class InterpreterHotPathInvariantTest {
 
         assertEquals(
             LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
-            Store().linearHotCode(fibShape).plan.first(),
+            Store().linearHotCode(freezeInstructions(fibShape)).plan.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_COMPARE_BR_IF,
-            Store().linearHotCode(loopLimitShape).plan.first(),
+            Store().linearHotCode(freezeInstructions(loopLimitShape)).plan.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY,
-            Store().linearHotCode(arithmeticShape).plan.first(),
+            Store().linearHotCode(freezeInstructions(arithmeticShape)).plan.first(),
         )
     }
 
@@ -226,11 +292,11 @@ class InterpreterHotPathInvariantTest {
 
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY_SET_BR,
-            Store().linearHotCode(updateAndBackedge).plan.first(),
+            Store().linearHotCode(freezeInstructions(updateAndBackedge)).plan.first(),
         )
         assertEquals(
             LINEAR_PLAN_PRODUCERS_BINARY_SET,
-            Store().linearHotCode(updateWithoutBackedge).plan.first(),
+            Store().linearHotCode(freezeInstructions(updateWithoutBackedge)).plan.first(),
         )
     }
 
@@ -366,8 +432,8 @@ class InterpreterHotPathInvariantTest {
 
     @Test
     fun reusedControlReplacesBodyAndItsHotCode() {
-        val firstBody = listOf<Instr>(I32Const(1))
-        val secondBody = plannedExpressionBody()
+        val firstBody = freezeInstructions(listOf(I32Const(1)))
+        val secondBody = freezeInstructions(plannedExpressionBody())
         val store = Store()
         val firstControl = store.acquireGuestControl(
             kind = ControlKind.Function,

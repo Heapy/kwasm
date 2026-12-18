@@ -1,6 +1,6 @@
 package io.heapy.kwasm
 
-import io.heapy.kwasm.binary.FrozenCodeCache
+import io.heapy.kwasm.binary.BodyId
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
 
@@ -14,11 +14,6 @@ internal class LinearHotCode(
     val packedInstructions: LongArray?,
     val plan: ByteArray,
 )
-
-internal class LinearHotCodeCache(
-    val owner: LinearCodePlanner,
-    val code: LinearHotCode,
-) : FrozenCodeCache
 
 internal class PackedLinearCodeBudget(
     private val maxInstructions: Int,
@@ -46,33 +41,50 @@ internal class PackedLinearCodeBudget(
 
 internal val EMPTY_LINEAR_HOT_CODE: LinearHotCode = LinearHotCode(null, ByteArray(0))
 
+/** Bound the byte-per-instruction plan separately from the optional packed words. */
+internal const val MAX_PLAN_INSTRUCTIONS_PER_STORE: Int = 1_048_576
+internal const val MAX_PLANNED_BODIES_PER_STORE: Int = 16_384
+
 /**
- * Peephole planner for one instruction body.
- *
- * The plan is a pure function of the body and of compile-time flags, but the
- * packed-instruction budget is per-owner, so one planner owns both the cache
- * and the budget. A frozen body carries an inline cache entry keyed by its
- * planner; the list behind it stays authoritative, so a body is planned and
- * charged against the budget exactly once per planner.
+ * One cache per store. The module supplies immutable body keys, never a cache slot.
+ * Lookups cannot recurse into nested instruction lists or scan other functions.
  */
-internal class LinearCodePlanner {
-    private val budget =
-        PackedLinearCodeBudget(
-            maxInstructions = MAX_PACKED_LINEAR_INSTRUCTIONS_PER_STORE,
-            maxBodies = MAX_PACKED_LINEAR_BODIES_PER_STORE,
-        )
-    private val plannedBodies: MutableList<Pair<List<Instr>, LinearHotCode>> = mutableListOf()
-    private var lastBody: List<Instr>? = null
+internal class LinearCodePlanner(
+    private val maxInstructions: Int = MAX_PLAN_INSTRUCTIONS_PER_STORE,
+    private val maxBodies: Int = MAX_PLANNED_BODIES_PER_STORE,
+) {
+    private val budget = PackedLinearCodeBudget(
+        maxInstructions = MAX_PACKED_LINEAR_INSTRUCTIONS_PER_STORE,
+        maxBodies = MAX_PACKED_LINEAR_BODIES_PER_STORE,
+    )
+    private val plans = mutableMapOf<BodyId, LinearHotCode>()
+    private var lastId: BodyId? = null
     private var lastCode: LinearHotCode = EMPTY_LINEAR_HOT_CODE
+    var plannedInstructions: Int = 0
+        private set
+    val plannedBodies: Int get() = plans.size
+    val packedInstructions: Int get() = budget.usedInstructions
+    val packedBodies: Int get() = budget.usedBodies
 
     fun planFor(body: List<Instr>): LinearHotCode {
-        if (body is FrozenInstructions) {
-            val cached = body.linearHotCodeCache as? LinearHotCodeCache
-            if (cached != null && cached.owner === this) return cached.code
+        if (body.isEmpty()) return EMPTY_LINEAR_HOT_CODE
+        val id = (body as FrozenInstructions).id
+        if (lastId === id) return lastCode
+        val code = plans[id] ?: run {
+            if (plans.size >= maxBodies || body.size > maxInstructions - plannedInstructions) {
+                return EMPTY_LINEAR_HOT_CODE
+            }
+            val built = build(body)
+            plans[id] = built
+            plannedInstructions += body.size
+            built
         }
-        if (lastBody === body) return lastCode
-        plannedBodies.firstOrNull { (candidate, _) -> candidate === body }
-            ?.let { (_, code) -> return remember(body, code) }
+        lastId = id
+        lastCode = code
+        return code
+    }
+
+    private fun build(body: List<Instr>): LinearHotCode {
         val plan = ByteArray(body.size)
         var linearHotInstructionCount = 0
         for (index in body.indices) {
@@ -201,18 +213,7 @@ internal class LinearCodePlanner {
             } else {
                 null
             }
-        val code = LinearHotCode(packedInstructions, plan)
-        plannedBodies.add(body to code)
-        return remember(body, code)
-    }
-
-    private fun remember(body: List<Instr>, code: LinearHotCode): LinearHotCode {
-        if (body is FrozenInstructions) {
-            body.linearHotCodeCache = LinearHotCodeCache(this, code)
-        }
-        lastBody = body
-        lastCode = code
-        return code
+        return LinearHotCode(packedInstructions, plan)
     }
 }
 

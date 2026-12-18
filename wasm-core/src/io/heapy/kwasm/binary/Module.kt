@@ -56,12 +56,12 @@ public class Module internal constructor(
     internal val typeSpace = TypeSpace(this.types, this.recursionGroups)
 
     public val imports: List<Import> = imports.frozen()
-    public val functions: List<Function> = functions.map {
-        it.copy(
-            locals = it.locals.frozen(),
-            body = freezeInstructions(it.body),
-        )
-    }.frozen()
+    public val functions: List<Function> = run {
+        val bodies = FrozenInstructions.Builder()
+        functions.map {
+            it.copy(locals = it.locals.frozen(), body = bodies.freeze(it.body))
+        }.frozen()
+    }
     public val tables: List<Table> = tables.map {
         it.copy(init = freezeInstructions(it.init))
     }.frozen()

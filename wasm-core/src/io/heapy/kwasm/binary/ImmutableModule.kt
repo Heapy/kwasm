@@ -19,40 +19,32 @@ internal class FrozenList<T>(source: Collection<T>) : AbstractList<T>() {
 internal fun <T> Collection<T>.frozen(): List<T> = if (isEmpty()) emptyList() else FrozenList(this)
 
 /**
- * A planner's cache entry for one frozen body. Declared here so the runtime
- * planner, which this package must not reference, can still park a whole entry
- * on the body it planned.
+ * A module-local ordinal for tooling and a reference-identity key for runtime caches.
+ * Even equal empty arms have distinct identities. Keys never retain code or a store.
  */
-internal interface FrozenCodeCache
+internal class BodyId(val ordinal: Int)
 
-/**
- * [linearHotCodeCache] holds a whole cache entry behind a single reference, so
- * two planners racing over a shared module can only lose an entry; neither can
- * read an owner and a plan that belong to different planners.
- */
 internal class FrozenInstructions private constructor(
     source: List<Instr>,
-    // Unique within a frozen function, including distinct empty arms. This
-    // avoids structural hashing of nested instructions during stack inspection.
-    val bodyIndex: Int,
+    val id: BodyId,
 ) : AbstractList<Instr>() {
     private val values = source.toTypedArray()
-
-    internal var linearHotCodeCache: FrozenCodeCache? = null
+    val bodyIndex: Int get() = id.ordinal
 
     override val size: Int
         get() = values.size
 
     override fun get(index: Int): Instr = values[index]
 
-    internal companion object {
+    internal class Builder {
+        private var nextBodyIndex = 0
+
         // Build private arrays first and publish only once all child bodies are
         // detached. The host call stack is independent of the nesting limit.
         fun freeze(source: List<Instr>): FrozenInstructions {
             val pending = ArrayDeque<FrozenInstructions>()
-            var nextBodyIndex = 0
             fun child(body: List<Instr>): FrozenInstructions {
-                val copy = FrozenInstructions(body, nextBodyIndex++)
+                val copy = FrozenInstructions(body, BodyId(nextBodyIndex++))
                 if (body.isNotEmpty()) pending.addLast(copy)
                 return copy
             }
@@ -105,7 +97,7 @@ internal fun freezeDefinedType(index: Int, type: DefinedType): DefinedType =
     }
 
 internal fun freezeInstructions(instructions: List<Instr>): List<Instr> =
-    FrozenInstructions.freeze(instructions)
+    FrozenInstructions.Builder().freeze(instructions)
 
 internal fun freezeElementSegment(segment: ElementSegment): ElementSegment {
     val frozenOffset = segment.offset?.let(::freezeInstructions)

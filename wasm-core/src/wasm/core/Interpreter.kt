@@ -85,10 +85,12 @@ internal object Interpreter {
                 continue
             }
 
-            if (USE_HOISTED_LINEAR_HOT_LOOP) {
-                runLinearHotSequenceWithoutCheckpointsHoisted(store, frame, control)
-            } else {
-                runLinearHotSequenceWithoutCheckpointsOriginal(store, frame, control)
+            if (control.linearHotCode !== EMPTY_LINEAR_HOT_CODE) {
+                if (USE_HOISTED_LINEAR_HOT_LOOP) {
+                    runLinearHotSequenceWithoutCheckpointsHoisted(store, frame, control)
+                } else {
+                    runLinearHotSequenceWithoutCheckpointsOriginal(store, frame, control)
+                }
             }
             if (
                 store.frames.lastOrNull() !== frame ||
@@ -122,7 +124,7 @@ internal object Interpreter {
             }
 
             var checkpointCompletedForFirstInstruction = false
-            while (true) {
+            while (control.linearHotCode !== EMPTY_LINEAR_HOT_CODE) {
                 val result =
                     if (USE_HOISTED_LINEAR_HOT_LOOP) {
                         runLinearHotSequenceUnmeteredHoisted(
