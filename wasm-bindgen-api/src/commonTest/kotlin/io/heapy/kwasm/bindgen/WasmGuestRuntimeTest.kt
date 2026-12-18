@@ -8,6 +8,31 @@ import kotlin.test.assertFailsWith
 
 class WasmGuestRuntimeTest {
     @Test
+    fun wireLimitsMeasureUtf8BytesAndApplyBeforeCopying() {
+        val limits = WasmGuestRuntimeLimits(2, 1, 0, 0)
+        fun encode(name: String, function: String, args: ByteArray = byteArrayOf()) =
+            WasmGuestRuntimeRequestCodec.encode(name, function, args, limits)
+
+        val bytes = encode("λ", "f")
+        assertEquals(23, bytes.size)
+        assertEquals("λ", WasmGuestRuntimeRequestCodec.decode(bytes, limits).boundary)
+        val name = assertFailsWith<WasmBindgenLimitExceeded> { encode("λa", "f") }
+        assertEquals("maxBoundaryNameBytes", name.limit)
+        assertEquals(3L, name.actual)
+        assertEquals(2L, name.maximum)
+        assertEquals("maxFunctionNameBytes", assertFailsWith<WasmBindgenLimitExceeded> {
+            encode("λ", "λ")
+        }.limit)
+        assertEquals("maxArgumentsBytes", assertFailsWith<WasmBindgenLimitExceeded> {
+            encode("λ", "f", byteArrayOf(1))
+        }.limit)
+        limits.requireResultSize(0)
+        assertEquals("maxResultBytes", assertFailsWith<WasmBindgenLimitExceeded> {
+            limits.requireResultSize(1)
+        }.limit)
+    }
+
+    @Test
     fun requestEnvelopeRoundTripsStrictRoutingAndArguments() {
         val arguments = WasmAbiCodec.encode(
             WasmAbiValue.Int32(7),

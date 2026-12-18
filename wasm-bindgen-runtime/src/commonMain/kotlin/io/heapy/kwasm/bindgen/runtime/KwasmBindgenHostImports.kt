@@ -15,6 +15,7 @@ import io.heapy.kwasm.Store
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.bindgen.WasmBindgenLimitExceeded
 import io.heapy.kwasm.bindgen.WasmGuestBindingNotInstalledException
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeLimits
@@ -39,7 +40,7 @@ public data class KwasmBindgenHostImportLimits(
     public val request: WasmGuestRuntimeLimits = WasmGuestRuntimeLimits(),
     public val maxPendingCalls: Int = 1_024,
     /**
-     * Maximum encoded bytes retained by one store's pending-call table.
+     * Maximum encoded bytes retained by one instance's pending-call table.
      *
      * The limit includes the versioned snapshot header and entry metadata, so
      * capture never needs to allocate an unbounded intermediate payload.
@@ -158,11 +159,7 @@ public class KwasmBindgenHostImportRegistry(
         // a host handler with side effects when failure is already certain.
         snapshotParticipant.requireCapacity()
         val result = binding.invoke(request.arguments)
-        requireLimit(
-            name = "maxResultBytes",
-            actual = result.size,
-            maximum = limits.request.maxResultBytes,
-        )
+        limits.request.requireResultSize(result.size)
         val callId = snapshotParticipant.retain(context.caller, result)
         val packed =
             (result.size.toULong() shl 32) or callId.toUInt().toULong()
@@ -251,16 +248,6 @@ public class KwasmBindgenHostImportRegistry(
                 "expected i32 argument ${index + 1}, received ${getOrNull(index)}",
             )
 
-    private fun requireLimit(name: String, actual: Int, maximum: Int) {
-        if (actual > maximum) {
-            throw KwasmBindgenLimitExceeded(
-                limit = name,
-                actual = actual.toLong(),
-                maximum = maximum.toLong(),
-            )
-        }
-    }
-
     private fun buildRoutes(bindings: List<WasmImportBinding>): Map<Route, WasmImportBinding> {
         val result = linkedMapOf<Route, WasmImportBinding>()
         bindings.forEach { binding ->
@@ -317,7 +304,7 @@ public class KwasmBindgenHostImportRegistry(
 
         private fun requireCapacity(current: PendingTableState, additionalBytes: Int) {
             if (current.entries.size >= limits.maxPendingCalls) {
-                throw KwasmBindgenLimitExceeded(
+                throw WasmBindgenLimitExceeded(
                     limit = "maxPendingCalls",
                     actual = current.entries.size.toLong() + 1,
                     maximum = limits.maxPendingCalls.toLong(),
@@ -328,7 +315,7 @@ public class KwasmBindgenHostImportRegistry(
                 resultBytes = current.resultBytes + additionalBytes,
             )
             if (projectedBytes > limits.maxPendingStateBytes) {
-                throw KwasmBindgenLimitExceeded(
+                throw WasmBindgenLimitExceeded(
                     limit = "maxPendingStateBytes",
                     actual = projectedBytes,
                     maximum = limits.maxPendingStateBytes.toLong(),
@@ -486,7 +473,7 @@ public class KwasmBindgenHostImportRegistry(
                 candidate = next
                 attempts++
             }
-            throw KwasmBindgenLimitExceeded(
+            throw WasmBindgenLimitExceeded(
                 limit = "call id space",
                 actual = current.entries.size.toLong() + 1,
                 maximum = Int.MAX_VALUE.toLong(),

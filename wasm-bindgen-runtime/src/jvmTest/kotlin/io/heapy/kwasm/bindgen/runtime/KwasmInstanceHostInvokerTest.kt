@@ -10,7 +10,10 @@ import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.bindgen.WasmAbiCodec
 import io.heapy.kwasm.bindgen.WasmAbiValue
+import io.heapy.kwasm.bindgen.WasmBindgenLimitExceeded
 import io.heapy.kwasm.bindgen.WasmBoundary
+import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
+import io.heapy.kwasm.bindgen.WasmGuestRuntimeLimits
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -35,14 +38,14 @@ class KwasmInstanceHostInvokerTest {
         assertEquals(42, client.add(19, 23))
         assertEquals(42, runBlocking { client.addSuspend(20, 22) })
 
-        val memory = instance.exportedMemory(KwasmBindgenRuntimeAbi.MEMORY_EXPORT)
+        val memory = instance.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT)
             ?: error("fixture memory export missing")
         val firstRequest = memory.data().copyOfRange(
             FIRST_ALLOCATION,
             FIRST_ALLOCATION + firstRequestSize(),
         )
         assertContentEquals(byteArrayOf(0x4B, 0x57, 0x52, 0x51), firstRequest.copyOfRange(0, 4))
-        assertEquals(KwasmBindgenRuntimeAbi.VERSION, firstRequest[4].toInt())
+        assertEquals(WasmGuestRuntimeAbi.VERSION, firstRequest[4].toInt())
         assertEquals("test:runtime", firstRequest.utf8Field(offset = 20, lengthOffset = 8))
         assertEquals(
             "add",
@@ -53,7 +56,7 @@ class KwasmInstanceHostInvokerTest {
         )
 
         val argumentsOffset =
-            KwasmBindgenRuntimeAbi.REQUEST_HEADER_SIZE +
+            WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE +
                 "test:runtime".encodeToByteArray().size +
                 "add".encodeToByteArray().size
         assertContentEquals(
@@ -79,11 +82,11 @@ class KwasmInstanceHostInvokerTest {
                     i32.const 32)
                   (func ${'$'}invoke (param i32 i32) (result i64)
                     i64.const 0)
-                  (export "${KwasmBindgenRuntimeAbi.MEMORY_EXPORT}"
+                  (export "${WasmGuestRuntimeAbi.MEMORY_EXPORT}"
                     (memory ${'$'}memory))
-                  (export "${KwasmBindgenRuntimeAbi.ALLOCATE_EXPORT}"
+                  (export "${WasmGuestRuntimeAbi.ALLOCATE_EXPORT}"
                     (func ${'$'}allocate))
-                  (export "${KwasmBindgenRuntimeAbi.INVOKE_EXPORT}"
+                  (export "${WasmGuestRuntimeAbi.INVOKE_EXPORT}"
                     (func ${'$'}invoke))
                 )
                 """.trimIndent(),
@@ -93,14 +96,14 @@ class KwasmInstanceHostInvokerTest {
             Instance.instantiate(Store(), module).asBindgenHostInvoker()
         }
 
-        assertEquals(KwasmBindgenRuntimeAbi.FREE_EXPORT, failure.contractElement)
+        assertEquals(WasmGuestRuntimeAbi.FREE_EXPORT, failure.contractElement)
         assertTrue(failure.message.orEmpty().contains("missing"))
     }
 
     @Test
     fun legacyGeneratedMemoryAliasRemainsAccepted() {
         val instance = fixtureInstance(
-            memoryExportName = KwasmBindgenRuntimeAbi.LEGACY_MEMORY_EXPORT,
+            memoryExportName = WasmGuestRuntimeAbi.LEGACY_MEMORY_EXPORT,
         )
         val client = RuntimeFixtureHostClient(instance.asBindgenHostInvoker())
 
@@ -132,7 +135,7 @@ class KwasmInstanceHostInvokerTest {
             val failure = assertFailsWith<KwasmBindgenContractException>(declarations) {
                 instance.asBindgenHostInvoker()
             }
-            assertEquals(KwasmBindgenRuntimeAbi.MEMORY_EXPORT, failure.contractElement)
+            assertEquals(WasmGuestRuntimeAbi.MEMORY_EXPORT, failure.contractElement)
         }
     }
 
@@ -140,10 +143,10 @@ class KwasmInstanceHostInvokerTest {
     fun argumentsAreLimitedBeforeGuestAllocation() {
         val instance = fixtureInstance()
         val invoker = instance.asBindgenHostInvoker(
-            limits = KwasmBindgenRuntimeLimits(maxArgumentsBytes = 1),
+            limits = WasmGuestRuntimeLimits(maxArgumentsBytes = 1),
         )
 
-        val failure = assertFailsWith<KwasmBindgenLimitExceeded> {
+        val failure = assertFailsWith<WasmBindgenLimitExceeded> {
             invoker.invoke(
                 boundary = "test:runtime",
                 function = "add",
@@ -171,7 +174,7 @@ class KwasmInstanceHostInvokerTest {
     }
 
     private fun fixtureInstance(
-        memoryExportName: String = KwasmBindgenRuntimeAbi.MEMORY_EXPORT,
+        memoryExportName: String = WasmGuestRuntimeAbi.MEMORY_EXPORT,
     ): Instance =
         Instance.instantiate(
             store = Store(),
@@ -179,7 +182,7 @@ class KwasmInstanceHostInvokerTest {
         )
 
     private fun firstRequestSize(): Int =
-        KwasmBindgenRuntimeAbi.REQUEST_HEADER_SIZE +
+        WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE +
             "test:runtime".encodeToByteArray().size +
             "add".encodeToByteArray().size +
             WasmAbiCodec.encode(
@@ -191,7 +194,7 @@ class KwasmInstanceHostInvokerTest {
         const val FIRST_ALLOCATION: Int = 1024
 
         fun fixtureWat(
-            memoryExportName: String = KwasmBindgenRuntimeAbi.MEMORY_EXPORT,
+            memoryExportName: String = WasmGuestRuntimeAbi.MEMORY_EXPORT,
             importMemory: Boolean = false,
         ): String =
             """
@@ -231,7 +234,7 @@ class KwasmInstanceHostInvokerTest {
                 local.get 0
                 i32.load offset=12
                 i32.add
-                i32.const ${KwasmBindgenRuntimeAbi.REQUEST_HEADER_SIZE}
+                i32.const ${WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE}
                 i32.add
                 local.get 0
                 i32.add
@@ -275,11 +278,11 @@ class KwasmInstanceHostInvokerTest {
                 i64.or)
 
               ${if (importMemory) "" else """(export "$memoryExportName" (memory 0))"""}
-              (export "${KwasmBindgenRuntimeAbi.ALLOCATE_EXPORT}"
+              (export "${WasmGuestRuntimeAbi.ALLOCATE_EXPORT}"
                 (func ${'$'}allocate))
-              (export "${KwasmBindgenRuntimeAbi.FREE_EXPORT}"
+              (export "${WasmGuestRuntimeAbi.FREE_EXPORT}"
                 (func ${'$'}free))
-              (export "${KwasmBindgenRuntimeAbi.INVOKE_EXPORT}"
+              (export "${WasmGuestRuntimeAbi.INVOKE_EXPORT}"
                 (func ${'$'}invoke))
               (export "free_count" (global ${'$'}free_count))
             )
@@ -299,10 +302,10 @@ class KwasmInstanceHostInvokerTest {
                 global.set ${'$'}free_count)
               (func ${'$'}invoke (param i32 i32) (result i64)
                 i64.const 42949738490)
-              (export "${KwasmBindgenRuntimeAbi.MEMORY_EXPORT}" (memory ${'$'}memory))
-              (export "${KwasmBindgenRuntimeAbi.ALLOCATE_EXPORT}" (func ${'$'}allocate))
-              (export "${KwasmBindgenRuntimeAbi.FREE_EXPORT}" (func ${'$'}free))
-              (export "${KwasmBindgenRuntimeAbi.INVOKE_EXPORT}" (func ${'$'}invoke))
+              (export "${WasmGuestRuntimeAbi.MEMORY_EXPORT}" (memory ${'$'}memory))
+              (export "${WasmGuestRuntimeAbi.ALLOCATE_EXPORT}" (func ${'$'}allocate))
+              (export "${WasmGuestRuntimeAbi.FREE_EXPORT}" (func ${'$'}free))
+              (export "${WasmGuestRuntimeAbi.INVOKE_EXPORT}" (func ${'$'}invoke))
               (export "free_count" (global ${'$'}free_count))
             )
             """.trimIndent()

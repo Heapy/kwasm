@@ -42,7 +42,26 @@ public data class WasmGuestRuntimeLimits(
         require(maxArgumentsBytes >= 0) { "maxArgumentsBytes must be non-negative" }
         require(maxResultBytes >= 0) { "maxResultBytes must be non-negative" }
     }
+
+    public fun requireResultSize(size: Int) {
+        require(size >= 0) { "negative result size" }
+        requireSize("maxResultBytes", size.toLong(), maxResultBytes)
+    }
 }
+
+private fun requireSize(name: String, actual: Long, maximum: Int) {
+    if (actual > maximum) throw WasmBindgenLimitExceeded(name, actual, maximum.toLong())
+}
+
+/** A configured bindgen transport limit was exceeded. */
+@io.heapy.kwasm.ExperimentalKwasmApi
+public class WasmBindgenLimitExceeded(
+    public val limit: String,
+    public val actual: Long,
+    public val maximum: Long,
+) : IllegalArgumentException(
+    "kwasm bindgen limit '$limit' exceeded: $actual > $maximum",
+)
 
 /** A decoded call-routing envelope. */
 @io.heapy.kwasm.ExperimentalKwasmApi
@@ -63,18 +82,16 @@ public object WasmGuestRuntimeRequestCodec {
     ): ByteArray {
         val boundaryBytes = encodeWireName(boundary, "boundary")
         val functionBytes = encodeWireName(function, "function")
-        requireSize("boundary", boundaryBytes.size, limits.maxBoundaryNameBytes)
-        requireSize("function", functionBytes.size, limits.maxFunctionNameBytes)
-        requireSize("arguments", arguments.size, limits.maxArgumentsBytes)
+        requireSize("maxBoundaryNameBytes", boundaryBytes.size.toLong(), limits.maxBoundaryNameBytes)
+        requireSize("maxFunctionNameBytes", functionBytes.size.toLong(), limits.maxFunctionNameBytes)
+        requireSize("maxArgumentsBytes", arguments.size.toLong(), limits.maxArgumentsBytes)
 
         val totalSize =
             WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE.toLong() +
                 boundaryBytes.size +
                 functionBytes.size +
                 arguments.size
-        require(totalSize <= Int.MAX_VALUE) {
-            "kwasm bindgen request exceeds the wasm32 address space"
-        }
+        requireSize("request address space", totalSize, Int.MAX_VALUE)
 
         return ByteArray(totalSize.toInt()).also { request ->
             request[0] = 0x4B
@@ -173,12 +190,6 @@ public object WasmGuestRuntimeRequestCodec {
             throw IllegalArgumentException("$field wire name is not valid Unicode")
         }
         return bytes
-    }
-
-    private fun requireSize(field: String, actual: Int, maximum: Int) {
-        require(actual <= maximum) {
-            "$field byte size $actual exceeds limit $maximum"
-        }
     }
 
     private fun requireDecodedSize(field: String, actual: Int, maximum: Int) {

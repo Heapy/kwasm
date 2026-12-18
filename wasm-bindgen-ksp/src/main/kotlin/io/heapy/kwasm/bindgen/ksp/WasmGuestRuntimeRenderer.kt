@@ -85,10 +85,7 @@ internal class WasmGuestRuntimeRenderer {
                             "kwasm host result length ${'$'}resultLengthBits exceeds wasm32"
                         }
                         val resultLength = resultLengthBits.toInt()
-                        check(resultLength <= limits.maxResultBytes) {
-                            "kwasm host result length ${'$'}resultLength exceeds limit " +
-                                "${'$'}{limits.maxResultBytes}"
-                        }
+                        limits.requireResultSize(resultLength)
                         // Keep zero-length completion distinct from the
                         // finish(id, 0, 0) cancellation sentinel.
                         val allocationSize = if (resultLength == 0) 1 else resultLength

@@ -69,7 +69,7 @@ For typed bindings, arguments and results are complete messages in the
 outer envelope lets a guest expose one stable dispatch function without
 encoding arbitrary boundary names into WebAssembly export names.
 
-`KwasmBindgenRuntimeLimits` bounds boundary names, function names, arguments,
+`WasmGuestRuntimeLimits` bounds boundary names, function names, arguments,
 and results before host allocations or copies. Calls on one adapter are
 serialized because a kwasm `Store` is coroutine-confined and non-reentrant.
 

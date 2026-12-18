@@ -12,6 +12,7 @@ import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.bindgen.WasmBindgenLimitExceeded
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeLimits
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeRequestCodec
@@ -170,7 +171,7 @@ class KwasmBindgenHostImportsTest {
             val memory = requireNotNull(caller.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT))
             val first = begin(caller, memory, request)
             result[0] = 9
-            val failure = assertSuspendFailsWith<KwasmBindgenLimitExceeded> {
+            val failure = assertSuspendFailsWith<WasmBindgenLimitExceeded> {
                 begin(caller, memory, request)
             }
             assertEquals(expected, failure.limit)
@@ -597,7 +598,7 @@ class KwasmBindgenHostImportsTest {
         val limitedMemory = requireNotNull(
             limited.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT),
         )
-        val limitFailure = assertFailsWith<KwasmBindgenLimitExceeded> {
+        val limitFailure = assertFailsWith<WasmBindgenLimitExceeded> {
             runBlocking {
                 begin(
                     limited,
