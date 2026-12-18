@@ -30,7 +30,7 @@ The implementation contract and requirement IDs live in
 
 ## Why kwasm?
 
-- **Suspension is native.** `Machine.invoke` and every host-import call site
+- **Suspension is native.** `Instance.invoke` and every host-import call site
   are `suspend`; an import can wait without occupying a thread.
 - **Coroutine lifecycle is part of the VM.** Cancellation poisons the store,
   explicit pause requests produce coordinated safe points, and fuel can be

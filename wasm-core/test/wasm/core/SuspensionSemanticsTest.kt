@@ -45,6 +45,38 @@ import kotlinx.coroutines.yield
 
 class SuspensionSemanticsTest {
     @Test
+    fun allEntryPointsRejectReentryWithoutDisturbingTheCaller(): Unit = runBlocking {
+        val type = FuncType(emptyList(), emptyList())
+        val module = validatedModule {
+            types += type
+            imports += Import("host", "function", ImportDesc.Function(0))
+            exports += Export("host", ExportDesc.Function(0))
+            startFunction = 0
+        }
+        val store = Store()
+        val other = Instance(constantModule())
+        lateinit var instance: Instance
+        var calls = 0
+        val host = HostImport(type) {
+            calls++
+            check(calls == 1)
+            val export = checkNotNull(instance.exportedFunction("host"))
+            assertFailsWith<IllegalStateException> { instance.runStart() }
+            assertFailsWith<IllegalStateException> { instance.invoke("host") }
+            assertFailsWith<IllegalStateException> { export.invoke() }
+            assertFailsWith<IllegalStateException> { instance.resume() }
+            assertFailsWith<IllegalStateException> { runBlocking { export.invoke() } }
+            assertEquals(listOf(Value.I32(7)), other.invoke("value"))
+            assertEquals(StoreStatus.InHostImport, store.status.value)
+            emptyList()
+        }
+        instance = Instance(store, module, ResolvedImports(functions = listOf(host)))
+        withTimeout(5_000) { instance.runStart() }
+        assertEquals(1, calls)
+        assertEquals(StoreStatus.Idle, store.status.value)
+    }
+
+    @Test
     fun newerPausesAndIndependentCancellationSignalsSurviveResume() {
         val store = Store()
         val signals = store.controller.signals

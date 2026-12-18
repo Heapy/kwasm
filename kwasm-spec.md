@@ -68,7 +68,7 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 ### 3.3 Non-goals (v1)
 
 - JIT/AOT code generation on any target (an interpreter by design; see prior art §11 for why the compiled niche is occupied).
-- Browser-engine delegation on JS targets (MAY come later as an alternative `Machine`, but feature parity — snapshots, fuel — requires the pure interpreter anyway).
+- Browser-engine delegation on JS targets (MAY come later as an internal backend, but feature parity — snapshots, fuel — requires the pure interpreter anyway).
 - Wasm threads, SIMD execution, sockets-level WASI.
 - Being a general-purpose sandbox for hostile *host* code — the trust model is: host trusted, guest untrusted.
 
@@ -105,7 +105,7 @@ Published artifacts: `io.heapy.kwasm:kwasm-core`, `io.heapy.kwasm:kwasm-snapshot
 - `Module` — immutable, validated, thread-safe, shareable across stores. Produced by `Module.decode(bytes)`. The module indexes export declarations once. Each instance resolves those indices against its own bindings.
 - `Store` — owns all runtime state (memories, tables, globals, GC heap, fuel). **Not** thread-safe; confined to one coroutine at a time.
 - `Instance` — instantiated module inside a store; exposes typed export lookup.
-- `Machine` — the execution engine interface (v1: the suspendable interpreter; the seam where alternative backends could plug in later).
+- Execution — a single entry protocol for start, exports and resume. The store owns confinement, cancellation, roots and cleanup. Engines dispatch instructions inside this protocol.
 - Value representation: `i32→Int`, `i64→Long`, `f32→Float`, `f64→Double`, `funcref`/`externref`/GC refs → sealed `RefValue` hierarchy; `externref` wraps arbitrary host `Any?`. Unsigned semantics implemented on signed carriers per spec.
 - GC objects (v1): runtime-internal Kotlin objects on the host heap (slot arrays + shape descriptors), visible to the host only as opaque handles. Direct structural mapping of guest GC types onto host classes is explicitly a post-1.0 research track.
 
@@ -276,7 +276,7 @@ Docs anchoring the target: <https://kotlinlang.org/docs/wasm-overview.html>, <ht
 | **M4** | Snapshot/restore + determinism | `[SNAP-*]`; cross-target round-trip in CI; fuzz `[TCK-7]` |
 | **M5** | WASI p1 subset (+ memory64 optionally) | wasi-testsuite subset green `[TCK-4]` |
 | **M6** | KSP bindgen + Gradle plugin | corpus item 4 end-to-end; sample app (server JVM ↔ iOS demo) |
-| **M7** *(stretch)* | WIT bindgen prototype; Chicory-targeting host glue; `wasmJs` delegation `Machine` | WIT sample world round-trips; bindgen runs on two runtimes |
+| **M7** *(stretch)* | WIT bindgen prototype; Chicory-targeting host glue; `wasmJs` delegation backend | WIT sample world round-trips; bindgen runs on two runtimes |
 
 Flagship demo (post-M6): a durable Kotlin plugin — starts on a JVM server, is snapshotted mid-`suspend`, restored on an iOS device, finishes there.
 

@@ -14,9 +14,7 @@ import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.functionTypeMatches
 import kotlin.math.*
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 
 private const val HOISTED_COMPARE_BRANCH_OUTCOME_NOT_FUSED: Long = -2L
 private const val HOISTED_COMPARE_BRANCH_OUTCOME_FALLTHROUGH: Long = -1L
@@ -27,9 +25,7 @@ private const val PLANNED_COMPARE_BRANCH_INSTRUCTION_COUNT: Int = 4
  * Suspendable interpreter whose value stack, call frames, and control frames
  * are heap data owned by [Store]. Guest calls never recurse on the host stack.
  */
-@ExperimentalKwasmApi
-@io.heapy.kwasm.InternalKwasmApi
-public class Interpreter : ResumableMachine {
+internal object Interpreter {
     private enum class FastInstructionResult {
         Handled,
         NotHandled,
@@ -42,114 +38,7 @@ public class Interpreter : ResumableMachine {
         RequiresSlowCheckpointAfterInstruction,
     }
 
-    override suspend fun invoke(
-        instance: Instance,
-        functionIndex: Int,
-        arguments: List<Value>,
-    ): List<Value> {
-        try {
-            return withContext(instance.store.executionContext(currentCoroutineContext())) {
-                invokeConfined(instance, functionIndex, arguments)
-            }
-        } catch (failure: HostImportFailure) {
-            throw failure.original
-        }
-    }
-
-    private suspend fun invokeConfined(
-        instance: Instance,
-        functionIndex: Int,
-        arguments: List<Value>,
-    ): List<Value> {
-        val store = instance.store
-        val type = instance.functionType(functionIndex)
-        requireArguments(instance, type, arguments, functionIndex)
-        store.beginInvocation(currentCoroutineContext()[kotlinx.coroutines.Job])
-        try {
-            store.gcHeap.checkBoundary(arguments)
-            call(
-                requestedInstance = instance,
-                requestedFunctionIndex = functionIndex,
-                arguments = arguments,
-                tail = false,
-                entryCheckpoint = true,
-            )
-            run(store)
-            store.checkPendingCancellation()
-            val results = store.valueStack.toList()
-            if (results.size != type.results.size) {
-                throw ExecutionTrap(
-                    TrapKind.UNREACHABLE_PARENT,
-                    "function returned ${results.size} values; expected ${type.results.size}",
-                )
-            }
-            return results
-        } catch (cancelled: CancellationException) {
-            store.poison()
-            throw cancelled
-        } catch (trap: WasmTrap) {
-            val enriched = enrichTrap(store, trap)
-            store.config.listener?.onTrap(instance, enriched)
-            throw enriched
-        } finally {
-            if (!store.poisoned) store.finishInvocation()
-        }
-    }
-
-    override suspend fun resume(instance: Instance): List<Value> {
-        try {
-            return withContext(instance.store.executionContext(currentCoroutineContext())) {
-                resumeConfined(instance)
-            }
-        } catch (failure: HostImportFailure) {
-            throw failure.original
-        }
-    }
-
-    private suspend fun resumeConfined(instance: Instance): List<Value> {
-        val store = instance.store
-        val pending = store.beginRestoredInvocation(instance, currentCoroutineContext()[kotlinx.coroutines.Job])
-        try {
-            val rootResultTypes =
-                store.frames.firstOrNull()?.type?.results
-                    ?: pending?.let { instance.functionType(it.functionIndex).results }
-                    ?: emptyList()
-            store.ensureInvocationActive()
-            val arguments = pending?.arguments().orEmpty()
-            store.gcHeap.checkBoundary(arguments)
-            if (pending != null) {
-                store.pauseBeforeImportReplay(instance, pending)
-                call(
-                    requestedInstance = instance,
-                    requestedFunctionIndex = pending.functionIndex,
-                    arguments = arguments,
-                    tail = false,
-                )
-            }
-            run(store)
-            store.checkPendingCancellation()
-            val results = store.valueStack.toList()
-            if (results.size != rootResultTypes.size) {
-                throw ExecutionTrap(
-                    TrapKind.UNREACHABLE_PARENT,
-                    "restored invocation returned ${results.size} values; " +
-                        "expected ${rootResultTypes.size}",
-                )
-            }
-            return results
-        } catch (cancelled: CancellationException) {
-            store.poison()
-            throw cancelled
-        } catch (trap: WasmTrap) {
-            val enriched = enrichTrap(store, trap)
-            store.config.listener?.onTrap(instance, enriched)
-            throw enriched
-        } finally {
-            if (!store.poisoned) store.finishInvocation()
-        }
-    }
-
-    private suspend fun run(store: Store) {
+    suspend fun run(store: Store) {
         if (store.config.fuelEnabled && !store.budgetFuelEnabled) {
             runMetered(store)
         } else if (store.config.checkpointMode == CheckpointMode.CompiledOutEquivalent) {
@@ -2125,7 +2014,7 @@ public class Interpreter : ResumableMachine {
         }
     }
 
-    private suspend fun call(
+    suspend fun call(
         requestedInstance: Instance,
         requestedFunctionIndex: Int,
         arguments: List<Value>,
@@ -2620,27 +2509,6 @@ public class Interpreter : ResumableMachine {
         stack.selectLast(keepFirst = condition != 0)
     }
 
-    private fun requireArguments(
-        instance: Instance,
-        type: FuncType,
-        arguments: List<Value>,
-        functionIndex: Int,
-    ) {
-        if (arguments.size != type.params.size) {
-            throw LinkException(
-                "function $functionIndex argument arity ${arguments.size} does not match ${type.params.size}",
-            )
-        }
-        val typeContext = instance.functionTypeContext(functionIndex)
-        arguments.forEachIndexed { index, value ->
-            if (!value.matches(type.params[index], typeContext)) {
-                throw LinkException(
-                    "function $functionIndex argument $index has ${value.describeType()}, expected ${type.params[index]}",
-                )
-            }
-        }
-    }
-
     private fun requireResults(
         instance: Instance,
         type: FuncType,
@@ -2660,18 +2528,6 @@ public class Interpreter : ResumableMachine {
                 )
             }
         }
-    }
-
-    private fun enrichTrap(store: Store, trap: WasmTrap): WasmTrap {
-        if (trap.guestStack.isNotEmpty()) return trap
-        val frame = store.frames.lastOrNull()
-        return ExecutionTrap(
-            kind = trap.kind,
-            detail = trap.detail,
-            functionIndex = frame?.functionIndex,
-            functionName = frame?.functionName,
-            guestStack = store.guestStack(),
-        )
     }
 
     private fun nullRefFor(heap: HeapType, module: Module): Value.Ref = when (heap) {
@@ -3400,17 +3256,6 @@ public class Interpreter : ResumableMachine {
         }
     }
 }
-
-/*
- * Prevent the withContext boundary used by the execution gate from applying
- * coroutine stack-trace recovery directly to an embedder's exception. The
- * deliberately non-standard constructor shape keeps this private carrier from
- * being copied; the public boundary then rethrows the exact host object.
- */
-private class HostImportFailure(
-    val original: Throwable,
-    @Suppress("UNUSED_PARAMETER") marker: Unit,
-) : RuntimeException()
 
 private fun Instr.requiresCallCheckpoint(): Boolean =
     this is Call ||

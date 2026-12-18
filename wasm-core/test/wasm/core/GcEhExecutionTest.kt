@@ -50,7 +50,7 @@ class GcEhExecutionTest {
             )
         }
 
-        assertEquals(listOf(Value.I32(7)), Interpreter().invoke(Instance(module), 0))
+        assertEquals(listOf(Value.I32(7)), Instance(module).invokeFunction(0))
     }
 
     @Test
@@ -63,7 +63,7 @@ class GcEhExecutionTest {
             )
         }
 
-        assertEquals(listOf(Value.I32(42)), Interpreter().invoke(Instance(module), 0))
+        assertEquals(listOf(Value.I32(42)), Instance(module).invokeFunction(0))
     }
 
     @Test
@@ -100,7 +100,7 @@ class GcEhExecutionTest {
 
         assertEquals(
             listOf(Value.I32(0)),
-            Interpreter().invoke(Instance(module), 0),
+            Instance(module).invokeFunction(0),
         )
     }
 
@@ -116,7 +116,7 @@ class GcEhExecutionTest {
             )
         }
 
-        assertEquals(listOf(Value.I32(23)), Interpreter().invoke(Instance(module), 0))
+        assertEquals(listOf(Value.I32(23)), Instance(module).invokeFunction(0))
     }
 
     @Test
@@ -159,7 +159,7 @@ class GcEhExecutionTest {
             )
         }
 
-        assertEquals(listOf(Value.I32(0)), Interpreter().invoke(Instance(module), 0))
+        assertEquals(listOf(Value.I32(0)), Instance(module).invokeFunction(0))
     }
 
     @Test
@@ -203,9 +203,9 @@ class GcEhExecutionTest {
 
         assertEquals(
             listOf(Value.I32(42), Value.I32(1)),
-            Interpreter().invoke(Instance(module), 0),
+            Instance(module).invokeFunction(0),
         )
-        assertEquals(listOf(Value.I32(23)), Interpreter().invoke(Instance(module), 1))
+        assertEquals(listOf(Value.I32(23)), Instance(module).invokeFunction(1))
     }
 
     @Test
@@ -266,7 +266,7 @@ class GcEhExecutionTest {
 
         assertEquals(
             listOf(Value.I32(1), Value.I32(0), Value.I32(7), Value.I32(11)),
-            Interpreter().invoke(Instance(module), 0),
+            Instance(module).invokeFunction(0),
         )
     }
 
@@ -295,7 +295,7 @@ class GcEhExecutionTest {
             )
         }
 
-        assertEquals(listOf(Value.I32(42)), Interpreter().invoke(Instance(module), 0))
+        assertEquals(listOf(Value.I32(42)), Instance(module).invokeFunction(0))
     }
 
     @Test

@@ -335,7 +335,7 @@ public class Instance private constructor(
     /** Run the start function if present. */
     public suspend fun runStart() {
         val s = module.startFunction ?: return
-        store.machine.invoke(this, s, emptyList())
+        invokeFunction(s)
     }
 
     public fun functionType(absIndex: Int): FuncType {
@@ -358,7 +358,7 @@ public class Instance private constructor(
     }
 
     /** Call a host-imported function by absolute index. */
-    public suspend fun callHost(absIndex: Int, args: List<Value>): List<Value> {
+    internal suspend fun callHost(absIndex: Int, args: List<Value>): List<Value> {
         val function = imports.functions[absIndex].fn
         return if (function is CallerAwareHostFunctionAdapter) {
             function.delegate.call(
@@ -398,11 +398,11 @@ public class Instance private constructor(
             ?: throw LinkException("unknown export '$exportName'")
         val function = export.desc as? ExportDesc.Function
             ?: throw LinkException("export '$exportName' is not a function")
-        return store.machine.invoke(this, function.index, arguments)
+        return invokeFunction(function.index, arguments)
     }
 
     /** Continue the heap frames installed by snapshot restoration. */
-    public suspend fun resume(): List<Value> = store.machine.resume(this)
+    public suspend fun resume(): List<Value> = resumeExecution()
 
     @InternalKwasmApi
     public val snapshotMemories: List<MemoryInstance> get() = memories.distinctBindings(imports.aliases.memories)

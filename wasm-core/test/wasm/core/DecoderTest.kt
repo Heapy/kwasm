@@ -213,7 +213,7 @@ class DecoderTest {
         assertEquals(2, module.types.size)
         assertIs<StructType>(module.types[0])
         assertIs<FuncType>(module.types[1])
-        assertEquals(listOf(Value.I32(42)), Interpreter().invoke(Instance(module), 0))
+        assertEquals(listOf(Value.I32(42)), Instance(module).invokeFunction(0))
     }
 
     @Test
@@ -251,9 +251,9 @@ class DecoderTest {
         val legacyModule = Module.decode(WASM_HEADER + types + functions + tags + legacy)
         assertEquals(
             listOf(Value.I32(42)),
-            Interpreter().invoke(Instance(standardizedModule), 0),
+            Instance(standardizedModule).invokeFunction(0),
         )
-        assertEquals(listOf(Value.I32(23)), Interpreter().invoke(Instance(legacyModule), 0))
+        assertEquals(listOf(Value.I32(23)), Instance(legacyModule).invokeFunction(0))
     }
 
     @Test
@@ -292,7 +292,7 @@ class DecoderTest {
         val bytes = moduleWithFunction(prefix + byteArrayOf(0x01) + suffix)
         val module = Module.decode(bytes, limits)
         assertContentEquals(bytes, module.encodedBytes())
-        assertEquals(emptyList(), Interpreter().invoke(Instance(module), 0))
+        assertEquals(emptyList(), Instance(module).invokeFunction(0))
         assertFailsWith<InvalidModule> {
             Module.decode(moduleWithFunction(prefix + byteArrayOf(0x1A) + suffix), limits)
         }

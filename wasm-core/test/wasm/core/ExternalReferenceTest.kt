@@ -34,9 +34,8 @@ class ExternalReferenceTest {
             functions += Function(2, emptyList(), listOf(FcIndex(0x20, 0), Gc(27)))
             functions += Function(3, emptyList(), listOf(FcIndex(0x20, 0), Gc(26)))
         }.build(ByteArray(0)).also(ModuleValidator::validate))
-        val interpreter = Interpreter()
         suspend fun convert(index: Int, ref: Value): Value =
-            interpreter.invoke(instance, index, listOf(ref)).single()
+            instance.invokeFunction(index, listOf(ref)).single()
         val struct = Value.Ref.Gc(instance.newStruct(0, defaults = true))
         val array = Value.Ref.Gc(instance.newArray(1, 0))
         for (ref in listOf(struct, array, Value.Ref.I31(-1), Value.Ref.I31(0))) {

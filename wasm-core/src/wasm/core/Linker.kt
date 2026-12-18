@@ -96,7 +96,7 @@ public class Linker {
                         guestAddress = GuestFunctionAddress(instance, desc.index),
                         typeContext = instance.functionTypeContext(desc.index),
                         fn = HostFunction { arguments ->
-                            instance.store.machine.invoke(instance, desc.index, arguments)
+                            instance.invokeFunction(desc.index, arguments)
                         },
                     ),
                 )
@@ -216,5 +216,5 @@ public class ExportedFunction internal constructor(
 ) {
     public suspend fun invoke(
         arguments: List<Value> = emptyList(),
-    ): List<Value> = instance.store.machine.invoke(instance, functionIndex, arguments)
+    ): List<Value> = instance.invokeFunction(functionIndex, arguments)
 }

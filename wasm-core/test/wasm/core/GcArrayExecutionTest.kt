@@ -36,7 +36,7 @@ class GcArrayExecutionTest {
         val array = instance.newArray(0, 5).also { array -> repeat(5) { array.elements[it] = Value.I32(it) } }
         val ref = Value.Ref.Gc(array)
         suspend fun copy(index: Int, dest: Int, src: Value.Ref, offset: Int, count: Int) {
-            Interpreter().invoke(instance, index, listOf(ref, Value.I32(dest), src, Value.I32(offset), Value.I32(count)))
+            instance.invokeFunction(index, listOf(ref, Value.I32(dest), src, Value.I32(offset), Value.I32(count)))
         }
         fun contents() = array.elements.map { (it as Value.I32).v }
         copy(0, 1, ref, 0, 4)
@@ -79,7 +79,7 @@ class GcArrayExecutionTest {
                 assertTrap(sourceTrap, instance, Value.I32(offset), Value.I32(count))
             }
             val end = if (opcode == 9) 4 else 1
-            val result = Interpreter().invoke(instance, 0, listOf(Value.I32(end), Value.I32(0)))
+            val result = instance.invokeFunction(0, listOf(Value.I32(end), Value.I32(0)))
             assertEquals(0, ((result.single() as Value.Ref.Gc).value as ArrayObject).elements.size)
         }
     }
@@ -97,7 +97,7 @@ class GcArrayExecutionTest {
             assertTrap(sourceTrap, instance, dest, Value.I32(0), Value.I32(0), Value.I32(2))
             assertTrap(sourceTrap, instance, dest, Value.I32(0), Value.I32(-1), Value.I32(1))
             assertEquals(listOf(initial, initial), array.elements)
-            Interpreter().invoke(instance, 0, listOf(dest, Value.I32(0), Value.I32(0), Value.I32(1)))
+            instance.invokeFunction(0, listOf(dest, Value.I32(0), Value.I32(0), Value.I32(1)))
             if (opcode == 18) assertEquals(Value.I32(0x04030201), array.elements[0])
         }
     }
@@ -116,7 +116,7 @@ class GcArrayExecutionTest {
     })
 
     private suspend fun assertTrap(expected: TrapKind, instance: Instance, vararg arguments: Value) {
-        val trap = assertFailsWith<WasmTrap> { Interpreter().invoke(instance, 0, arguments.toList()) }
+        val trap = assertFailsWith<WasmTrap> { instance.invokeFunction(0, arguments.toList()) }
         assertEquals(expected, trap.kind)
     }
 

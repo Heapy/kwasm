@@ -1,8 +1,9 @@
 package io.heapy.kwasm.tck
 
+import io.heapy.kwasm.ExecutionListener
 import io.heapy.kwasm.Instance
-import io.heapy.kwasm.ResumableMachine
 import io.heapy.kwasm.Store
+import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.wat.WatComposer
 import kotlinx.coroutines.CancellationException
@@ -197,14 +198,9 @@ class WasiTestsuiteTest {
     @Test
     fun runnerNeverConvertsCoroutineCancellationIntoAReportedFailure() = runBlocking {
         val cancellation = CancellationException("cancelled by test")
-        val cancellingMachine = object : ResumableMachine {
-            override suspend fun invoke(
-                instance: Instance,
-                functionIndex: Int,
-                arguments: List<Value>,
-            ): List<Value> = throw cancellation
-
-            override suspend fun resume(instance: Instance): List<Value> = throw cancellation
+        val listener = object : ExecutionListener {
+            override fun onCallStarted(instance: Instance, functionIndex: Int, arguments: List<Value>): Unit =
+                throw cancellation
         }
         val testCase = WasiTestsuiteCase(
             id = "fixtures/cancelled.wasm",
@@ -218,12 +214,13 @@ class WasiTestsuiteTest {
             ),
         )
 
+        val store = Store(StoreConfig(listener = listener))
         val thrown = assertFailsWith<CancellationException> {
-            WasiTestsuiteRunner(
-                storeFactory = { Store(machine = cancellingMachine) },
-            ).run(testCase)
+            WasiTestsuiteRunner(storeFactory = { store }).run(testCase)
         }
-        assertEquals(cancellation, thrown)
+        // JVM coroutine stack-trace recovery may propagate a copy across withContext.
+        assertTrue(thrown === cancellation || thrown.cause === cancellation)
+        assertTrue(store.poisoned)
     }
 
     private fun processContractModule(): ByteArray =

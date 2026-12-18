@@ -164,7 +164,7 @@ private fun Instance.asRegisteredModule(): TckRegisteredModule {
                 type = functionType(description.index),
                 guestAddress = GuestFunctionAddress(this, description.index),
             ) { arguments ->
-                store.machine.invoke(this, description.index, arguments)
+                invoke(export.name, arguments)
             }
             is ExportDesc.Memory -> TckExtern.Memory(memories[description.index])
             is ExportDesc.Table -> TckExtern.Table(tables[description.index])

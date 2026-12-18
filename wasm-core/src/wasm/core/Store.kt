@@ -375,12 +375,6 @@ public data class PendingImport(
 public class Store(
     public val config: StoreConfig = StoreConfig(),
     parentContext: CoroutineContext = EmptyCoroutineContext,
-    /**
-     * Execution engine for every guest call made against this store. Owning it
-     * here keeps the engine and the state it mutates on one object instead of
-     * letting each call site pick its own.
-     */
-    public val machine: ResumableMachine = Interpreter(),
 ) {
     /** Lifetime job for executions launched through [scope]. */
     public val job: Job = SupervisorJob(parentContext[Job])
@@ -411,7 +405,7 @@ public class Store(
     // Root and tail calls to a host function can park with no guest frames.
     private var pendingImportOwner: Instance? = null
     private var running: Boolean = false
-    // Interpreter runs each invocation in a child created by withContext. The
+    // Execution runs each invocation in a child created by withContext. The
     // store lifetime may end on another dispatcher while this child is parked.
     @kotlin.concurrent.Volatile
     internal var invocationJob: Job? = null
@@ -456,11 +450,18 @@ public class Store(
      */
     private var fuelPendingCharge: Boolean = false
 
-    internal fun executionContext(callerContext: CoroutineContext): CoroutineContext =
-        StoreExecutionInterceptor(
+    internal fun executionContext(callerContext: CoroutineContext): CoroutineContext {
+        // A blocking bridge can lose the caller's context. Fail before it waits on its own segment.
+        requireNotRunning()
+        return StoreExecutionInterceptor(
             executionGate,
             callerContext[ContinuationInterceptor],
         )
+    }
+
+    internal fun requireNotRunning() {
+        check(!running) { "store is already executing and is confined to one coroutine at a time" }
+    }
 
     init {
         observeStoreCancellation()
@@ -775,7 +776,7 @@ public class Store(
 
     internal fun beginInvocation(callerJob: Job?) {
         if (poisoned) throw PoisonedStoreException()
-        check(!running) { "store is already executing and is confined to one coroutine at a time" }
+        requireNotRunning()
         if (hasRestoredExecution && (frames.isNotEmpty() || currentPendingImport != null)) {
             throw SnapshotStateException("resume the restored execution before starting a new invocation")
         }
@@ -798,7 +799,7 @@ public class Store(
 
     internal fun beginRestoredInvocation(instance: Instance, callerJob: Job?): RuntimePendingImportSnapshot? {
         if (poisoned) throw PoisonedStoreException()
-        check(!running) { "store is already executing and is confined to one coroutine at a time" }
+        requireNotRunning()
         if (!hasRestoredExecution) {
             throw SnapshotStateException("store has no restored execution to resume")
         }

@@ -2,7 +2,6 @@ package io.heapy.kwasm.cli
 
 import io.heapy.kwasm.*
 import io.heapy.kwasm.binary.*
-import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.wat.WatComposer
 import kotlinx.coroutines.runBlocking
 
@@ -142,7 +141,5 @@ private suspend fun runWat(wat: String, export: String, args: List<Value>): List
     val bytes = WatComposer.compose(wat)
     val module = Module.decode(bytes)
     val instance = Instance(module, ResolvedImports())
-    val ex = instance.export(export) ?: throw IllegalStateException("no export $export")
-    val idx = (ex.desc as ExportDesc.Function).index
-    return instance.store.machine.invoke(instance, idx, args)
+    return instance.invoke(export, args)
 }
