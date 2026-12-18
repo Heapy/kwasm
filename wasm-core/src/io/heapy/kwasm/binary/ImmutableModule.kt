@@ -29,7 +29,6 @@ internal class FrozenInstructions private constructor(
     val id: BodyId,
 ) : AbstractList<Instr>() {
     private val values = source.toTypedArray()
-    val bodyIndex: Int get() = id.ordinal
 
     override val size: Int
         get() = values.size

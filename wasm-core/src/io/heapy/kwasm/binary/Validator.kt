@@ -57,54 +57,9 @@ public object ModuleValidator {
     }
 }
 
-/** Stack information is borrowed from the validator for the duration of a point's callback. */
-internal class InstructionState(
-    val operands: List<ValType?>,
-    val locals: List<ValType>,
-    val initializedLocals: BooleanArray,
-    val controlHeights: IntArray,
-    val reachable: Boolean,
-)
-
-internal class InstructionPoint(
-    val functionIndex: Int,
-    val body: List<Instr>,
-    val pc: Int,
-    val inspect: (InstructionState) -> Unit,
-) {
-    val bodyIndex = (body as FrozenInstructions).bodyIndex
-}
-
-// A snapshot can be restored repeatedly into independent stores sharing a
-// module. Retain at most one small, detached type layout. Never retain the
-// inspection callback, live locals, operands, host objects or an instance.
-internal class InspectedSite(
-    private val functionIndex: Int,
-    private val bodyIndex: Int,
-    private val pc: Int,
-    private val state: InstructionState,
-) {
-    fun visit(point: InstructionPoint): Boolean {
-        if (functionIndex != point.functionIndex || bodyIndex != point.bodyIndex || pc != point.pc) return false
-        point.inspect(state)
-        return true
-    }
-}
-
-private fun InstructionPoint.detach(state: InstructionState): InspectedSite? {
-    if (state.locals.size + state.operands.size.toLong() + state.controlHeights.size > 1_024) return null
-    // Function-local types and control heights are already stable. The
-    // traversal mutates both the operand list and the initialization flags.
-    val snapshot = InstructionState(
-        state.operands.toList(), state.locals, state.initializedLocals.copyOf(),
-        state.controlHeights, state.reachable,
-    )
-    return InspectedSite(functionIndex, bodyIndex, pc, snapshot)
-}
-
 /**
  * Inspect an already validated module without imposing new decoding limits.
- * Only functions with live frames are visited, each at most once.
+ * Only requested functions are visited, each at most once.
  */
 internal fun Module.inspectInstructionStates(points: List<InstructionPoint>) {
     if (points.isEmpty()) return
@@ -113,14 +68,14 @@ internal fun Module.inspectInstructionStates(points: List<InstructionPoint>) {
     val limits = ModuleValidationLimits(maxControlNesting = Long.MAX_VALUE, allowInertV128Types = true)
     val validator = Validator(this, limits, ULong.MAX_VALUE)
     if (only != null) {
-        val request = InstructionPoint(only.functionIndex, only.body, only.pc) { state ->
+        val request = InstructionPoint(only.position) { state ->
             only.inspect(state)
-            only.detach(state)?.let { inspectedSite = it }
+            state.cacheableSite()?.let { inspectedSite = it }
         }
-        validator.inspect(only.functionIndex, listOf(request))
+        validator.inspect(only.position.functionIndex, listOf(request))
         return
     }
-    for ((index, requests) in points.groupBy { it.functionIndex }) {
+    for ((index, requests) in points.groupBy { it.position.functionIndex }) {
         validator.inspect(index, requests)
     }
 }
@@ -139,6 +94,7 @@ private class ValidatorControlFrame(
     val instructionIndex: Int,
     val labelTypes: List<ValType>,
     val endTypes: List<ValType>,
+    val parameterCount: Int,
     val height: Int,
     val isLoop: Boolean,
     val enteredFromReachablePath: Boolean,
@@ -928,8 +884,8 @@ private class Validator(
         }
 
         fun inspect(body: List<Instr>, points: List<InstructionPoint>) {
-            val requests = points.groupBy { it.bodyIndex }.mapValues { (_, entries) ->
-                entries.sortedByDescending { it.pc }.toMutableList()
+            val requests = points.groupBy { it.position.body }.mapValues { (_, entries) ->
+                entries.sortedByDescending { it.position.pc }.toMutableList()
             }
             var remaining = points.size
             var current: List<Instr>? = null
@@ -937,18 +893,21 @@ private class Validator(
             walk(body) { frame ->
                 if (frame.body !== current) {
                     current = frame.body
-                    pending = requests[(frame.body as FrozenInstructions).bodyIndex]
+                    pending = requests[(frame.body as FrozenInstructions).id]
                 }
                 val sites = pending
-                if (sites != null && sites.lastOrNull()?.pc == frame.pc) {
-                    val state = InstructionState(
-                        operands, locals, initializedLocals, IntArray(controls.size) { controls[it].height },
-                        isCurrentPathReachable(),
-                    )
+                if (sites != null && sites.lastOrNull()?.position?.pc == frame.pc) {
+                    val labels = controls.map { active ->
+                        ControlSite(
+                            SourcePosition(functionIndex, (active.body as FrozenInstructions).id, active.pc),
+                            active.height, active.isLoop, active.parameterCount, active.endTypes.size, active.labelTypes,
+                        )
+                    }
+                    val state = InstructionState(operands, locals, initializedLocals, labels, isCurrentPathReachable())
                     do {
                         sites.removeAt(sites.lastIndex).inspect(state)
                         remaining--
-                    } while (sites.lastOrNull()?.pc == frame.pc)
+                    } while (sites.lastOrNull()?.position?.pc == frame.pc)
                 }
                 remaining == 0
             }
@@ -1586,6 +1545,7 @@ private class Validator(
                     instructionIndex = currentInstructionIndex,
                     labelTypes = arms.signature.results,
                     endTypes = arms.signature.results,
+                    parameterCount = arms.signature.params.size,
                     height = arms.height,
                     isLoop = false,
                     enteredFromReachablePath = isCurrentPathReachable(),
@@ -1909,6 +1869,7 @@ private class Validator(
                     currentInstructionIndex,
                     labelTypes,
                     endTypes,
+                    startTypes.size,
                     height,
                     isLoop,
                     enteredFromReachablePath,

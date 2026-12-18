@@ -48,7 +48,7 @@ public class Module internal constructor(
     // Publish a complete layout atomically. Concurrent restores can only
     // replace one another's optional cache entry.
     @kotlin.concurrent.Volatile
-    internal var inspectedSite: InspectedSite? = null
+    internal var inspectedSite: InstructionState? = null
 
     public val types: List<DefinedType> = types.mapIndexed(::freezeDefinedType).frozen()
     public val recursionGroups: List<RecursionGroup> = recursionGroups.frozen()

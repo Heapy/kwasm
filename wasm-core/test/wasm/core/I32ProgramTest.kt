@@ -24,6 +24,9 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.ir.branchTarget
+import io.heapy.kwasm.ir.sourcePosition
+import io.heapy.kwasm.ir.visitStackMaps
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -1461,6 +1464,14 @@ class I32ProgramTest {
             assertEquals(listOf(Value.I32(expected)), store.localStack.toList())
             assertEquals(listOf(Value.I32(7), Value.I32(expected)), store.valueStack.toList())
             assertEquals(before - (2 + loop.lastIndex), store.instructionsUntilCheckpoint)
+            val active = frame.controls.last()
+            val site = sourcePosition(frame.functionIndex, active.body, active.pc)
+            module.visitStackMaps(listOf(site)) { _, map ->
+                assertEquals(store.valueStack.toList().map { it.valueType() }, map.operands)
+                assertEquals(store.localStack.toList().map { it.valueType() }, map.locals)
+                assertEquals(active.stackBase, map.branchTarget(0).stackBase)
+                assertEquals(site.copy(pc = 0), map.branchTarget(0).continuation)
+            }
             pause.resume()
         }
     }

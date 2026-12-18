@@ -1651,6 +1651,8 @@ public class Store(
         localStack.clear()
         snapshot.frames.forEachIndexed { index, frameSnapshot ->
             val type = instance.functionType(frameSnapshot.functionIndex)
+            val scopes = controls[index]
+            for (depth in 0 until scopes.size) scopes[depth].bodyPlan = bodyPlan(scopes[depth].body)
             val locals = frameSnapshot.locals(instance)
             val localsBase = localStack.size
             locals.forEach(localStack::addLast)
@@ -1665,7 +1667,7 @@ public class Store(
                     localsBase = localsBase,
                     localCount = locals.size,
                     stackBase = frameSnapshot.stackBase,
-                    controls = controls[index],
+                    controls = scopes,
                 ),
             )
         }
@@ -1734,13 +1736,12 @@ public class Store(
                 ?: throw SnapshotStateException(
                     "frame $frameIndex refers to non-local function ${frame.functionIndex}",
                 )
-            val type = instance.functionType(frame.functionIndex)
             if (frame.stackBase !in 0..values.size) {
                 throw SnapshotStateException(
                     "frame $frameIndex stack base ${frame.stackBase} is outside 0..${values.size}",
                 )
             }
-            controls.add(instance.prepareSnapshotControls(frame, frameIndex, function.body, type.results.size, values.size))
+            controls.add(prepareSnapshotControls(frame, frameIndex, function.body, values.size))
         }
         snapshot.pendingImport?.let { pending ->
             if (pending.functionIndex !in instance.imports.functions.indices) {
