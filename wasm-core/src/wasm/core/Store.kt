@@ -92,7 +92,6 @@ public class Store(
         private set
     private var invocationCancellationHandle: DisposableHandle? = null
     internal val storeCancellationPending: Boolean get() = controller.signals.storeCancelled
-    internal val invocationCancellationPending: Boolean get() = controller.signals.invocationCancelled
     private var restoredInstance: Instance? = null
     private var capturing: Instance? = null
     private var stateRevision: Long = 0
@@ -380,18 +379,18 @@ public class Store(
     internal fun pollCheckpoint(beforeInstruction: Boolean): Boolean {
         meter.arrive(beforeInstruction)
         observeCheckpoint()
-        if (meter.exhausted || controller.pausePending) return true
+        // A listener can cancel from inside this poll. The common path samples
+        // all control signals once, after any callback and before charging.
+        if (controller.signals.pending || meter.exhausted) return true
         meter.renew(beforeInstruction)
         return false
     }
 
     private fun observeCheckpoint() {
-        if (storeCancellationPending) job.ensureActive()
-        if (invocationCancellationPending) invocationJob?.ensureActive()
-        config.listener?.let { listener ->
-            val frame = stack.frames.lastOrNull()
-            listener.onCheckpoint(this, frame?.functionIndex, frame?.nextInstructionIndex)
-        }
+        val listener = config.listener ?: return
+        checkPendingCancellation()
+        val frame = stack.frames.lastOrNull()
+        listener.onCheckpoint(this, frame?.functionIndex, frame?.nextInstructionIndex)
     }
 
     internal fun checkPendingCancellation() {
@@ -480,8 +479,8 @@ public class Store(
     internal suspend fun pauseBeforeImportReplay(instance: Instance, pending: RuntimePendingImportSnapshot) {
         if (config.checkpointMode != CheckpointMode.Enabled || !controller.pausePending) return
         enterHostImport(instance, pending)
-        val frame = stack.frames.lastOrNull()
-        config.listener?.onCheckpoint(this, frame?.functionIndex, frame?.nextInstructionIndex)
+        observeCheckpoint()
+        checkPendingCancellation()
         pauseIfRequested()
     }
 

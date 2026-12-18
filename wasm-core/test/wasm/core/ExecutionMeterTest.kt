@@ -8,6 +8,9 @@ import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.*
+import io.heapy.kwasm.binary.Limits
+import io.heapy.kwasm.binary.Memory
+import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
@@ -18,6 +21,8 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -108,6 +113,83 @@ class ExecutionMeterTest {
             assertEquals(7L, store.fuel)
             assertEquals(7L, store.controller.fuel.value)
         }
+    }
+
+    private fun storeProgram() = ModuleBuilder().apply {
+        types += signature
+        memories += Memory(MemoryType(Limits(1u, null)))
+        functions += Function(0, emptyList(), listOf(I32Const(0), I32Const(42), Instr.Store(0x36, 2, 0u)))
+    }.build(ByteArray(0)).also(ModuleValidator::validate)
+
+    @Test
+    fun cancellingFromTheEntryObserverDoesNotStartGuestCode(): Unit = runBlocking {
+        val store = Store(StoreConfig(
+            fuelEnabled = true, initialFuel = 10,
+            listener = object : ExecutionListener {
+                override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
+                    store.cancel()
+                }
+            },
+        ))
+        val instance = Instance(store, storeProgram(), ResolvedImports())
+        assertFailsWith<CancellationException> { instance.invokeFunction(0) }
+        assertEquals(10L, store.fuel)
+        assertEquals(0, instance.memories.single().loadI32(0))
+    }
+
+    @Test
+    fun cancellingFromTheObserverLeavesTheUnpaidStoreUntouched(): Unit = runBlocking {
+        val module = storeProgram()
+        for (costs in listOf(null, InstructionCostTable { 1L })) {
+            val store = Store(StoreConfig(
+                fuelEnabled = true, initialFuel = 10, instructionCosts = costs, checkpointInterval = 3,
+                listener = object : ExecutionListener {
+                    override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
+                        if (instructionIndex == 2) store.cancel()
+                    }
+                },
+            ))
+            val instance = Instance(store, module, ResolvedImports())
+            assertFailsWith<CancellationException> { instance.invokeFunction(0) }
+            assertEquals(0, instance.memories.single().loadI32(0))
+            assertEquals(8L, store.controller.fuel.value)
+            assertEquals(StoreStatus.Poisoned, store.status.value)
+        }
+    }
+
+    @Test
+    fun cancellingFromTheReplayObserverPreventsHostEntryNotification(): Unit = runBlocking {
+        val module = program(listOf(Call(0)), imported = true)
+        val source = Instance(Store(), module, ResolvedImports(
+            functions = listOf(HostImport(signature) { awaitCancellation() }),
+        ))
+        val invocation = async { source.invokeFunction(1) }
+        val snapshot = try {
+            withTimeout(5_000) {
+                source.store.awaitSnapshotCapturable()
+                source.store.captureSnapshotState(source)
+            }
+        } finally {
+            invocation.cancelAndJoin()
+            source.store.cancel()
+        }
+        var entries = 0
+        val target = Store(StoreConfig(listener = object : ExecutionListener {
+            override fun onCheckpoint(store: Store, functionIndex: Int?, instructionIndex: Int?) {
+                store.cancel()
+            }
+
+            override fun onCallStarted(instance: Instance, functionIndex: Int, arguments: List<Value>) {
+                entries++
+            }
+        }))
+        val instance = Instance(target, module, ResolvedImports(
+            functions = listOf(HostImport(signature) { error("cancelled host call ran") }),
+        ))
+        target.restoreSnapshotState(instance, snapshot)
+        target.requestPause()
+        assertFailsWith<CancellationException> { instance.resume() }
+        assertEquals(0, entries)
     }
 
     @Test
