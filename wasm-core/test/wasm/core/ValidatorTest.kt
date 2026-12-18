@@ -476,7 +476,7 @@ class ValidatorTest {
         val extendedConst = module {
             globals += Global(
                 GlobalType(ValType.I32, Mutability.CONST),
-                listOf(I32Const(1), I32Const(2), Simple(0x6A)),
+                listOf(I32Const(1), I32Const(2), Numeric(0x6A)),
             )
         }
         ModuleValidator.validate(extendedConst)

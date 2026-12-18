@@ -592,7 +592,7 @@ private class Validator(
                     }
                     stack.add(global.type)
                 }
-                is Simple -> when (instruction.opcode) {
+                is Numeric -> when (instruction.opcode) {
                     0x6A, 0x6B, 0x6C -> {
                         pop(ValType.I32)
                         pop(ValType.I32)
@@ -1023,8 +1023,10 @@ private class Validator(
                     owner.requireIndex(0, module.dataSegments.size, "data.drop data segment")
                 }
 
-                is Simple -> validateSimple(instruction.opcode, instructionIndex)
-                is Plain -> validatePlain(instruction.opcode, instructionIndex)
+                is Numeric -> {
+                    repeat(instruction.arity) { pop(instruction.input) }
+                    push(instruction.result)
+                }
                 is FcIndex -> validateFcIndex(instruction, instructionIndex)
                 is RawImmediate -> when (instruction.opcode) {
                     0xFD -> throw UnsupportedFeature("simd", instructionLocation(instructionIndex))
@@ -1732,9 +1734,6 @@ private class Validator(
                     pop(owner.indexValueType(table.limits.indexType))
                 }
 
-                0x00FC, 0x01FC, 0x02FC, 0x03FC, 0x04FC, 0x05FC, 0x06FC, 0x07FC ->
-                    applyNumeric(saturatingConversion(instruction.opcode))
-
                 0x09FC -> {
                     requireDataCount(instructionIndex)
                     owner.requireIndex(instruction.index, module.dataSegments.size, "data.drop data segment")
@@ -1793,26 +1792,6 @@ private class Validator(
             val table = owner.tableType(tableIndex, instructionLocation(instructionIndex))
             val address = owner.indexValueType(table.limits.indexType)
             applySignature(listOf(address, table.element, address), emptyList())
-        }
-
-        private fun validatePlain(opcode: Int, instructionIndex: Int) {
-            when (opcode) {
-                0xFD -> throw UnsupportedFeature("simd", instructionLocation(instructionIndex))
-                0xFE -> throw UnsupportedFeature("threads", instructionLocation(instructionIndex))
-                in 0x45..0xC4 -> validateSimple(opcode, instructionIndex)
-                else -> invalidInstruction("unknown plain opcode 0x${opcode.toString(16)}", instructionIndex)
-            }
-        }
-
-        private fun validateSimple(opcode: Int, instructionIndex: Int) {
-            val signature = numericSignature(opcode)
-                ?: invalidInstruction("unknown numeric opcode 0x${opcode.toString(16)}", instructionIndex)
-            applyNumeric(signature)
-        }
-
-        private fun applyNumeric(signature: NumericSignature) {
-            repeat(signature.arity) { pop(signature.input) }
-            push(signature.result)
         }
 
         private fun blockSignature(blockType: BlockType, instructionIndex: Int): ValidatorBlockSignature = when (blockType) {

@@ -1,12 +1,6 @@
 package io.heapy.kwasm.binary
 
-/**
- * Instruction AST. Each instruction is a flat data object capturing its opcode
- * and immediate operands. Block/control instructions carry their own bodies so
- * the interpreter can branch without re-parsing.
- *
- * [args] holds struct/copy immediates for memory.copy/table.copy etc.
- */
+/** Immutable source instructions. Structured instructions retain their nested bodies. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
 public sealed class Instr {
@@ -140,11 +134,21 @@ public sealed class Instr {
     public data class MemoryInit(public val dataSegment: Int, public val memIndex: Int) : Instr() { override val opcode: Int = 0x08_FC }
     public object DataDrop : Instr() { override val opcode: Int = 0x09_FC }
 
-    // --- SIMD lane / memory ops carry their immediates in [args] ---
-    public data class Plain(public override val opcode: Int) : Instr()
+    /** Scalar operations, including the eight FC-prefixed saturating conversions. */
+    public class Numeric internal constructor(
+        override val opcode: Int,
+        public val input: ValType,
+        public val arity: Int,
+        public val result: ValType,
+        public val mayTrap: Boolean,
+    ) : Instr() {
+        override fun toString(): String = "Numeric(0x${opcode.toString(16)})"
 
-    // A simple op with no immediates, distinct opcode space.
-    public data class Simple(public override val opcode: Int) : Instr()
+        public companion object {
+            public operator fun invoke(opcode: Int): Numeric =
+                requireNotNull(numericOperator(opcode)) { "unknown numeric opcode 0x${opcode.toString(16)}" }
+        }
+    }
 
     // Custom catch-all for FC-prefixed instructions with a single index immediate.
     public data class FcIndex(

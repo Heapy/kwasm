@@ -1,23 +1,22 @@
 package io.heapy.kwasm.binary
 
-/** All scalar binary operators consume two values of the same type. */
-internal class NumericSignature(
-    val input: ValType,
-    val arity: Int,
-    val result: ValType,
-    val mayTrap: Boolean,
-)
-
-internal fun numericSignature(opcode: Int): NumericSignature? = scalarOperators.getOrNull(opcode - 0x45)
-
-private fun unary(input: ValType, result: ValType = input, mayTrap: Boolean = false) =
-    NumericSignature(input, 1, result, mayTrap)
-
-private fun binary(input: ValType, result: ValType = input, mayTrap: Boolean = false) =
-    NumericSignature(input, 2, result, mayTrap)
+/** One immutable descriptor per numeric opcode, shared by decoding, validation and execution. */
+internal fun numericOperator(opcode: Int): Instr.Numeric? = when {
+    opcode in 0x45..0xC4 -> scalarOperators[opcode - 0x45]
+    opcode in 0xFC..0x07FC && opcode and 0xFF == 0xFC -> saturatingConversions[opcode ushr 8]
+    else -> null
+}
 
 private val scalarOperators = Array(0xC4 - 0x45 + 1) { index ->
-    when (index + 0x45) {
+    val opcode = index + 0x45
+    fun unary(input: ValType, result: ValType = input, mayTrap: Boolean = false) =
+        Instr.Numeric(opcode, input, 1, result, mayTrap)
+
+    // Scalar binary operators consume two values of the same type.
+    fun binary(input: ValType, result: ValType = input, mayTrap: Boolean = false) =
+        Instr.Numeric(opcode, input, 2, result, mayTrap)
+
+    when (opcode) {
         0x45 -> unary(ValType.I32)
         in 0x46..0x4F -> binary(ValType.I32)
         0x50 -> unary(ValType.I64, ValType.I32)
@@ -56,12 +55,9 @@ private val scalarOperators = Array(0xC4 - 0x45 + 1) { index ->
     }
 }
 
-private val saturatingConversions = arrayOf(
-    unary(ValType.F32, ValType.I32),
-    unary(ValType.F64, ValType.I32),
-    unary(ValType.F32, ValType.I64),
-    unary(ValType.F64, ValType.I64),
-)
-
-/** Subopcodes 0–7 pair the signed and unsigned variants of each conversion. */
-internal fun saturatingConversion(opcode: Int): NumericSignature = saturatingConversions[opcode ushr 9]
+/** Adjacent subopcodes pair signed and unsigned conversions. */
+private val saturatingConversions = Array(8) { sub ->
+    val input = if (sub and 2 == 0) ValType.F32 else ValType.F64
+    val result = if (sub < 4) ValType.I32 else ValType.I64
+    Instr.Numeric((sub shl 8) or 0xFC, input, 1, result, mayTrap = false)
+}

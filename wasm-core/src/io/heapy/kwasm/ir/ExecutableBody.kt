@@ -2,7 +2,7 @@ package io.heapy.kwasm.ir
 
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
-import io.heapy.kwasm.binary.numericSignature
+import io.heapy.kwasm.binary.numericOperator
 import kotlin.jvm.JvmInline
 
 /**
@@ -56,7 +56,7 @@ private val scalarEffects = IntArray(256) { opcode ->
         in 0x11..0x15 -> RUNTIME or CONTROL or CALL or TRAP
         in 0x1A..0x1C, in 0x20..0x24, in 0x41..0x44, in 0xD0..0xD3, 0xFC -> 0
         in 0x25..0x26, in 0x28..0x40, 0xD4 -> TRAP
-        in 0x45..0xC4 -> if (numericSignature(opcode)!!.mayTrap) TRAP else 0
+        in 0x45..0xC4 -> if (numericOperator(opcode)!!.mayTrap) TRAP else 0
         else -> RUNTIME or TRAP
     }
 }

@@ -31,7 +31,7 @@ class StackMapTest {
             Instr.F64Const(3.0), Instr.FcIndex(0x20, 0), Instr.BrIf(0),
         ))
         val loop = Instr.Loop(BlockType.TypeIndex(0), listOf(
-            Instr.FcIndex(0x20, 0), Instr.BrIf(0), Instr.Simple(0xAC), inner, Instr.Drop(),
+            Instr.FcIndex(0x20, 0), Instr.BrIf(0), Instr.Numeric(0xAC), inner, Instr.Drop(),
         ))
         functions += Function(0, listOf(ValType.I64, reference), listOf(
             Instr.I32Const(1), Instr.Gc(28), Instr.FcIndex(0x21, 2),

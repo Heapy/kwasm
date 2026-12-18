@@ -699,7 +699,7 @@ public class ModuleDecoder(
             0x43 -> F32Const(r.readF32())
             0x44 -> F64Const(r.readF64())
 
-            in 0x45..0xC4 -> Simple(op)
+            in 0x45..0xC4 -> Numeric(op)
 
             0xD0 -> RefNull(readHeapType(r))
             0xD1 -> RefIsNull
@@ -991,7 +991,7 @@ public class ModuleDecoder(
     private fun readFcInstr(r: ByteReader, allowDataIndices: Boolean): Instr {
         val sub = readU32Int(r, "FC opcode")
         return when (sub) {
-            in 0..7 -> FcIndex(sub shl 8 or 0xFC, 0)
+            in 0..7 -> Numeric(sub shl 8 or 0xFC)
             8 -> {
                 val dataIndex = readDataIndex(r, allowDataIndices)
                 val memoryIndex = readIndex(r, "memory")

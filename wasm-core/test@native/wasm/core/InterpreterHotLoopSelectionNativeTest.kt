@@ -10,7 +10,7 @@ import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.Instr.Call
 import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
-import io.heapy.kwasm.binary.Instr.Simple
+import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
@@ -111,7 +111,7 @@ class InterpreterHotLoopSelectionNativeTest {
             functions += Function(
                 typeIndex = 1,
                 locals = listOf(ValType.I64),
-                body = listOf(FcIndex(0x20, 0), I32Const(1), Simple(0x6A)),
+                body = listOf(FcIndex(0x20, 0), I32Const(1), Numeric(0x6A)),
             )
             exports += Export("entry", ExportDesc.Function(1))
             customSections += CustomSection(

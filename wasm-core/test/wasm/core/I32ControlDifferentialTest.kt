@@ -15,7 +15,7 @@ import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.If
 import io.heapy.kwasm.binary.Instr.Loop
-import io.heapy.kwasm.binary.Instr.Simple
+import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
@@ -102,20 +102,20 @@ private suspend fun Instance.outcome(depth: Int): Outcome = try {
 private fun Random.program(): Module {
     fun read(index: Int) = FcIndex(0x20, index)
     fun write(index: Int) = FcIndex(0x21, index)
-    fun op() = Simple(if (nextBoolean()) nextInt(0x6a, 0x6d) else nextInt(0x71, 0x79))
+    fun op() = Numeric(if (nextBoolean()) nextInt(0x6a, 0x6d) else nextInt(0x71, 0x79))
     fun mix(): List<Instr> = listOf(read(2), I32Const(nextInt()), op(), write(2))
     val blocks = nextInt(1, 6)
     // The table can leave any of the nested blocks, repeat the loop, or leave it.
     fun target() = nextInt(blocks + 2)
     var dispatch: List<Instr> = listOf(
-        read(2), I32Const(nextInt(1, 8)), Simple(0x71),
+        read(2), I32Const(nextInt(1, 8)), Numeric(0x71),
         BrTable(IntArray(nextInt(0, 9)) { target() }, target()),
     )
     repeat(blocks) { level ->
         val branch = if (nextBoolean()) {
-            listOf(read(2), I32Const(nextInt()), Simple(nextInt(0x46, 0x50)), BrIf(nextInt(blocks - level + 2)))
+            listOf(read(2), I32Const(nextInt()), Numeric(nextInt(0x46, 0x50)), BrIf(nextInt(blocks - level + 2)))
         } else {
-            listOf(read(2), I32Const(1), Simple(0x71), If(BlockType.Empty, mix() + Br(1), mix()))
+            listOf(read(2), I32Const(1), Numeric(0x71), If(BlockType.Empty, mix() + Br(1), mix()))
         }
         dispatch = listOf(Block(BlockType.Empty, branch + dispatch)) + mix()
     }
@@ -124,7 +124,7 @@ private fun Random.program(): Module {
     val load = Instr.Load(listOf(0x28, 0x2c, 0x2d, 0x2e, 0x2f).random(this), 0, offset)
     val store = Instr.Store(listOf(0x36, 0x3a, 0x3b).random(this), 0, offset)
     val iteration = listOf(
-        read(1), I32Const(1), Simple(0x6b), FcIndex(0x22, 1), Simple(0x45), BrIf(1),
+        read(1), I32Const(1), Numeric(0x6b), FcIndex(0x22, 1), Numeric(0x45), BrIf(1),
         read(3), read(2), store, read(3), load, write(2),
     ) + dispatch + listOf(Br(0))
     val base = when (nextInt(4)) {
@@ -142,7 +142,7 @@ private fun Random.program(): Module {
             BlockType.Single(ValType.I32),
             listOf(
                 read(2), Block(BlockType.Empty, listOf(read(2), BrIf(0)) + mix()),
-                read(0), I32Const(1), Simple(0x6b), Call(0), op(),
+                read(0), I32Const(1), Numeric(0x6b), Call(0), op(),
             ),
             base,
         ),

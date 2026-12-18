@@ -223,7 +223,7 @@ class ExecutionTest {
                         add(ReturnCall(0))
                     } else {
                         add(Call(0))
-                        add(Simple(0x6a))
+                        add(Numeric(0x6a))
                     }
                 }
                 functions += Function(1, emptyList(), body)
@@ -510,8 +510,8 @@ class ExecutionTest {
                 0,
                 emptyList(),
                 listOf(
-                    F32Const(Float.fromBits(f32)), Simple(0xBC),
-                    F64Const(Double.fromBits(f64)), Simple(0xBD),
+                    F32Const(Float.fromBits(f32)), Numeric(0xBC),
+                    F64Const(Double.fromBits(f64)), Numeric(0xBD),
                 ),
             )
             exports += Export("bits", ExportDesc.Function(0))
@@ -568,8 +568,8 @@ class ExecutionTest {
         val module = validatedModule {
             types += FuncType(listOf(ValType.F32), listOf(ValType.F32))
             types += FuncType(listOf(ValType.F64), listOf(ValType.F64))
-            functions += Function(0, emptyList(), listOf(FcIndex(0x20, 0), Simple(0x8B)))
-            functions += Function(1, emptyList(), listOf(FcIndex(0x20, 0), Simple(0x99)))
+            functions += Function(0, emptyList(), listOf(FcIndex(0x20, 0), Numeric(0x8B)))
+            functions += Function(1, emptyList(), listOf(FcIndex(0x20, 0), Numeric(0x99)))
             exports += Export("abs32", ExportDesc.Function(0))
             exports += Export("abs64", ExportDesc.Function(1))
         }
@@ -589,24 +589,20 @@ class ExecutionTest {
     }
 
     @Test
-    fun validatedPlainNumbersHaveTheSameResultsAndTrapsAsSimpleNumbers(): Unit = runBlocking {
-        fun numbers(numeric: (Int) -> Instr) = validatedModule {
+    fun numericOperationsReportTheSameTrapOnEveryDispatchPath(): Unit = runBlocking {
+        val module = validatedModule {
             types += FuncType(emptyList(), listOf(ValType.I32))
-            functions += Function(0, emptyList(), listOf(I32Const(8), I32Const(3), numeric(0x6b)))
-            functions += Function(0, emptyList(), listOf(I32Const(8), I32Const(0), numeric(0x6d)))
-            exports += Export("sub", ExportDesc.Function(0))
-            exports += Export("div", ExportDesc.Function(1))
+            functions += Function(0, emptyList(), listOf(I32Const(8), I32Const(0), Numeric(0x6d)))
+            exports += Export("div", ExportDesc.Function(0))
         }
-        for (config in dispatchConfigs()) {
-            val simple = Instance(Store(config), numbers(::Simple), ResolvedImports())
-            val plain = Instance(Store(config), numbers(::Plain), ResolvedImports())
-            assertEquals(listOf(Value.I32(5)), simple.invoke("sub"))
-            assertEquals(simple.invoke("sub"), plain.invoke("sub"))
-            val expected = assertFailsWith<ExecutionTrap> { simple.invoke("div") }
-            val actual = assertFailsWith<ExecutionTrap> { plain.invoke("div") }
-            assertEquals(TrapKind.INTEGER_DIVIDE_BY_ZERO, actual.kind)
-            assertEquals(expected.message, actual.message)
-            assertEquals(expected.guestStack, actual.guestStack)
+        val traps = dispatchConfigs().map { config ->
+            val guest = Instance(Store(config), module, ResolvedImports())
+            assertFailsWith<ExecutionTrap> { guest.invoke("div") }
+        }
+        for (trap in traps) {
+            assertEquals(TrapKind.INTEGER_DIVIDE_BY_ZERO, trap.kind)
+            assertEquals(2, trap.guestStack.single().instructionIndex)
+            assertEquals(traps.first().guestStack, trap.guestStack)
         }
     }
 
@@ -1022,15 +1018,15 @@ class ExecutionTest {
                             BlockType.Empty,
                             listOf(
                                 FcIndex(0x20, 0),
-                                Simple(0x45),
+                                Numeric(0x45),
                                 BrIf(1),
                                 FcIndex(0x20, 1),
                                 I32Const(1),
-                                Simple(0x6A),
+                                Numeric(0x6A),
                                 FcIndex(0x21, 1),
                                 FcIndex(0x20, 0),
                                 I32Const(1),
-                                Simple(0x6B),
+                                Numeric(0x6B),
                                 FcIndex(0x21, 0),
                                 Br(0),
                             ),
@@ -1052,14 +1048,14 @@ class ExecutionTest {
             locals = emptyList(),
             body = listOf(
                 FcIndex(0x20, 0),
-                Simple(0x45),
+                Numeric(0x45),
                 If(
                     BlockType.Single(ValType.I32),
                     thenBody = listOf(I32Const(0)),
                     elseBody = listOf(
                         FcIndex(0x20, 0),
                         I32Const(1),
-                        Simple(0x6B),
+                        Numeric(0x6B),
                         recurse,
                     ),
                 ),

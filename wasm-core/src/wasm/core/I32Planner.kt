@@ -4,7 +4,7 @@ import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.binary.numericSignature
+import io.heapy.kwasm.binary.numericOperator
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.IrInstruction
 import io.heapy.kwasm.ir.operation
@@ -526,7 +526,7 @@ private class I32Planner(
         opcode == 0x41 || (opcode == 0x20 && immediate in 0 until locals)
 
     private fun Int.isPureBinary(): Boolean {
-        val signature = numericSignature(this) ?: return false
+        val signature = numericOperator(this) ?: return false
         return signature.arity == 2 && signature.input == ValType.I32 && !signature.mayTrap
     }
 

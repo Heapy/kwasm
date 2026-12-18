@@ -384,8 +384,7 @@ internal object Interpreter {
             0xD3 -> stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
             0xD4 -> if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
             0xFB -> execGc(instance, stack, body[pc] as Gc)
-            in 0xFC..0x07FC -> execTruncSat(opcode, stack)
-            else -> execSimple(opcode, stack)
+            else -> execNumeric(opcode, stack)
         }
     }
 
@@ -633,7 +632,7 @@ internal object Interpreter {
             is MemoryFill -> execMemoryFill(instance, instruction, stack)
             is MemoryInit -> execMemoryInit(instance, instruction, stack)
             DataDrop -> dataDrop(instance, 0)
-            is Simple, is Plain -> execSimple(instruction.opcode, stack)
+            is Numeric -> execNumeric(instruction.opcode, stack)
             is RawImmediate -> throw ExecutionTrap(
                 TrapKind.UNREACHABLE,
                 "unsupported deferred feature opcode 0x${instruction.opcode.toString(16)}",
@@ -1209,7 +1208,6 @@ internal object Interpreter {
             0x21 -> stack.moveLastTo(locals, localIndex)                        // local.set
             0x22 -> stack.copyTo(stack.lastIndex, locals, localIndex)           // local.tee
             in 0x23..0x26 -> execGlobalOrTable(instance, ins.opcode, ins.index, stack)
-            in 0xFC..0x07FC -> execTruncSat(ins.opcode, stack)
             0x09_FC -> dataDrop(instance, ins.index)
             0x0C_FC -> {
                 val count = stack.removeLastI32().toUInt().toULong()
@@ -1321,8 +1319,9 @@ internal object Interpreter {
 
     // ---- numeric / comparison / arithmetic ----
 
-    private fun execSimple(opcode: Int, stack: RuntimeValueStack) {
+    private fun execNumeric(opcode: Int, stack: RuntimeValueStack) {
         when (opcode) {
+            in 0xFC..0x07FC -> execTruncSat(opcode, stack)
             // i32 comparisons
             0x45 -> stack.addLastI32(if (stack.removeLastI32() == 0) 1 else 0)              // i32.eqz
             0x46 -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLastI32(if (a == b) 1 else 0) }

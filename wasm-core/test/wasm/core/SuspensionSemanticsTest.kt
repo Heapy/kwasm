@@ -15,7 +15,7 @@ import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.If
 import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Nop
-import io.heapy.kwasm.binary.Instr.Simple
+import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Instr.TryTable
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
@@ -583,20 +583,20 @@ class SuspensionSemanticsTest {
             body = listOf(
                 FcIndex(0x20, 0),
                 I32Const(2),
-                Simple(0x48),
+                Numeric(0x48),
                 If(
                     BlockType.Single(ValType.I32),
                     thenBody = listOf(FcIndex(0x20, 0)),
                     elseBody = listOf(
                         FcIndex(0x20, 0),
                         I32Const(1),
-                        Simple(0x6B),
+                        Numeric(0x6B),
                         Call(0),
                         FcIndex(0x20, 0),
                         I32Const(2),
-                        Simple(0x6B),
+                        Numeric(0x6B),
                         Call(0),
-                        Simple(0x6A),
+                        Numeric(0x6A),
                     ),
                 ),
             ),

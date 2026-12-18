@@ -10,7 +10,7 @@ import io.heapy.kwasm.binary.Instr.F32Const
 import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.Load
-import io.heapy.kwasm.binary.Instr.Simple
+import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
@@ -185,7 +185,7 @@ class PlannedTrapAttributionTest {
                 body = listOf(
                     I32Const(1),
                     I32Const(0),
-                    Simple(0x6D),
+                    Numeric(0x6D),
                     FcIndex(0x21, 0),
                 ),
             ),
@@ -197,7 +197,7 @@ class PlannedTrapAttributionTest {
                 setPlan = Fusion.encode(Fusion.OPERAND, 3),
                 planPc = 1,
                 trapPc = 2,
-                body = listOf(I32Const(1), I32Const(0), Simple(0x6D)),
+                body = listOf(I32Const(1), I32Const(0), Numeric(0x6D)),
             ),
         )
         add(
@@ -210,7 +210,7 @@ class PlannedTrapAttributionTest {
                 body = listOf(
                     FcIndex(0x20, 0),
                     I32Const(0),
-                    Simple(0x6D),
+                    Numeric(0x6D),
                     FcIndex(0x21, 0),
                     Br(0),
                 ),
@@ -223,7 +223,7 @@ class PlannedTrapAttributionTest {
                 setPlan = Fusion.encode(Fusion.OPERAND, 3),
                 planPc = 1,
                 trapPc = 2,
-                body = listOf(I32Const(1), FcIndex(0x20, 0), Simple(0x6D)),
+                body = listOf(I32Const(1), FcIndex(0x20, 0), Numeric(0x6D)),
             ),
         )
         addAll(
@@ -233,7 +233,7 @@ class PlannedTrapAttributionTest {
                 setPlan = Fusion.encode(Fusion.PAIR_SET, 4),
                 planPc = 0,
                 trapPc = 2,
-                body = listOf(FcIndex(0x20, 0), I32Const(0), Simple(0x6D)),
+                body = listOf(FcIndex(0x20, 0), I32Const(0), Numeric(0x6D)),
             ),
         )
         addAll(
@@ -247,8 +247,8 @@ class PlannedTrapAttributionTest {
                     I32Const(5),
                     FcIndex(0x20, 0),
                     I32Const(0),
-                    Simple(0x6A),
-                    Simple(0x6D),
+                    Numeric(0x6A),
+                    Numeric(0x6D),
                 ),
             ),
         )
@@ -264,9 +264,9 @@ class PlannedTrapAttributionTest {
                     I32Const(0),
                     FcIndex(0x20, 0),
                     I32Const(1),
-                    Simple(0x6A),
-                    Simple(0x6C),
-                    Simple(0x6D),
+                    Numeric(0x6A),
+                    Numeric(0x6C),
+                    Numeric(0x6D),
                 ),
             ),
         )
@@ -308,18 +308,18 @@ class PlannedTrapAttributionTest {
                     listOf(
                         FcIndex(0x20, 0),
                         I32Const(2),
-                        Simple(0x6D),
+                        Numeric(0x6D),
                         I32Const(0),
-                        Simple(0x6D),
+                        Numeric(0x6D),
                         FcIndex(0x21, 0),
                     )
                 } else {
                     listOf(
                         FcIndex(0x20, 0),
                         I32Const(0),
-                        Simple(0x6D),
+                        Numeric(0x6D),
                         I32Const(1),
-                        Simple(0x6A),
+                        Numeric(0x6A),
                         FcIndex(0x21, 0),
                     )
                 },
@@ -344,7 +344,7 @@ class PlannedTrapAttributionTest {
 
     private fun trappingConversionModule(): Module = validatedModule {
         types += FuncType(emptyList(), listOf(ValType.I32))
-        functions += Function(0, emptyList(), listOf(F32Const(Float.NaN), Simple(0xA8)))
+        functions += Function(0, emptyList(), listOf(F32Const(Float.NaN), Numeric(0xA8)))
         exports += Export("run", ExportDesc.Function(0))
     }
 

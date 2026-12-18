@@ -17,7 +17,7 @@ import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.I64Const
 import io.heapy.kwasm.binary.Instr.Loop
-import io.heapy.kwasm.binary.Instr.Simple
+import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
@@ -155,7 +155,7 @@ class InterpreterHotPathInvariantTest {
 
     @Test
     fun exhaustedPlanBudgetStillExecutesWithAndWithoutCheckpoints(): Unit = runBlocking {
-        val module = moduleReturning(listOf(I32Const(40), I32Const(2), Simple(0x6a)))
+        val module = moduleReturning(listOf(I32Const(40), I32Const(2), Numeric(0x6a)))
         for (mode in CheckpointMode.entries) {
             val store = Store(StoreConfig(checkpointMode = mode, checkpointInterval = 1))
             val bodies = FrozenInstructions.Builder()
@@ -168,7 +168,7 @@ class InterpreterHotPathInvariantTest {
 
     @Test
     fun sharingAModuleAcrossConcurrentStoresKeepsPlansLocal(): Unit = runBlocking {
-        val module = moduleReturning(listOf(I32Const(40), I32Const(2), Simple(0x6a)))
+        val module = moduleReturning(listOf(I32Const(40), I32Const(2), Numeric(0x6a)))
         val body = module.functions.single().body
         val plans = List(4) {
             async(Dispatchers.Default) {
@@ -271,19 +271,19 @@ class InterpreterHotPathInvariantTest {
         val fibShape = listOf<Instr>(
             FcIndex(0x20, 0),
             I32Const(2),
-            Simple(0x48),
+            Numeric(0x48),
             BrIf(0),
         )
         val loopLimitShape = listOf<Instr>(
             FcIndex(0x20, 0),
             FcIndex(0x20, 1),
-            Simple(0x4F),
+            Numeric(0x4F),
             BrIf(1),
         )
         val arithmeticShape = listOf<Instr>(
             FcIndex(0x20, 0),
             I32Const(2),
-            Simple(0x6A),
+            Numeric(0x6A),
             BrIf(0),
         )
 
@@ -306,7 +306,7 @@ class InterpreterHotPathInvariantTest {
         val updateAndBackedge = listOf<Instr>(
             FcIndex(0x20, 0),
             I32Const(1),
-            Simple(0x6A),
+            Numeric(0x6A),
             FcIndex(0x21, 0),
             Br(0),
         )
@@ -565,7 +565,7 @@ class InterpreterHotPathInvariantTest {
                         listOf(
                             FcIndex(0x20, 0),
                             I32Const(1),
-                            Simple(0x6B),
+                            Numeric(0x6B),
                             FcIndex(0x22, 0),
                             BrIf(0),
                         ),
@@ -593,7 +593,7 @@ class InterpreterHotPathInvariantTest {
             functions += Function(
                 typeIndex = 0,
                 locals = emptyList(),
-                body = listOf(I64Const(12), I64Const(0), Simple(0x7F)),
+                body = listOf(I64Const(12), I64Const(0), Numeric(0x7F)),
             )
             exports += Export("divide", ExportDesc.Function(0))
         }
@@ -611,9 +611,9 @@ class InterpreterHotPathInvariantTest {
             listOf(
                 I32Const(1),
                 I32Const(2),
-                Simple(0x6A),
+                Numeric(0x6A),
                 I32Const(4),
-                Simple(0x6A),
+                Numeric(0x6A),
             ),
         )
         lateinit var pause: PauseHandle
@@ -666,7 +666,7 @@ class InterpreterHotPathInvariantTest {
                 body = listOf(
                     I32Const(40),
                     I32Const(1),
-                    Simple(0x6A),
+                    Numeric(0x6A),
                     Call(0),
                 ),
             )
@@ -730,9 +730,9 @@ class InterpreterHotPathInvariantTest {
     private fun plannedExpressionBody(): List<Instr> = listOf(
         I32Const(Int.MIN_VALUE),
         I32Const(-1),
-        Simple(0x6A),
+        Numeric(0x6A),
         I32Const(Int.MAX_VALUE),
-        Simple(0x73),
+        Numeric(0x73),
         FcIndex(0x21, 0),
     )
 
@@ -1031,14 +1031,14 @@ class InterpreterHotPathInvariantTest {
                         I32Const(41),
                         FcIndex(0x20, 0),
                         comparisonRight,
-                        Simple(0x48),
+                        Numeric(0x48),
                         BrIf(0),
                         Instr.Drop(),
                         I32Const(99),
                     ),
                 ),
                 I32Const(1),
-                Simple(0x6A),
+                Numeric(0x6A),
             ),
         )
         exports += Export("select", ExportDesc.Function(0))
@@ -1060,11 +1060,11 @@ class InterpreterHotPathInvariantTest {
                             listOf(
                                 FcIndex(0x20, 1),
                                 FcIndex(0x20, 0),
-                                Simple(0x4F),
+                                Numeric(0x4F),
                                 BrIf(1),
                                 FcIndex(0x20, 1),
                                 I32Const(1),
-                                Simple(0x6A),
+                                Numeric(0x6A),
                                 FcIndex(0x21, 1),
                                 Br(0),
                             ),
@@ -1090,11 +1090,11 @@ class InterpreterHotPathInvariantTest {
                     listOf(
                         FcIndex(0x20, 0),
                         I32Const(1),
-                        Simple(0x6A),
+                        Numeric(0x6A),
                         FcIndex(0x21, 0),
                         FcIndex(0x20, 0),
                         I32Const(2),
-                        Simple(0x48),
+                        Numeric(0x48),
                         BrIf(0),
                     ),
                 ),
@@ -1119,14 +1119,14 @@ class InterpreterHotPathInvariantTest {
                         I32Const(41),
                         FcIndex(0x20, 0),
                         I32Const(2),
-                        Simple(0x48),
+                        Numeric(0x48),
                         BrIf(0),
                         Instr.Drop(),
                         I32Const(99),
                     ),
                 ),
                 I32Const(1),
-                Simple(0x6A),
+                Numeric(0x6A),
             ),
         )
         exports += Export("select", ExportDesc.Function(1))
@@ -1140,15 +1140,15 @@ class InterpreterHotPathInvariantTest {
             body = listOf(
                 FcIndex(0x20, 0),
                 I32Const(0),
-                Simple(0x48),
+                Numeric(0x48),
                 BrIf(0),
                 FcIndex(0x20, 0),
                 I32Const(1),
-                Simple(0x48),
+                Numeric(0x48),
                 BrIf(0),
                 FcIndex(0x20, 0),
                 I32Const(2),
-                Simple(0x48),
+                Numeric(0x48),
                 BrIf(0),
             ),
         )
@@ -1164,7 +1164,7 @@ class InterpreterHotPathInvariantTest {
                 body = listOf(
                     FcIndex(0x20, 0),
                     I32Const(1),
-                    Simple(0x48),
+                    Numeric(0x48),
                     BrIf(depth),
                 ),
             )

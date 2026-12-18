@@ -134,7 +134,7 @@ class GcEhExecutionTest {
                         body = listOf(
                             FcIndex(0x20, 0),
                             I32Const(1),
-                            Simple(0x6A),
+                            Numeric(0x6A),
                             Drop(),
                             Throw(0),
                         ),

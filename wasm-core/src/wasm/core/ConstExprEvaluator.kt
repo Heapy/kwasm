@@ -31,7 +31,7 @@ public class ConstExprEvaluator(private val instance: Instance) {
                     0x23 -> stack.addLast(instance.globals[ins.index].value.canonicalizeNaN(canonicalize))
                     else -> throw IllegalArgumentException("const expr opcode ${ins.opcode}")
                 }
-                is Simple -> when (ins.opcode) {
+                is Numeric -> when (ins.opcode) {
                     0x6A -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLast(Value.I32(a + b)) }
                     0x6B -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLast(Value.I32(a - b)) }
                     0x6C -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLast(Value.I32(a * b)) }

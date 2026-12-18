@@ -6,7 +6,7 @@ import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
-import io.heapy.kwasm.binary.Instr.Simple
+import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
@@ -104,9 +104,9 @@ class I32ExpressionPlanTest {
                 FcIndex(0x21, 0),
                 FcIndex(0x20, 0),
                 I32Const(6),
-                Simple(0x6B),
+                Numeric(0x6B),
                 I32Const(3),
-                Simple(0x6C),
+                Numeric(0x6C),
                 FcIndex(0x21, 0),
                 FcIndex(0x20, 0),
             ),
@@ -120,8 +120,8 @@ class I32ExpressionPlanTest {
                 FcIndex(0x20, 0),
                 I32Const(6),
                 I32Const(16),
-                Simple(0x6A),
-                Simple(0x6A),
+                Numeric(0x6A),
+                Numeric(0x6A),
                 FcIndex(0x21, 0),
                 FcIndex(0x20, 0),
             ),

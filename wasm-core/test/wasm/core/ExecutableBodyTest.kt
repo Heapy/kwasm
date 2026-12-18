@@ -30,8 +30,8 @@ class ExecutableBodyTest {
         val source = FrozenInstructions.Builder().freeze(listOf(
             Instr.I32Const(Int.MIN_VALUE), Instr.F32Const(nan), Instr.BrIf(4), Instr.Call(91),
             Instr.Load(0x28, 2, UInt.MAX_VALUE, 4095), Instr.Store(0x38, 2, 0x80000000u, 32),
-            Instr.Simple(0x6C), Instr.Simple(0x6D), Instr.RefAsNonNull,
-            Instr.Gc(0), Instr.FcIndex(0x0FFC, 0), Instr.FcIndex(0x07FC, 0),
+            Instr.Numeric(0x6C), Instr.Numeric(0x6D), Instr.RefAsNonNull,
+            Instr.Gc(0), Instr.FcIndex(0x0FFC, 0), Instr.Numeric(0x07FC),
         ))
         val ir = ExecutableBody(source)
         assertEquals(source.size, ir.size)
@@ -77,7 +77,7 @@ class ExecutableBodyTest {
     @Test
     fun wideOperandsExitBeforeTheAccessAndRetainTheTrapLocation(): Unit = runBlocking {
         assertTrue(lower(Instr.Store(0x36, 0, 0uL, 4096)).needsRuntime)
-        assertTrue(lower(Instr.Plain(0x1_006A)).needsRuntime)
+        assertTrue(lower(Instr.RawImmediate(0x1_006A, longArrayOf(), byteArrayOf())).needsRuntime)
         val load = Instr.Load(0x28, 2, 1uL shl 32)
         assertTrue(lower(load).needsRuntime)
         val module = ModuleBuilder().apply {

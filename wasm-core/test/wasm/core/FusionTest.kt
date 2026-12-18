@@ -15,7 +15,6 @@ import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.Fusion
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -34,11 +33,9 @@ class FusionTest {
     }
 
     @Test
-    fun matchingUsesNormalizedOpcodesAndStopsBeforeRuntimeExits() {
-        val left = plan(get, Instr.I32Const(8), Instr.Plain(0x6A), set)
-        val right = plan(get, Instr.I32Const(8), Instr.Simple(0x6A), set)
-        assertContentEquals(left, right)
-        assertEquals(Fusion.encode(Fusion.PAIR_SET, 4), assertNotNull(left)[0])
+    fun matchingStopsBeforeRuntimeExits() {
+        val pair = plan(get, Instr.I32Const(8), Instr.Numeric(0x6A), set)
+        assertEquals(Fusion.encode(Fusion.PAIR_SET, 4), assertNotNull(pair)[0])
         val wide = Instr.Load(0x28, align = 2, offset = 1uL shl 32)
         assertNull(plan(get, wide, set))
         assertNull(plan(get, Instr.Load(0x28, 2, 0u, 4096), set))
@@ -74,8 +71,8 @@ class FusionTest {
 
     @Test
     fun pauseOnBackedgePublishesTheOuterLoopAndResumesWithoutRecharging(): Unit = runBlocking {
-        val update = listOf(get, Instr.I32Const(42), Instr.Simple(0x6A), set, Instr.Br(1), Instr.Unreachable)
-        val loop = listOf(get, Instr.Simple(0x45), Instr.If(BlockType.Empty, update, emptyList()))
+        val update = listOf(get, Instr.I32Const(42), Instr.Numeric(0x6A), set, Instr.Br(1), Instr.Unreachable)
+        val loop = listOf(get, Instr.Numeric(0x45), Instr.If(BlockType.Empty, update, emptyList()))
         val module = ModuleBuilder().apply {
             types += FuncType(emptyList(), listOf(ValType.I32))
             functions += Function(0, listOf(ValType.I32), listOf(Instr.Loop(BlockType.Empty, loop), get))
@@ -118,7 +115,7 @@ class FusionTest {
             add(get)
             repeat(62) {
                 add(Instr.I32Const(1))
-                add(Instr.Plain(0x6A))
+                add(Instr.Numeric(0x6A))
             }
             add(set)
             add(get)

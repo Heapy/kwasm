@@ -16,7 +16,7 @@ import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.If
 import io.heapy.kwasm.binary.Instr.Loop
-import io.heapy.kwasm.binary.Instr.Simple
+import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
@@ -49,7 +49,7 @@ class I32ProgramTest {
             add(this@I32ProgramTest.get(0))
             repeat(8) {
                 add(I32Const(1))
-                add(Instr.Plain(opcode))
+                add(Instr.Numeric(opcode))
             }
         })
         val add = program(0x6A)
@@ -83,11 +83,11 @@ class I32ProgramTest {
                     Loop(
                         BlockType.Empty,
                         listOf(
-                            get(0), get(1), Simple(opcode), set(2),
-                            get(1), I32Const(Int.MIN_VALUE), Simple(opcode), set(1),
-                            I32Const(-2), get(0), Simple(opcode), get(2), Simple(0x73),
-                            get(1), Simple(0x73), FcIndex(0x22, 0), Simple(0x45),
-                            get(0), get(1), Simple(opcode), get(2), Instr.Select, set(0),
+                            get(0), get(1), Numeric(opcode), set(2),
+                            get(1), I32Const(Int.MIN_VALUE), Numeric(opcode), set(1),
+                            I32Const(-2), get(0), Numeric(opcode), get(2), Numeric(0x73),
+                            get(1), Numeric(0x73), FcIndex(0x22, 0), Numeric(0x45),
+                            get(0), get(1), Numeric(opcode), get(2), Instr.Select, set(0),
                         ),
                     ),
                     get(0),
@@ -113,8 +113,8 @@ class I32ProgramTest {
             parameters = 3,
             body = listOf(Loop(BlockType.Single(ValType.I32), body)),
         )
-        val nested = product(listOf(get(0), get(1), get(2), Simple(0x6a), Simple(0x6c)))
-        val reordered = product(listOf(get(1), get(2), Simple(0x6a), get(0), Simple(0x6c)))
+        val nested = product(listOf(get(0), get(1), get(2), Numeric(0x6a), Numeric(0x6c)))
+        val reordered = product(listOf(get(1), get(2), Numeric(0x6a), get(0), Numeric(0x6c)))
         val expected = listOf(Value.I32(35))
         for (mode in CheckpointMode.entries) {
             val left = instance(nested, StoreConfig(checkpointMode = mode))
@@ -140,8 +140,8 @@ class I32ProgramTest {
     @Test
     fun twoConstantsDifferingByOneBitKeepTheFullComparisonSemantics(): Unit = runBlocking {
         for (different in listOf(false, true)) {
-            val compare = Simple(if (different) 0x47 else 0x46)
-            val combine = Simple(if (different) 0x71 else 0x72)
+            val compare = Numeric(if (different) 0x47 else 0x46)
+            val combine = Numeric(if (different) 0x71 else 0x72)
             fun match(first: Int, second: Int, local: Int = 0): Module = module(
                 parameters = 2,
                 body = listOf(
@@ -203,10 +203,10 @@ class I32ProgramTest {
                     BlockType.Single(ValType.I32),
                     listOf(
                         get(1),
-                        get(0), I32Const(8), Simple(0x46),
-                        get(0), I32Const(40), Simple(0x46), Simple(0x72),
+                        get(0), I32Const(8), Numeric(0x46),
+                        get(0), I32Const(40), Numeric(0x46), Numeric(0x72),
                         If(BlockType.Single(ValType.I32), listOf(I32Const(2)), listOf(I32Const(5))),
-                        Simple(0x6a),
+                        Numeric(0x6a),
                     ),
                 ),
             ),
@@ -228,7 +228,7 @@ class I32ProgramTest {
         fun extract(shift: Int, mask: Int, operation: Int = 0x71) = module(
             parameters = 1,
             body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
-                get(0), I32Const(shift), Simple(0x76), I32Const(mask), Simple(operation),
+                get(0), I32Const(shift), Numeric(0x76), I32Const(mask), Numeric(operation),
             ))),
         )
 
@@ -263,14 +263,14 @@ class I32ProgramTest {
         val program = module(
             parameters = 1,
             body = listOf(
-                get(0), I32Const(8), Simple(0x76), I32Const(255), Simple(0x71),
-                get(0), I32Const(256), Simple(0x4f),
+                get(0), I32Const(8), Numeric(0x76), I32Const(255), Numeric(0x71),
+                get(0), I32Const(256), Numeric(0x4f),
                 If(
                     BlockType.Single(ValType.I32),
-                    listOf(get(0), I32Const(8), Simple(0x76), Call(0)),
+                    listOf(get(0), I32Const(8), Numeric(0x76), Call(0)),
                     listOf(I32Const(0)),
                 ),
-                Simple(0x6a),
+                Numeric(0x6a),
             ),
         )
         val reference = instance(program, observed)
@@ -289,8 +289,8 @@ class I32ProgramTest {
         val program = module(
             parameters = 2,
             body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
-                get(0), get(1), I32Const(7), Simple(0x73),
-                I32Const(-3), Simple(0x76), I32Const(5), Simple(0x71), Simple(0x6b),
+                get(0), get(1), I32Const(7), Numeric(0x73),
+                I32Const(-3), Numeric(0x76), I32Const(5), Numeric(0x71), Numeric(0x6b),
             ))),
         )
         val fast = instance(program)
@@ -308,9 +308,9 @@ class I32ProgramTest {
     @Test
     fun signedShiftsAndDynamicOperandsKeepTheirOwnSemantics(): Unit = runBlocking {
         val bodies = listOf(
-            listOf(get(0), I32Const(8), Simple(0x75), I32Const(-1), Simple(0x71)),
-            listOf(get(0), get(1), Simple(0x76), I32Const(-1), Simple(0x71)),
-            listOf(get(0), I32Const(8), Simple(0x76), get(1), Simple(0x71)),
+            listOf(get(0), I32Const(8), Numeric(0x75), I32Const(-1), Numeric(0x71)),
+            listOf(get(0), get(1), Numeric(0x76), I32Const(-1), Numeric(0x71)),
+            listOf(get(0), I32Const(8), Numeric(0x76), get(1), Numeric(0x71)),
         )
         for (body in bodies) {
             val program = module(parameters = 2, body = listOf(Loop(BlockType.Single(ValType.I32), body)))
@@ -331,10 +331,10 @@ class I32ProgramTest {
             locals = 1,
             body = listOf(Loop(
                 BlockType.Single(ValType.I32),
-                listOf(get(0), I32Const(8), Simple(0x76)) +
+                listOf(get(0), I32Const(8), Numeric(0x76)) +
                     (if (tee) listOf(FcIndex(0x22, 1)) else emptyList()) +
-                    listOf(I32Const(0x7f), Simple(0x71)) +
-                    (if (tee) listOf(get(1), Simple(0x6b)) else listOf(set(1), get(1))),
+                    listOf(I32Const(0x7f), Numeric(0x71)) +
+                    (if (tee) listOf(get(1), Numeric(0x6b)) else listOf(set(1), get(1))),
             )),
         )
         for (tee in listOf(false, true)) {
@@ -358,7 +358,7 @@ class I32ProgramTest {
                 body = listOf(
                     get(0), set(125),
                     Loop(BlockType.Single(ValType.I32), listOf(
-                        get(125), I32Const(35), Simple(0x76), I32Const(0x55555555), Simple(0x71),
+                        get(125), I32Const(35), Numeric(0x76), I32Const(0x55555555), Numeric(0x71),
                     )),
                 ),
             )
@@ -375,7 +375,7 @@ class I32ProgramTest {
         val inputs = listOf(Int.MIN_VALUE, -33, -1, 0, 1, 31, 32, Int.MAX_VALUE)
         for (inner in opcodes) for (outer in opcodes) {
             val immediate = inputs[(inner + outer) % inputs.size]
-            val body = listOf(get(0), get(1), I32Const(immediate), Simple(inner), Simple(outer))
+            val body = listOf(get(0), get(1), I32Const(immediate), Numeric(inner), Numeric(outer))
             val module = module(
                 parameters = 2,
                 body = listOf(Loop(BlockType.Single(ValType.I32), body)),
@@ -402,7 +402,7 @@ class I32ProgramTest {
             get(0), set(123), get(1), set(124),
             Loop(
                 BlockType.Single(ValType.I32),
-                listOf(get(123), get(124), I32Const(35), Simple(0x78), Simple(0x6b)),
+                listOf(get(123), get(124), I32Const(35), Numeric(0x78), Numeric(0x6b)),
             ),
         )
         for (locals in 123..124) {
@@ -424,7 +424,7 @@ class I32ProgramTest {
             val program = module(
                 parameters = 2,
                 body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
-                    get(0), get(1), Simple(first), I32Const(0x40000003), Simple(second),
+                    get(0), get(1), Numeric(first), I32Const(0x40000003), Numeric(second),
                     set(0), get(0),
                 ))),
             )
@@ -441,7 +441,7 @@ class I32ProgramTest {
     @Test
     fun pairedArithmeticDoesNotReadThroughAnInterveningLocalWrite(): Unit = runBlocking {
         val body = listOf(
-            get(0), get(1), set(0), get(0), I32Const(3), Simple(0x6c), Simple(0x6b), set(0), get(0),
+            get(0), get(1), set(0), get(0), I32Const(3), Numeric(0x6c), Numeric(0x6b), set(0), get(0),
         )
         val module = module(parameters = 2, body = listOf(Loop(BlockType.Single(ValType.I32), body)))
         for (interval in listOf(1, 10, 11, 12, 31, 16384)) {
@@ -463,8 +463,8 @@ class I32ProgramTest {
     @Test
     fun aPauseAfterPairedArithmeticKeepsTheOriginalLoopSiteAndCountdown() {
         val loop = listOf(
-            get(0), get(1), I32Const(35), Simple(0x78), Simple(0x73), set(0),
-            get(1), I32Const(1), Simple(0x6b), set(1), Br(0),
+            get(0), get(1), I32Const(35), Numeric(0x78), Numeric(0x73), set(0),
+            get(1), I32Const(1), Numeric(0x6b), set(1), Br(0),
         )
         val module = module(parameters = 2, body = listOf(Loop(BlockType.Empty, loop), get(0)))
         val guest = instance(module)
@@ -497,7 +497,7 @@ class I32ProgramTest {
                     Block(BlockType.Empty, listOf(get(1), BrIf(0), I32Const(8), set(2))),
                     Loop(BlockType.Single(ValType.I32),
                         listOf(get(0)) + write +
-                            listOf(get(1), get(2), I32Const(3), Simple(0x6c), Simple(0x6a), Simple(0x6b)),
+                            listOf(get(1), get(2), I32Const(3), Numeric(0x6c), Numeric(0x6a), Numeric(0x6b)),
                     ),
                 ),
             )
@@ -519,7 +519,7 @@ class I32ProgramTest {
             parameters = 2,
             pages = 1u,
             body = listOf(Loop(BlockType.Single(ValType.I32), listOf(
-                get(0), get(1), Instr.Load(0x28, 0, 0u), Simple(0x6b),
+                get(0), get(1), Instr.Load(0x28, 0, 0u), Numeric(0x6b),
             ))),
         )
         val guest = instance(module)
@@ -539,21 +539,21 @@ class I32ProgramTest {
 
     @Test
     fun aRecursiveBinaryReturnUsesOneRowAndKeepsItsInstructionCost(): Unit = runBlocking {
-        val recurse = listOf(get(0), I32Const(1), Simple(0x6b), Call(0))
+        val recurse = listOf(get(0), I32Const(1), Numeric(0x6b), Call(0))
         fun recursiveResult(ending: List<Instr>) = module(
             parameters = 1,
             locals = 1,
             body = listOf(
-                get(0), Simple(0x45),
+                get(0), Numeric(0x45),
                 If(BlockType.Single(ValType.I32), listOf(I32Const(9)), recurse + ending),
             ),
         )
         for (calculation in listOf(
-            listOf(I32Const(5), Simple(0x6a)),
-            listOf(get(0), Simple(0x6b)),
-            listOf(set(1), get(0), get(1), Simple(0x6c)),
-            listOf(get(0), I32Const(4), Simple(0x6a), Simple(0x73)),
-            listOf(set(1), get(0), get(1), I32Const(1), Simple(0x76), Simple(0x49)),
+            listOf(I32Const(5), Numeric(0x6a)),
+            listOf(get(0), Numeric(0x6b)),
+            listOf(set(1), get(0), get(1), Numeric(0x6c)),
+            listOf(get(0), I32Const(4), Numeric(0x6a), Numeric(0x73)),
+            listOf(set(1), get(0), get(1), I32Const(1), Numeric(0x76), Numeric(0x49)),
         )) {
             val module = recursiveResult(calculation + Instr.Return)
             val implicit = instance(recursiveResult(calculation))
@@ -591,9 +591,9 @@ class I32ProgramTest {
                     Block(
                         BlockType.Empty,
                         listOf(
-                            get(0), if (immediate) I32Const(3) else get(1), Simple(0x48), BrIf(0),
-                            get(0), I32Const(1), Simple(0x6b), get(1),
-                            get(2), I32Const(7), Simple(0x6a), Call(0), Instr.Return,
+                            get(0), if (immediate) I32Const(3) else get(1), Numeric(0x48), BrIf(0),
+                            get(0), I32Const(1), Numeric(0x6b), get(1),
+                            get(2), I32Const(7), Numeric(0x6a), Call(0), Instr.Return,
                         ),
                     ),
                     get(2),
@@ -653,7 +653,7 @@ class I32ProgramTest {
                 parameters = 1,
                 body = listOf(
                     Block(BlockType.Empty, prefix),
-                    get(0), I32Const(1), Simple(0x6b), Call(0),
+                    get(0), I32Const(1), Numeric(0x6b), Call(0),
                 ),
             )
             val guest = instance(module)
@@ -682,10 +682,10 @@ class I32ProgramTest {
                 parameters = 1, locals = 1,
                 body = listOf(
                     I32Const(1), set(1),
-                    get(0), I32Const(0), Simple(0x4a),
+                    get(0), I32Const(0), Numeric(0x4a),
                     If(
                         BlockType.Single(ValType.I32),
-                        listOf(get(0), get(0), rhs, Simple(0x6b), Call(0), Simple(0x6a)),
+                        listOf(get(0), get(0), rhs, Numeric(0x6b), Call(0), Numeric(0x6a)),
                         listOf(I32Const(0)),
                     ),
                 ),
@@ -774,8 +774,8 @@ class I32ProgramTest {
                 Loop(
                     BlockType.Empty,
                     listOf(
-                        get(1), I32Const(1), Simple(0x6a), set(1),
-                        get(1), I32Const(3), Simple(0x48), BrIf(0),
+                        get(1), I32Const(1), Numeric(0x6a), set(1),
+                        get(1), I32Const(3), Numeric(0x48), BrIf(0),
                     ),
                 ),
                 get(1),
@@ -802,7 +802,7 @@ class I32ProgramTest {
                 body = listOf(
                     Loop(
                         BlockType.Single(ValType.I32),
-                        listOf(I32Const(11), get(0), Instr.Load(load, 0, 3u), Simple(0x6a)),
+                        listOf(I32Const(11), get(0), Instr.Load(load, 0, 3u), Numeric(0x6a)),
                     ),
                 ),
             )
@@ -924,7 +924,7 @@ class I32ProgramTest {
                     BlockType.Single(ValType.I32),
                     listOf(
                         I32Const(0), I32Const(0), Instr.Load(0x28, 0, 0u),
-                        I32Const(1), Simple(0x6a), Instr.Store(0x36, 0, 0u),
+                        I32Const(1), Numeric(0x6a), Instr.Store(0x36, 0, 0u),
                         I32Const(-1), Instr.Load(0x28, 0, 0u),
                     ),
                 ),
@@ -947,7 +947,7 @@ class I32ProgramTest {
         val division = instance(
             module(
                 parameters = 1,
-                body = listOf(Loop(BlockType.Single(ValType.I32), listOf(I32Const(10), get(0), Simple(0x6d)))),
+                body = listOf(Loop(BlockType.Single(ValType.I32), listOf(I32Const(10), get(0), Numeric(0x6d)))),
             ),
         )
         assertEquals(listOf(Value.I32(5)), division.run(2))
@@ -966,13 +966,13 @@ class I32ProgramTest {
                     get(0),
                     If(
                         BlockType.Single(ValType.I32),
-                        listOf(get(0), get(0), I32Const(1), Simple(0x6b), Call(0), Simple(0x6a)),
+                        listOf(get(0), get(0), I32Const(1), Numeric(0x6b), Call(0), Numeric(0x6a)),
                         listOf(
                             Loop(
                                 BlockType.Empty,
                                 listOf(
-                                    get(1), I32Const(1), Simple(0x6a), set(1),
-                                    I32Const(0), Instr.Load(0x2d, 0, 0u), Simple(0x45), BrIf(0),
+                                    get(1), I32Const(1), Numeric(0x6a), set(1),
+                                    I32Const(0), Instr.Load(0x2d, 0, 0u), Numeric(0x45), BrIf(0),
                                 ),
                             ),
                             get(1),
@@ -1031,15 +1031,15 @@ class I32ProgramTest {
     fun aNestedFunctionKeepsItsCallersStackAndCountsTheExistingFrames(): Unit = runBlocking {
         val module = ModuleBuilder().apply {
             types += FuncType(listOf(ValType.I32), listOf(ValType.I32))
-            functions += Function(0, emptyList(), listOf(I32Const(100), get(0), Call(1), Simple(0x6a)))
+            functions += Function(0, emptyList(), listOf(I32Const(100), get(0), Call(1), Numeric(0x6a)))
             functions += Function(
                 0, emptyList(),
                 listOf(
                     Block(
                         BlockType.Empty,
                         listOf(
-                            get(0), I32Const(1), Simple(0x48), BrIf(0),
-                            I32Const(1), get(0), I32Const(1), Simple(0x6b), Call(1), Simple(0x6a), Instr.Return,
+                            get(0), I32Const(1), Numeric(0x48), BrIf(0),
+                            I32Const(1), get(0), I32Const(1), Numeric(0x6b), Call(1), Numeric(0x6a), Instr.Return,
                         ),
                     ),
                     get(0),
@@ -1068,7 +1068,7 @@ class I32ProgramTest {
                 parameters = 1,
                 locals = locals,
                 body = listOf(
-                    Loop(BlockType.Single(ValType.I32), listOf(get(0), I32Const(99), set(0), get(0), Simple(0x6b))),
+                    Loop(BlockType.Single(ValType.I32), listOf(get(0), I32Const(99), set(0), get(0), Numeric(0x6b))),
                 ),
             )
             val reference = instance(module, observed)
@@ -1092,7 +1092,7 @@ class I32ProgramTest {
                 If(
                     BlockType.Single(ValType.I32),
                     listOf(I32Const(42)),
-                    listOf(I32Const(15), I32Const(27), Simple(0x6a)),
+                    listOf(I32Const(15), I32Const(27), Numeric(0x6a)),
                 ),
             ),
         )
@@ -1140,7 +1140,7 @@ class I32ProgramTest {
                     get(0),
                     If(
                         BlockType.Single(ValType.I32),
-                        listOf(get(0), I32Const(1), Simple(0x6b), call),
+                        listOf(get(0), I32Const(1), Numeric(0x6b), call),
                         listOf(get(2)),
                     ),
                 ),
@@ -1170,7 +1170,7 @@ class I32ProgramTest {
                 add(I32Const(34))
                 repeat(8) {
                     add(I32Const(1))
-                    add(Simple(0x6a))
+                    add(Numeric(0x6a))
                 }
             })
         }.build(HEADER).also(ModuleValidator::validate)
@@ -1192,7 +1192,7 @@ class I32ProgramTest {
             parameters = 1, pages = 1u,
             body = listOf(Loop(
                 BlockType.Single(ValType.I32),
-                listOf(I32Const(11), get(0), Instr.Load(0x2d, 0, 3u), Simple(0x6a)),
+                listOf(I32Const(11), get(0), Instr.Load(0x2d, 0, 3u), Numeric(0x6a)),
             )),
         )
         val store = Store()
@@ -1213,7 +1213,7 @@ class I32ProgramTest {
         val guests = List(132) { n ->
             val module = module(
                 parameters = 1,
-                body = listOf(Loop(BlockType.Single(ValType.I32), listOf(get(0), I32Const(n), Simple(0x6a)))),
+                body = listOf(Loop(BlockType.Single(ValType.I32), listOf(get(0), I32Const(n), Numeric(0x6a)))),
             )
             Instance(store, module, ResolvedImports())
         }
@@ -1233,7 +1233,7 @@ class I32ProgramTest {
             val body = mutableListOf<Instr>(get(0))
             repeat(if (eligible) 8 else 1) {
                 body += I32Const(increment)
-                body += Simple(0x6a)
+                body += Numeric(0x6a)
             }
             return Instance(store, module(parameters = 1, body = body), ResolvedImports())
         }
@@ -1261,7 +1261,7 @@ class I32ProgramTest {
             add(Instr.Drop())
             for (step in 1..160) {
                 val loop = listOf(
-                    this@I32ProgramTest.get(0), I32Const(step), Simple(0x6a), set(0),
+                    this@I32ProgramTest.get(0), I32Const(step), Numeric(0x6a), set(0),
                     I32Const(0), BrIf(0),
                 )
                 add(Loop(BlockType.Empty, loop))
@@ -1289,8 +1289,8 @@ class I32ProgramTest {
                 Loop(
                     BlockType.Empty,
                     listOf(
-                        get(1), I32Const(1), Simple(0x6a), set(1),
-                        get(1), get(0), Simple(0x48), BrIf(0),
+                        get(1), I32Const(1), Numeric(0x6a), set(1),
+                        get(1), get(0), Numeric(0x48), BrIf(0),
                     ),
                 ),
                 Instr.Drop(),
@@ -1298,8 +1298,8 @@ class I32ProgramTest {
                 Loop(
                     BlockType.Empty,
                     listOf(
-                        get(1), I32Const(5), Simple(0x6a), set(1),
-                        get(1), I32Const(19), Simple(0x48), BrIf(0),
+                        get(1), I32Const(5), Numeric(0x6a), set(1),
+                        get(1), I32Const(19), Numeric(0x48), BrIf(0),
                     ),
                 ),
                 get(1),
@@ -1354,14 +1354,14 @@ class I32ProgramTest {
                 BlockType.Single(ValType.I32),
                 listOf(I32Const(8)) + condition + listOf(
                     If(BlockType.Single(ValType.I32), listOf(I32Const(13)), listOf(I32Const(23))),
-                    Simple(0x6a),
+                    Numeric(0x6a),
                 ),
             )),
         )
         val operands = listOf(Int.MIN_VALUE, -1, 0, 1, Int.MAX_VALUE)
         for (opcode in 0x46..0x4f) {
             for (right in listOf(get(1), I32Const(-1))) {
-                val module = select(listOf(get(0), right, Simple(opcode)))
+                val module = select(listOf(get(0), right, Numeric(opcode)))
                 for (interval in listOf(1, 10, 11, 12, 16_384)) {
                     val fast = instance(module, StoreConfig(checkpointInterval = interval))
                     val ordinary = instance(module, observed.copy(checkpointInterval = interval))
@@ -1379,8 +1379,8 @@ class I32ProgramTest {
         }
         for (condition in listOf(
             listOf(get(0)),
-            listOf(get(0), Simple(0x45)),
-            listOf(get(0), get(1), Simple(0x73), Simple(0x45)),
+            listOf(get(0), Numeric(0x45)),
+            listOf(get(0), get(1), Numeric(0x73), Numeric(0x45)),
             // The value from the then arm must not bypass the next if.
             listOf(get(1), If(BlockType.Single(ValType.I32), listOf(get(0)), listOf(get(1)))),
         )) {
@@ -1400,13 +1400,13 @@ class I32ProgramTest {
         fun countdown(suffix: List<Instr>) = module(
             parameters = 1,
             body = listOf(
-                Loop(BlockType.Empty, listOf(get(0), I32Const(1), Simple(0x6b)) + suffix),
+                Loop(BlockType.Empty, listOf(get(0), I32Const(1), Numeric(0x6b)) + suffix),
                 get(0),
             ),
         )
         val tee = instance(countdown(listOf(FcIndex(0x22, 0), BrIf(0))))
         val direct = countdown(listOf(set(0), get(0), BrIf(0)))
-        val inverted = countdown(listOf(set(0), get(0), Simple(0x45), BrIf(0)))
+        val inverted = countdown(listOf(set(0), get(0), Numeric(0x45), BrIf(0)))
         assertEquals(listOf(Value.I32(0)), tee.run(7))
         assertTrue(tee.store.code.i32.usedWords > 0)
         for ((module, inputs) in listOf(direct to listOf(1, 7, 400), inverted to listOf(1, 7, -1))) {
@@ -1425,7 +1425,7 @@ class I32ProgramTest {
     @Test
     fun localBranchSlowExitsRestartBeforeReadingTheCondition(): Unit = runBlocking {
         for (input in listOf(0, 7)) {
-            val condition = if (input == 0) listOf(get(0), Simple(0x45)) else listOf(get(0))
+            val condition = if (input == 0) listOf(get(0), Numeric(0x45)) else listOf(get(0))
             val module = module(
                 parameters = 1,
                 body = listOf(I32Const(42), Loop(BlockType.Empty, condition + BrIf(0))),
@@ -1459,7 +1459,7 @@ class I32ProgramTest {
         val producers = listOf(
             listOf(I32Const(-2)) to -2,
             listOf(get(0)) to 12,
-            listOf(get(0), I32Const(1), Simple(0x6b)) to 11,
+            listOf(get(0), I32Const(1), Numeric(0x6b)) to 11,
             listOf(get(0), Instr.Load(0x2d, 0, 0u)) to 91,
             listOf(I32Const(12), Instr.Load(0x2d, 0, 0u)) to 91,
         )
@@ -1468,7 +1468,7 @@ class I32ProgramTest {
             val module = module(
                 parameters = 1,
                 pages = 1u,
-                body = listOf(I32Const(7), Loop(BlockType.Empty, loop), get(0), Simple(0x6a)),
+                body = listOf(I32Const(7), Loop(BlockType.Empty, loop), get(0), Numeric(0x6a)),
             )
             val guest = instance(module)
             guest.memories.single().storeByte(12, 91)
@@ -1508,10 +1508,10 @@ class I32ProgramTest {
             locals = 1,
             body = listOf(
                 Loop(BlockType.Empty, listOf(
-                    get(1), get(0), Simple(0x6a), set(1),
-                    get(0), I32Const(1), Simple(0x6b), FcIndex(0x22, 0), BrIf(0),
+                    get(1), get(0), Numeric(0x6a), set(1),
+                    get(0), I32Const(1), Numeric(0x6b), FcIndex(0x22, 0), BrIf(0),
                 )),
-                get(1), get(0), Simple(0x6a),
+                get(1), get(0), Numeric(0x6a),
             ),
         )
         for (interval in listOf(1, 9, 15, 17, 127, 16384)) {
@@ -1532,9 +1532,9 @@ class I32ProgramTest {
         // a result, and there is a second, unrelated operand below the block.
         for (condition in listOf(
             listOf(get(0)),
-            listOf(get(0), Simple(0x45)),
-            listOf(get(0), I32Const(0), Simple(0x47)),
-            listOf(get(0), I32Const(1), Simple(0x6a), FcIndex(0x22, 1)),
+            listOf(get(0), Numeric(0x45)),
+            listOf(get(0), I32Const(0), Numeric(0x47)),
+            listOf(get(0), I32Const(1), Numeric(0x6a), FcIndex(0x22, 1)),
         )) {
             val loop = listOf(I32Const(40)) + condition + listOf(BrIf(1), set(1), I32Const(0), BrIf(0))
             val module = module(
@@ -1542,7 +1542,7 @@ class I32ProgramTest {
                 body = listOf(
                     Instr.Nop, I32Const(2),
                     Block(BlockType.Single(ValType.I32), listOf(Loop(BlockType.Empty, loop), I32Const(7))),
-                    Simple(0x6a), get(1), Simple(0x6a),
+                    Numeric(0x6a), get(1), Numeric(0x6a),
                 ),
             )
             for (mode in CheckpointMode.entries) {
@@ -1569,8 +1569,8 @@ class I32ProgramTest {
                     // An unsupported instruction keeps the outer loop in the dispatcher.
                     Instr.Nop,
                     Loop(BlockType.Empty, listOf(
-                        get(1), I32Const(1), Simple(0x6a), set(1),
-                        get(0), I32Const(1), Simple(0x6b), FcIndex(0x22, 0), BrIf(1),
+                        get(1), I32Const(1), Numeric(0x6a), set(1),
+                        get(0), I32Const(1), Numeric(0x6b), FcIndex(0x22, 0), BrIf(1),
                     )),
                 )),
                 get(1),
@@ -1588,7 +1588,7 @@ class I32ProgramTest {
     @Test
     fun isolatedLoopsKeepUnconditionalAndTableExitsInTheDispatcher(): Unit = runBlocking {
         for (exit in listOf(listOf(Br(1)), listOf(get(0), BrTable(intArrayOf(1), 1)))) {
-            val loop = listOf(get(0), I32Const(1), Simple(0x6a), set(0)) + exit
+            val loop = listOf(get(0), I32Const(1), Numeric(0x6a), set(0)) + exit
             val module = module(
                 parameters = 1,
                 body = listOf(
@@ -1614,7 +1614,7 @@ class I32ProgramTest {
                     listOf(
                         Loop(
                             BlockType.Empty,
-                            listOf(get(0), I32Const(2), Simple(0x48), BrIf(1), I32Const(0), set(0)),
+                            listOf(get(0), I32Const(2), Numeric(0x48), BrIf(1), I32Const(0), set(0)),
                         ),
                     ),
                 ),
@@ -1639,7 +1639,7 @@ class I32ProgramTest {
         val operations = (0x46..0x4f) + (0x6a..0x6c) + (0x71..0x78)
         repeat(64) { case ->
             fun operand(): Instr = if (random.nextBoolean()) get(random.nextInt(1, 5)) else I32Const(random.nextInt())
-            fun operation(): Simple = Simple(operations.random(random))
+            fun operation(): Numeric = Numeric(operations.random(random))
             val body = mutableListOf<Instr>()
             repeat(10) {
                 val dest = random.nextInt(1, 5)
@@ -1659,10 +1659,10 @@ class I32ProgramTest {
                 body += listOf(address, get(dest), Instr.Store(0x36, 0, 0u))
                 body += listOf(address, Instr.Load(0x2e, 0, 1u), set(random.nextInt(1, 5)))
             }
-            body += listOf(get(0), I32Const(1), Simple(0x6b), FcIndex(0x22, 0), BrIf(0))
+            body += listOf(get(0), I32Const(1), Numeric(0x6b), FcIndex(0x22, 0), BrIf(0))
             val module = module(
                 parameters = 3, locals = 2, pages = 1u,
-                body = listOf(Loop(BlockType.Empty, body), get(1), get(2), Simple(0x73)),
+                body = listOf(Loop(BlockType.Empty, body), get(1), get(2), Numeric(0x73)),
             )
             val args = intArrayOf(random.nextInt(1, 9), random.nextInt(), random.nextInt())
             val reference = instance(module, scalar)
@@ -1692,12 +1692,12 @@ class I32ProgramTest {
         parameters = 2,
         pages = if (trap) 1u else null,
         body = listOf(
-            get(0), I32Const(0), Simple(0x4a),
+            get(0), I32Const(0), Numeric(0x4a),
             If(
                 BlockType.Single(ValType.I32),
                 listOf(
-                    get(1), get(0), I32Const(1), Simple(0x6b),
-                    get(1), I32Const(1), Simple(0x6a), Call(0), Simple(0x6a),
+                    get(1), get(0), I32Const(1), Numeric(0x6b),
+                    get(1), I32Const(1), Numeric(0x6a), Call(0), Numeric(0x6a),
                 ),
                 if (trap) listOf(get(1), Instr.Load(0x28, 0, 0u)) else listOf(get(1)),
             ),
@@ -1714,7 +1714,7 @@ class I32ProgramTest {
                     Loop(
                         BlockType.Empty,
                         listOf(
-                            get(0), I32Const(1), Simple(0x6a), set(0),
+                            get(0), I32Const(1), Numeric(0x6a), set(0),
                             I32Const(0), Instr.Load(0x2d, 0, 0u), BrIf(1), Br(0),
                         ),
                     ),
