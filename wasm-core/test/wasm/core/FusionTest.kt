@@ -25,8 +25,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
 class FusionTest {
-    private val get = Instr.FcIndex(0x20, 0)
-    private val set = Instr.FcIndex(0x21, 0)
+    private val get = Instr.LocalGet(0)
+    private val set = Instr.LocalSet(0)
     private fun plan(vararg operations: Instr): ByteArray? {
         val body = FrozenInstructions.Builder().freeze(operations.toList())
         return Fusion.plan(ExecutableBody(body), twoSlot = false)

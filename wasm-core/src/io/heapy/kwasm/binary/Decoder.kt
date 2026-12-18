@@ -669,13 +669,13 @@ public class ModuleDecoder(
                 r.fail("internal decoder error: try_table was not handled by the sequence parser")
             }
 
-            0x20 -> FcIndex(0x20, readIndex(r, "local")) // local.get
-            0x21 -> FcIndex(0x21, readIndex(r, "local")) // local.set
-            0x22 -> FcIndex(0x22, readIndex(r, "local")) // local.tee
-            0x23 -> FcIndex(0x23, readIndex(r, "global")) // global.get
-            0x24 -> FcIndex(0x24, readIndex(r, "global")) // global.set
-            0x25 -> FcIndex(0x25, readIndex(r, "table")) // table.get
-            0x26 -> FcIndex(0x26, readIndex(r, "table")) // table.set
+            0x20 -> LocalGet(readIndex(r, "local"))
+            0x21 -> LocalSet(readIndex(r, "local"))
+            0x22 -> LocalTee(readIndex(r, "local"))
+            0x23 -> GlobalGet(readIndex(r, "global"))
+            0x24 -> GlobalSet(readIndex(r, "global"))
+            0x25 -> TableGet(readIndex(r, "table"))
+            0x26 -> TableSet(readIndex(r, "table"))
 
             in 0x28..0x35 -> {
                 val memarg = readMemArg(r)
@@ -685,14 +685,8 @@ public class ModuleDecoder(
                 val memarg = readMemArg(r)
                 Store(op, memarg.align, memarg.offset, memarg.memoryIndex)
             }
-            0x3F -> {
-                val memoryIndex = readIndex(r, "memory")
-                if (memoryIndex == 0) MemorySize else MemorySizeAt(memoryIndex)
-            }
-            0x40 -> {
-                val memoryIndex = readIndex(r, "memory")
-                if (memoryIndex == 0) MemoryGrow else MemoryGrowAt(memoryIndex)
-            }
+            0x3F -> MemorySize(readIndex(r, "memory"))
+            0x40 -> MemoryGrow(readIndex(r, "memory"))
 
             0x41 -> I32Const(r.readS32())
             0x42 -> I64Const(r.readS64())
@@ -997,27 +991,26 @@ public class ModuleDecoder(
                 val memoryIndex = readIndex(r, "memory")
                 MemoryInit(dataIndex, memoryIndex)
             }
-            9 -> FcIndex(0x09_FC, readDataIndex(r, allowDataIndices))
+            9 -> DataDrop(readDataIndex(r, allowDataIndices))
             10 -> {
                 val destination = readIndex(r, "destination memory")
                 val source = readIndex(r, "source memory")
                 MemoryCopy(destination, source)
             }
-            11 -> MemoryFill(readIndex(r, "memory"), 0)
+            11 -> MemoryFill(readIndex(r, "memory"))
             12 -> {
                 val elementIndex = readIndex(r, "element")
                 val tableIndex = readIndex(r, "table")
-                FcIndex(0x0C_FC, elementIndex, tableIndex)
+                TableInit(elementIndex, tableIndex)
             }
-            13 -> FcIndex(0x0D_FC, readIndex(r, "element"))
-            14 -> FcIndex(
-                0x0E_FC,
+            13 -> ElementDrop(readIndex(r, "element"))
+            14 -> TableCopy(
                 readIndex(r, "destination table"),
                 readIndex(r, "source table"),
             )
-            15 -> FcIndex(0x0F_FC, readIndex(r, "table"))
-            16 -> FcIndex(0x10_FC, readIndex(r, "table"))
-            17 -> FcIndex(0x11_FC, readIndex(r, "table"))
+            15 -> TableGrow(readIndex(r, "table"))
+            16 -> TableSize(readIndex(r, "table"))
+            17 -> TableFill(readIndex(r, "table"))
             else -> r.fail("invalid FC opcode $sub")
         }
     }

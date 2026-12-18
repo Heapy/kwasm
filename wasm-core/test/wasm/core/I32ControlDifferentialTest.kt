@@ -11,9 +11,11 @@ import io.heapy.kwasm.binary.Instr.Br
 import io.heapy.kwasm.binary.Instr.BrIf
 import io.heapy.kwasm.binary.Instr.BrTable
 import io.heapy.kwasm.binary.Instr.Call
-import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.If
+import io.heapy.kwasm.binary.Instr.LocalGet
+import io.heapy.kwasm.binary.Instr.LocalSet
+import io.heapy.kwasm.binary.Instr.LocalTee
 import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Limits
@@ -100,8 +102,8 @@ private suspend fun Instance.outcome(depth: Int): Outcome = try {
 }
 
 private fun Random.program(): Module {
-    fun read(index: Int) = FcIndex(0x20, index)
-    fun write(index: Int) = FcIndex(0x21, index)
+    fun read(index: Int) = LocalGet(index)
+    fun write(index: Int) = LocalSet(index)
     fun op() = Numeric(if (nextBoolean()) nextInt(0x6a, 0x6d) else nextInt(0x71, 0x79))
     fun mix(): List<Instr> = listOf(read(2), I32Const(nextInt()), op(), write(2))
     val blocks = nextInt(1, 6)
@@ -124,7 +126,7 @@ private fun Random.program(): Module {
     val load = Instr.Load(listOf(0x28, 0x2c, 0x2d, 0x2e, 0x2f).random(this), 0, offset)
     val store = Instr.Store(listOf(0x36, 0x3a, 0x3b).random(this), 0, offset)
     val iteration = listOf(
-        read(1), I32Const(1), Numeric(0x6b), FcIndex(0x22, 1), Numeric(0x45), BrIf(1),
+        read(1), I32Const(1), Numeric(0x6b), LocalTee(1), Numeric(0x45), BrIf(1),
         read(3), read(2), store, read(3), load, write(2),
     ) + dispatch + listOf(Br(0))
     val base = when (nextInt(4)) {

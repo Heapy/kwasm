@@ -8,7 +8,9 @@ import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
-import io.heapy.kwasm.binary.Instr.FcIndex
+import io.heapy.kwasm.binary.Instr.LocalGet
+import io.heapy.kwasm.binary.Instr.TableCopy
+import io.heapy.kwasm.binary.Instr.TableFill
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
@@ -91,9 +93,9 @@ class TableOperationsTest {
             imports += Import("m", "b", ImportDesc.Table(type))
             types += FuncType(List(3) { ValType.I32 }, emptyList())
             types += FuncType(listOf(ValType.I32, ExternRefType, ValType.I32), emptyList())
-            val arguments = List(3) { FcIndex(0x20, it) }
-            functions += Function(0, emptyList(), arguments + FcIndex(0x0E_FC, 1, 0))
-            functions += Function(1, emptyList(), arguments + FcIndex(0x11_FC, 0))
+            val arguments = List(3) { LocalGet(it) }
+            functions += Function(0, emptyList(), arguments + TableCopy(1, 0))
+            functions += Function(1, emptyList(), arguments + TableFill(0))
             exports += Export("copy", ExportDesc.Function(0))
             exports += Export("fill", ExportDesc.Function(1))
         }

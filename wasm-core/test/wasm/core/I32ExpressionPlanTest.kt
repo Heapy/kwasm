@@ -4,8 +4,9 @@ import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
-import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
+import io.heapy.kwasm.binary.Instr.LocalGet
+import io.heapy.kwasm.binary.Instr.LocalSet
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
@@ -101,14 +102,14 @@ class I32ExpressionPlanTest {
             locals = listOf(ValType.I32),
             body = listOf(
                 I32Const(20),
-                FcIndex(0x21, 0),
-                FcIndex(0x20, 0),
+                LocalSet(0),
+                LocalGet(0),
                 I32Const(6),
                 Numeric(0x6B),
                 I32Const(3),
                 Numeric(0x6C),
-                FcIndex(0x21, 0),
-                FcIndex(0x20, 0),
+                LocalSet(0),
+                LocalGet(0),
             ),
         )
         functions += Function(
@@ -116,14 +117,14 @@ class I32ExpressionPlanTest {
             locals = listOf(ValType.I32),
             body = listOf(
                 I32Const(20),
-                FcIndex(0x21, 0),
-                FcIndex(0x20, 0),
+                LocalSet(0),
+                LocalGet(0),
                 I32Const(6),
                 I32Const(16),
                 Numeric(0x6A),
                 Numeric(0x6A),
-                FcIndex(0x21, 0),
-                FcIndex(0x20, 0),
+                LocalSet(0),
+                LocalGet(0),
             ),
         )
         exports += Export("depth2", ExportDesc.Function(0))

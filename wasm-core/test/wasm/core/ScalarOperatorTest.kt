@@ -31,7 +31,7 @@ class ScalarOperatorTest {
             for (op in operators) {
                 val parameters = List(op.arity) { op.input }
                 types += FuncType(parameters, listOf(op.result))
-                functions += Function(types.lastIndex, emptyList(), parameters.indices.map { Instr.FcIndex(0x20, it) } + op)
+                functions += Function(types.lastIndex, emptyList(), parameters.indices.map { Instr.LocalGet(it) } + op)
             }
         }.build(byteArrayOf(0, 0x61, 0x73, 0x6D, 1, 0, 0, 0)).also(ModuleValidator::validate)
         val scalar = StoreConfig(fuelEnabled = true, initialFuel = 10_000, instructionCosts = InstructionCostTable { 1L })

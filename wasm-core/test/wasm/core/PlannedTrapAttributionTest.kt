@@ -7,9 +7,10 @@ import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.Br
 import io.heapy.kwasm.binary.Instr.F32Const
-import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.Load
+import io.heapy.kwasm.binary.Instr.LocalGet
+import io.heapy.kwasm.binary.Instr.LocalSet
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
@@ -186,7 +187,7 @@ class PlannedTrapAttributionTest {
                     I32Const(1),
                     I32Const(0),
                     Numeric(0x6D),
-                    FcIndex(0x21, 0),
+                    LocalSet(0),
                 ),
             ),
         )
@@ -208,10 +209,10 @@ class PlannedTrapAttributionTest {
                 trapPc = 2,
                 results = emptyList(),
                 body = listOf(
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     I32Const(0),
                     Numeric(0x6D),
-                    FcIndex(0x21, 0),
+                    LocalSet(0),
                     Br(0),
                 ),
             ),
@@ -223,7 +224,7 @@ class PlannedTrapAttributionTest {
                 setPlan = Fusion.encode(Fusion.OPERAND, 3),
                 planPc = 1,
                 trapPc = 2,
-                body = listOf(I32Const(1), FcIndex(0x20, 0), Numeric(0x6D)),
+                body = listOf(I32Const(1), LocalGet(0), Numeric(0x6D)),
             ),
         )
         addAll(
@@ -233,7 +234,7 @@ class PlannedTrapAttributionTest {
                 setPlan = Fusion.encode(Fusion.PAIR_SET, 4),
                 planPc = 0,
                 trapPc = 2,
-                body = listOf(FcIndex(0x20, 0), I32Const(0), Numeric(0x6D)),
+                body = listOf(LocalGet(0), I32Const(0), Numeric(0x6D)),
             ),
         )
         addAll(
@@ -245,7 +246,7 @@ class PlannedTrapAttributionTest {
                 trapPc = 4,
                 body = listOf(
                     I32Const(5),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     I32Const(0),
                     Numeric(0x6A),
                     Numeric(0x6D),
@@ -262,7 +263,7 @@ class PlannedTrapAttributionTest {
                 body = listOf(
                     I32Const(7),
                     I32Const(0),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     I32Const(1),
                     Numeric(0x6A),
                     Numeric(0x6C),
@@ -294,7 +295,7 @@ class PlannedTrapAttributionTest {
             planPc = planPc,
             trapPc = trapPc,
             results = emptyList(),
-            body = body + FcIndex(0x21, 0),
+            body = body + LocalSet(0),
         ),
     )
 
@@ -306,21 +307,21 @@ class PlannedTrapAttributionTest {
                 listOf(ValType.I32),
                 if (trapInSecondOperation) {
                     listOf(
-                        FcIndex(0x20, 0),
+                        LocalGet(0),
                         I32Const(2),
                         Numeric(0x6D),
                         I32Const(0),
                         Numeric(0x6D),
-                        FcIndex(0x21, 0),
+                        LocalSet(0),
                     )
                 } else {
                     listOf(
-                        FcIndex(0x20, 0),
+                        LocalGet(0),
                         I32Const(0),
                         Numeric(0x6D),
                         I32Const(1),
                         Numeric(0x6A),
-                        FcIndex(0x21, 0),
+                        LocalSet(0),
                     )
                 },
             )
@@ -334,7 +335,7 @@ class PlannedTrapAttributionTest {
             0,
             emptyList(),
             listOf(
-                FcIndex(0x20, 0),
+                LocalGet(0),
                 Load(0x28, align = 2, offset = 0uL),
                 Load(0x28, align = 2, offset = 0uL),
             ),

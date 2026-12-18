@@ -132,7 +132,7 @@ class GcEhExecutionTest {
                     LegacyTry(
                         blockType = BlockType.Single(ValType.I32),
                         body = listOf(
-                            FcIndex(0x20, 0),
+                            LocalGet(0),
                             I32Const(1),
                             Numeric(0x6A),
                             Drop(),
@@ -142,7 +142,7 @@ class GcEhExecutionTest {
                             LegacyCatch(
                                 tagIndex = 0,
                                 body = listOf(
-                                    FcIndex(0x20, 0),
+                                    LocalGet(0),
                                     I32Const(1),
                                     If(
                                         blockType = BlockType.Empty,
@@ -226,17 +226,17 @@ class GcEhExecutionTest {
                 listOf(source),
                 listOf(
                     Gc(0, firstIndex = 1),
-                    FcIndex(0x21, 0),
-                    FcIndex(0x20, 0),
+                    LocalSet(0),
+                    LocalGet(0),
                     Gc(20, targetType = cast),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     Gc(22, targetType = cast),
                     RefIsNull,
                     Block(
                         BlockType.TypeIndex(2),
                         listOf(
                             I32Const(7),
-                            FcIndex(0x20, 0),
+                            LocalGet(0),
                             Gc(24, depth = 0, sourceType = source, targetType = cast),
                             Drop(),
                             Drop(),
@@ -246,12 +246,12 @@ class GcEhExecutionTest {
                     ),
                     Drop(),
                     Gc(0, firstIndex = 0),
-                    FcIndex(0x21, 0),
+                    LocalSet(0),
                     Block(
                         BlockType.TypeIndex(3),
                         listOf(
                             I32Const(11),
-                            FcIndex(0x20, 0),
+                            LocalGet(0),
                             Gc(25, depth = 0, sourceType = source, targetType = cast),
                             Drop(),
                             Drop(),

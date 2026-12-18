@@ -69,6 +69,7 @@ private fun effects(opcode: Int): Int = when {
 
 internal fun Instr.requiresCallCheckpoint(): Boolean = effects(opcode) and CALL != 0
 private fun Instr.loweredEffects(): Int = when {
+    this is Instr.Bulk -> TRAP
     this is Instr.Gc && subOpcode !in 24..25 -> TRAP
     else -> effects(opcode)
 }
@@ -80,7 +81,7 @@ internal fun lower(instruction: Instr): IrInstruction {
     val effects = instruction.loweredEffects()
     if (effects and RUNTIME != 0) return IrInstruction(effects.toLong())
     val immediate = when (instruction) {
-        is Instr.FcIndex -> instruction.index
+        is Instr.Indexed -> instruction.index
         is Instr.I32Const -> instruction.value
         is Instr.F32Const -> instruction.value.toRawBits()
         is Instr.Call -> instruction.funcIndex
@@ -88,8 +89,8 @@ internal fun lower(instruction: Instr): IrInstruction {
         is Instr.BrIf -> instruction.depth
         is Instr.Drop -> instruction.n
         is Instr.RefFunc -> instruction.funcIndex
-        is Instr.MemorySizeAt -> instruction.memoryIndex
-        is Instr.MemoryGrowAt -> instruction.memoryIndex
+        is Instr.MemorySize -> instruction.memoryIndex
+        is Instr.MemoryGrow -> instruction.memoryIndex
         is Instr.Load -> return memoryWord(opcode, instruction.memoryIndex, instruction.offset)
         is Instr.Store -> return memoryWord(opcode, instruction.memoryIndex, instruction.offset)
         else -> 0

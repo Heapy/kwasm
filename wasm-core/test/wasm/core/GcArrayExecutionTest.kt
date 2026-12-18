@@ -29,7 +29,7 @@ class GcArrayExecutionTest {
                 val destType = RefType(HeapType.Index(0), nullable = true)
                 val srcType = RefType(HeapType.Index(source), nullable = true)
                 types += FuncType(listOf(destType, ValType.I32, srcType, ValType.I32, ValType.I32), emptyList())
-                functions += Function(2 + source, emptyList(), List(5) { FcIndex(0x20, it) } + Gc(17, 0, source))
+                functions += Function(2 + source, emptyList(), List(5) { LocalGet(it) } + Gc(17, 0, source))
             }
         }
         val instance = Instance(module)
@@ -109,7 +109,7 @@ class GcArrayExecutionTest {
         val init = opcode >= 18
         val params = if (init) listOf(array, ValType.I32, ValType.I32, ValType.I32) else listOf(ValType.I32, ValType.I32)
         types += FuncType(params, if (init) emptyList() else listOf(array))
-        functions += Function(1, emptyList(), List(params.size) { FcIndex(0x20, it) } + Gc(opcode, 0, 0))
+        functions += Function(1, emptyList(), List(params.size) { LocalGet(it) } + Gc(opcode, 0, 0))
         dataCount = 1
         dataSegments += DataSegment(DataMode.Passive, byteArrayOf(1, 2, 3, 4))
         elementSegments += ElementSegment(0, null, ElementMode.Passive(FuncRefType), listOf(listOf(RefNull(HeapType.Func))))

@@ -568,8 +568,8 @@ class ExecutionTest {
         val module = validatedModule {
             types += FuncType(listOf(ValType.F32), listOf(ValType.F32))
             types += FuncType(listOf(ValType.F64), listOf(ValType.F64))
-            functions += Function(0, emptyList(), listOf(FcIndex(0x20, 0), Numeric(0x8B)))
-            functions += Function(1, emptyList(), listOf(FcIndex(0x20, 0), Numeric(0x99)))
+            functions += Function(0, emptyList(), listOf(LocalGet(0), Numeric(0x8B)))
+            functions += Function(1, emptyList(), listOf(LocalGet(0), Numeric(0x99)))
             exports += Export("abs32", ExportDesc.Function(0))
             exports += Export("abs64", ExportDesc.Function(1))
         }
@@ -608,50 +608,48 @@ class ExecutionTest {
 
     @Test
     fun droppingASegmentTwiceKeepsItsEmptyStorageAndOtherSegmentsIntact(): Unit = runBlocking {
-        for (drop in listOf(DataDrop, FcIndex(0x09_FC, 0))) {
-            val module = validatedModule {
-                types += FuncType(emptyList(), emptyList())
-                memories += Memory(MemoryType(Limits(1u, 1u)))
-                dataSegments += DataSegment(DataMode.Passive, byteArrayOf(7))
-                dataSegments += DataSegment(DataMode.Passive, byteArrayOf(42))
-                dataCount = 2
-                elementSegments += ElementSegment(
-                    tableIndex = 0,
-                    offset = null,
-                    mode = ElementMode.Passive(FuncRefType),
-                    exprs = listOf(listOf(RefFunc(0))),
+        val module = validatedModule {
+            types += FuncType(emptyList(), emptyList())
+            memories += Memory(MemoryType(Limits(1u, 1u)))
+            dataSegments += DataSegment(DataMode.Passive, byteArrayOf(7))
+            dataSegments += DataSegment(DataMode.Passive, byteArrayOf(42))
+            dataCount = 2
+            elementSegments += ElementSegment(
+                tableIndex = 0,
+                offset = null,
+                mode = ElementMode.Passive(FuncRefType),
+                exprs = listOf(listOf(RefFunc(0))),
+            )
+            functions += Function(0, emptyList(), listOf(DataDrop(0), ElementDrop(0)))
+            exports += Export("drop", ExportDesc.Function(0))
+            for ((name, index, length) in listOf(Triple("first", 0, 1), Triple("empty", 0, 0), Triple("other", 1, 1))) {
+                functions += Function(
+                    0, emptyList(),
+                    listOf(I32Const(0), I32Const(0), I32Const(length), MemoryInit(index, 0)),
                 )
-                functions += Function(0, emptyList(), listOf(drop, FcIndex(0x0D_FC, 0)))
-                exports += Export("drop", ExportDesc.Function(0))
-                for ((name, index, length) in listOf(Triple("first", 0, 1), Triple("empty", 0, 0), Triple("other", 1, 1))) {
-                    functions += Function(
-                        0, emptyList(),
-                        listOf(I32Const(0), I32Const(0), I32Const(length), MemoryInit(index, 0)),
-                    )
-                    exports += Export(name, ExportDesc.Function(functions.lastIndex))
-                }
+                exports += Export(name, ExportDesc.Function(functions.lastIndex))
             }
-            for (config in dispatchConfigs()) {
-                val guest = Instance(Store(config), module, ResolvedImports())
-                guest.invoke("first")
-                assertEquals(7, guest.memories.single().loadByte(0))
-                assertEquals(1, guest.elementSegments.single().size)
-                guest.invoke("drop")
-                val data = guest.dataSegments.first()
-                val elements = guest.elementSegments.single()
-                assertEquals(0, data.rawInit.size)
-                assertEquals(0, elements.size)
-                guest.invoke("drop")
-                assertSame(data, guest.dataSegments.first())
-                assertSame(elements, guest.elementSegments.single())
-                guest.invoke("empty")
-                guest.invoke("other")
-                assertEquals(42, guest.memories.single().loadByte(0))
-                val failure = assertFailsWith<ExecutionTrap> { guest.invoke("first") }
-                assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, failure.kind)
-                assertEquals(42, guest.memories.single().loadByte(0))
-                assertEquals(1, module.dataSegments.first().rawInit.size)
-            }
+        }
+        for (config in dispatchConfigs()) {
+            val guest = Instance(Store(config), module, ResolvedImports())
+            guest.invoke("first")
+            assertEquals(7, guest.memories.single().loadByte(0))
+            assertEquals(1, guest.elementSegments.single().size)
+            guest.invoke("drop")
+            val data = guest.dataSegments.first()
+            val elements = guest.elementSegments.single()
+            assertEquals(0, data.rawInit.size)
+            assertEquals(0, elements.size)
+            guest.invoke("drop")
+            assertSame(data, guest.dataSegments.first())
+            assertSame(elements, guest.elementSegments.single())
+            guest.invoke("empty")
+            guest.invoke("other")
+            assertEquals(42, guest.memories.single().loadByte(0))
+            val failure = assertFailsWith<ExecutionTrap> { guest.invoke("first") }
+            assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, failure.kind)
+            assertEquals(42, guest.memories.single().loadByte(0))
+            assertEquals(1, module.dataSegments.first().rawInit.size)
         }
     }
 
@@ -683,7 +681,7 @@ class ExecutionTest {
                     I64Const(20),
                     I32Const(0x7F),
                     I64Const(3),
-                    MemoryFill(0, 0),
+                    MemoryFill(0),
                     I64Const(30),
                     I64Const(10),
                     I64Const(3),
@@ -725,16 +723,16 @@ class ExecutionTest {
                     I64Const(0),
                     RefNull(HeapType.Func),
                     I64Const(1),
-                    FcIndex(0x11FC, 0),
+                    TableFill(0),
                     I64Const(0),
                     I64Const(0),
                     I64Const(1),
-                    FcIndex(0x0EFC, 0, 0),
+                    TableCopy(0, 0),
                     RefNull(HeapType.Func),
                     I64Const(2),
-                    FcIndex(0x0FFC, 0),
+                    TableGrow(0),
                     Drop(),
-                    FcIndex(0x10FC, 0),
+                    TableSize(0),
                 ),
             )
             exports += Export("target", ExportDesc.Function(0))
@@ -773,7 +771,7 @@ class ExecutionTest {
                     I32Const(0),
                     I32Const(0),
                     I32Const(1),
-                    FcIndex(0x0CFC, 0, 0),
+                    TableInit(0, 0),
                     I32Const(1),
                 ),
             )
@@ -784,7 +782,7 @@ class ExecutionTest {
                     I32Const(0),
                     I32Const(0),
                     I32Const(1),
-                    FcIndex(0x0CFC, 1, 0),
+                    TableInit(1, 0),
                     I32Const(1),
                 ),
             )
@@ -1017,23 +1015,23 @@ class ExecutionTest {
                         Loop(
                             BlockType.Empty,
                             listOf(
-                                FcIndex(0x20, 0),
+                                LocalGet(0),
                                 Numeric(0x45),
                                 BrIf(1),
-                                FcIndex(0x20, 1),
+                                LocalGet(1),
                                 I32Const(1),
                                 Numeric(0x6A),
-                                FcIndex(0x21, 1),
-                                FcIndex(0x20, 0),
+                                LocalSet(1),
+                                LocalGet(0),
                                 I32Const(1),
                                 Numeric(0x6B),
-                                FcIndex(0x21, 0),
+                                LocalSet(0),
                                 Br(0),
                             ),
                         ),
                     ),
                 ),
-                FcIndex(0x20, 1),
+                LocalGet(1),
             ),
         )
         exports += Export("count", ExportDesc.Function(0))
@@ -1047,13 +1045,13 @@ class ExecutionTest {
             typeIndex = 0,
             locals = emptyList(),
             body = listOf(
-                FcIndex(0x20, 0),
+                LocalGet(0),
                 Numeric(0x45),
                 If(
                     BlockType.Single(ValType.I32),
                     thenBody = listOf(I32Const(0)),
                     elseBody = listOf(
-                        FcIndex(0x20, 0),
+                        LocalGet(0),
                         I32Const(1),
                         Numeric(0x6B),
                         recurse,

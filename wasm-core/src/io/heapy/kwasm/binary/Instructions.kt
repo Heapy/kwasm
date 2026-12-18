@@ -121,18 +121,71 @@ public sealed class Instr {
         public constructor(opcode: Int, align: Int, offset: UInt, memoryIndex: Int = 0) :
             this(opcode, align, offset.toULong(), memoryIndex)
     }
-    public object MemorySize : Instr() { override val opcode: Int = 0x3F }
-    public object MemoryGrow : Instr() { override val opcode: Int = 0x40 }
-    public data class MemorySizeAt(public val memoryIndex: Int) : Instr() {
-        override val opcode: Int = 0x3F
+    public data class MemorySize(public val memoryIndex: Int = 0) : Instr() {
+        override val opcode: Int get() = 0x3F
     }
-    public data class MemoryGrowAt(public val memoryIndex: Int) : Instr() {
-        override val opcode: Int = 0x40
+    public data class MemoryGrow(public val memoryIndex: Int = 0) : Instr() {
+        override val opcode: Int get() = 0x40
     }
-    public data class MemoryFill(public val dstIndex: Int, public val srcIndex: Int) : Instr() { override val opcode: Int = 0x0B_FC }
-    public data class MemoryCopy(public val dstIndex: Int, public val srcIndex: Int) : Instr() { override val opcode: Int = 0x0A_FC }
-    public data class MemoryInit(public val dataSegment: Int, public val memIndex: Int) : Instr() { override val opcode: Int = 0x08_FC }
-    public object DataDrop : Instr() { override val opcode: Int = 0x09_FC }
+
+    /** Single-index variable and table accesses. */
+    public sealed class Indexed : Instr() {
+        public abstract val index: Int
+    }
+    public data class LocalGet(override val index: Int) : Indexed() {
+        override val opcode: Int get() = 0x20
+    }
+    public data class LocalSet(override val index: Int) : Indexed() {
+        override val opcode: Int get() = 0x21
+    }
+    public data class LocalTee(override val index: Int) : Indexed() {
+        override val opcode: Int get() = 0x22
+    }
+    public data class GlobalGet(override val index: Int) : Indexed() {
+        override val opcode: Int get() = 0x23
+    }
+    public data class GlobalSet(override val index: Int) : Indexed() {
+        override val opcode: Int get() = 0x24
+    }
+    public data class TableGet(override val index: Int) : Indexed() {
+        override val opcode: Int get() = 0x25
+    }
+    public data class TableSet(override val index: Int) : Indexed() {
+        override val opcode: Int get() = 0x26
+    }
+
+    /** FC-prefixed memory, data, table and element operations. */
+    public sealed class Bulk : Instr()
+    public data class MemoryInit(public val dataSegment: Int, public val memoryIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x08_FC
+    }
+    public data class DataDrop(public val dataSegment: Int) : Bulk() {
+        override val opcode: Int get() = 0x09_FC
+    }
+    public data class MemoryCopy(public val dstIndex: Int, public val srcIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x0A_FC
+    }
+    public data class MemoryFill(public val memoryIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x0B_FC
+    }
+    public data class TableInit(public val elementIndex: Int, public val tableIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x0C_FC
+    }
+    public data class ElementDrop(public val elementIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x0D_FC
+    }
+    public data class TableCopy(public val dstIndex: Int, public val srcIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x0E_FC
+    }
+    public data class TableGrow(public val tableIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x0F_FC
+    }
+    public data class TableSize(public val tableIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x10_FC
+    }
+    public data class TableFill(public val tableIndex: Int) : Bulk() {
+        override val opcode: Int get() = 0x11_FC
+    }
 
     /** Scalar operations, including the eight FC-prefixed saturating conversions. */
     public class Numeric internal constructor(
@@ -149,13 +202,6 @@ public sealed class Instr {
                 requireNotNull(numericOperator(opcode)) { "unknown numeric opcode 0x${opcode.toString(16)}" }
         }
     }
-
-    // Custom catch-all for FC-prefixed instructions with a single index immediate.
-    public data class FcIndex(
-        public override val opcode: Int,
-        public val index: Int,
-        public val second: Int = 0,
-    ) : Instr()
 
     /**
      * Instruction in the 0xFB GC opcode space. The immediate fields are named

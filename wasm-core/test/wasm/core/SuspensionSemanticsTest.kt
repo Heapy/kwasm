@@ -10,9 +10,9 @@ import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.Instr.Br
 import io.heapy.kwasm.binary.Instr.Call
-import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.If
+import io.heapy.kwasm.binary.Instr.LocalGet
 import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Nop
 import io.heapy.kwasm.binary.Instr.Numeric
@@ -581,18 +581,18 @@ class SuspensionSemanticsTest {
             typeIndex = 0,
             locals = emptyList(),
             body = listOf(
-                FcIndex(0x20, 0),
+                LocalGet(0),
                 I32Const(2),
                 Numeric(0x48),
                 If(
                     BlockType.Single(ValType.I32),
-                    thenBody = listOf(FcIndex(0x20, 0)),
+                    thenBody = listOf(LocalGet(0)),
                     elseBody = listOf(
-                        FcIndex(0x20, 0),
+                        LocalGet(0),
                         I32Const(1),
                         Numeric(0x6B),
                         Call(0),
-                        FcIndex(0x20, 0),
+                        LocalGet(0),
                         I32Const(2),
                         Numeric(0x6B),
                         Call(0),

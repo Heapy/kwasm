@@ -28,15 +28,15 @@ class StackMapTest {
         types += FuncType(listOf(ValType.I32), listOf(ValType.I64))
         types += FuncType(emptyList(), emptyList())
         val inner = Instr.Block(BlockType.Single(ValType.F64), listOf(
-            Instr.F64Const(3.0), Instr.FcIndex(0x20, 0), Instr.BrIf(0),
+            Instr.F64Const(3.0), Instr.LocalGet(0), Instr.BrIf(0),
         ))
         val loop = Instr.Loop(BlockType.TypeIndex(0), listOf(
-            Instr.FcIndex(0x20, 0), Instr.BrIf(0), Instr.Numeric(0xAC), inner, Instr.Drop(),
+            Instr.LocalGet(0), Instr.BrIf(0), Instr.Numeric(0xAC), inner, Instr.Drop(),
         ))
         functions += Function(0, listOf(ValType.I64, reference), listOf(
-            Instr.I32Const(1), Instr.Gc(28), Instr.FcIndex(0x21, 2),
-            Instr.F32Const(2f), Instr.FcIndex(0x20, 0), loop,
-            Instr.FcIndex(0x21, 1), Instr.Drop(), Instr.FcIndex(0x20, 1),
+            Instr.I32Const(1), Instr.Gc(28), Instr.LocalSet(2),
+            Instr.F32Const(2f), Instr.LocalGet(0), loop,
+            Instr.LocalSet(1), Instr.Drop(), Instr.LocalGet(1),
         ))
         functions += Function(1, emptyList(), listOf(Instr.Unreachable, Instr.Nop))
     }.build(ByteArray(0)).also(ModuleValidator::validate)

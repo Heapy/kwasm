@@ -579,10 +579,7 @@ private class Validator(
                     requireDeclaredFunctionRef(instruction.funcIndex, "$location instruction $instructionIndex")
                     stack.add(RefType(HeapType.Index(typeIndex), nullable = false))
                 }
-                is FcIndex -> {
-                    if (instruction.opcode != 0x23) {
-                        invalid("$location contains non-constant instruction 0x${instruction.opcode.toString(16)}")
-                    }
+                is GlobalGet -> {
                     if (instruction.index < 0 || instruction.index >= availableGlobalCount) {
                         invalid("$location global.get index ${instruction.index} is not an available preceding global")
                     }
@@ -821,9 +818,9 @@ private class Validator(
         is CallIndirect, is ReturnCallIndirect -> 3L
         is CallRef, is ReturnCallRef -> 2L
         is SelectT -> 2L + instruction.types.size
-        is FcIndex -> 3L
+        is Indexed -> 3L
         is Load, is StoreInstruction -> 3L
-        is MemoryInit, is MemoryCopy, is MemoryFill -> 4L
+        is Bulk -> 4L
         is RawImmediate -> 2L + instruction.rawImmediates.size + instruction.rawBytes.size
         else -> 1L
     }
@@ -1005,29 +1002,18 @@ private class Validator(
 
                 is Load -> validateLoad(instruction, instructionIndex)
                 is StoreInstruction -> validateStore(instruction, instructionIndex)
-                MemorySize -> push(memoryIndexType(0, instructionIndex))
-                is MemorySizeAt -> push(memoryIndexType(instruction.memoryIndex, instructionIndex))
-                MemoryGrow -> {
-                    val addressType = memoryIndexType(0, instructionIndex)
-                    applySignature(listOf(addressType), listOf(addressType))
+                is MemorySize -> push(memoryIndexType(instruction.memoryIndex, instructionIndex))
+                is MemoryGrow -> {
+                    val address = memoryIndexType(instruction.memoryIndex, instructionIndex)
+                    pop(address)
+                    push(address)
                 }
-                is MemoryGrowAt -> {
-                    val addressType = memoryIndexType(instruction.memoryIndex, instructionIndex)
-                    applySignature(listOf(addressType), listOf(addressType))
-                }
-                is MemoryFill -> validateMemoryFill(instruction, instructionIndex)
-                is MemoryCopy -> validateMemoryCopy(instruction, instructionIndex)
-                is MemoryInit -> validateMemoryInit(instruction, instructionIndex)
-                DataDrop -> {
-                    requireDataCount(instructionIndex)
-                    owner.requireIndex(0, module.dataSegments.size, "data.drop data segment")
-                }
-
+                is Bulk -> validateBulk(instruction, instructionIndex)
+                is Indexed -> validateIndexed(instruction, instructionIndex)
                 is Numeric -> {
                     repeat(instruction.arity) { pop(instruction.input) }
                     push(instruction.result)
                 }
-                is FcIndex -> validateFcIndex(instruction, instructionIndex)
                 is RawImmediate -> when (instruction.opcode) {
                     0xFD -> throw UnsupportedFeature("simd", instructionLocation(instructionIndex))
                     0xFE -> throw UnsupportedFeature("threads", instructionLocation(instructionIndex))
@@ -1685,7 +1671,7 @@ private class Validator(
         }
 
         private fun validateMemoryFill(instruction: MemoryFill, instructionIndex: Int) {
-            val address = memoryIndexType(instruction.dstIndex, instructionIndex)
+            val address = memoryIndexType(instruction.memoryIndex, instructionIndex)
             applySignature(listOf(address, ValType.I32, address), emptyList())
         }
 
@@ -1698,57 +1684,63 @@ private class Validator(
         private fun validateMemoryInit(instruction: MemoryInit, instructionIndex: Int) {
             requireDataCount(instructionIndex)
             owner.requireIndex(instruction.dataSegment, module.dataSegments.size, "memory.init data segment")
-            val address = memoryIndexType(instruction.memIndex, instructionIndex)
+            val address = memoryIndexType(instruction.memoryIndex, instructionIndex)
             applySignature(listOf(address, ValType.I32, ValType.I32), emptyList())
         }
 
-        private fun validateFcIndex(instruction: FcIndex, instructionIndex: Int) {
-            when (instruction.opcode) {
-                0x20 -> push(localType(instruction.index, instructionIndex, requireInitialized = true))
-                0x21 -> {
+        private fun validateIndexed(instruction: Indexed, instructionIndex: Int) {
+            when (instruction) {
+                is LocalGet -> push(localType(instruction.index, instructionIndex, requireInitialized = true))
+                is LocalSet -> {
                     pop(localType(instruction.index, instructionIndex, requireInitialized = false))
                     initializeLocal(instruction.index)
                 }
-                0x22 -> {
+                is LocalTee -> {
                     val type = localType(instruction.index, instructionIndex, requireInitialized = false)
                     pop(type)
                     push(type)
                     initializeLocal(instruction.index)
                 }
-                0x23 -> push(owner.globalType(instruction.index, instructionLocation(instructionIndex)).type)
-                0x24 -> {
+                is GlobalGet -> push(owner.globalType(instruction.index, instructionLocation(instructionIndex)).type)
+                is GlobalSet -> {
                     val global = owner.globalType(instruction.index, instructionLocation(instructionIndex))
                     if (global.mutability != Mutability.VAR) {
                         invalidInstruction("global.set targets immutable global ${instruction.index}", instructionIndex)
                     }
                     pop(global.type)
                 }
-                0x25 -> {
+                is TableGet -> {
                     val table = owner.tableType(instruction.index, instructionLocation(instructionIndex))
                     pop(owner.indexValueType(table.limits.indexType))
                     push(table.element)
                 }
-                0x26 -> {
+                is TableSet -> {
                     val table = owner.tableType(instruction.index, instructionLocation(instructionIndex))
                     pop(table.element)
                     pop(owner.indexValueType(table.limits.indexType))
                 }
+            }
+        }
 
-                0x09FC -> {
+        private fun validateBulk(instruction: Bulk, instructionIndex: Int) {
+            when (instruction) {
+                is MemoryInit -> validateMemoryInit(instruction, instructionIndex)
+                is DataDrop -> {
                     requireDataCount(instructionIndex)
-                    owner.requireIndex(instruction.index, module.dataSegments.size, "data.drop data segment")
+                    owner.requireIndex(instruction.dataSegment, module.dataSegments.size, "data.drop data segment")
                 }
-                0x0CFC -> validateTableInit(instruction.index, instruction.second, instructionIndex)
-                0x0DFC -> owner.requireIndex(instruction.index, module.elementSegments.size, "elem.drop element segment")
-                0x0EFC -> validateTableCopy(instruction.index, instruction.second, instructionIndex)
-                0x0FFC -> validateTableGrow(instruction.index, instructionIndex)
-                0x10FC -> {
-                    val table = owner.tableType(instruction.index, instructionLocation(instructionIndex))
+                is MemoryCopy -> validateMemoryCopy(instruction, instructionIndex)
+                is MemoryFill -> validateMemoryFill(instruction, instructionIndex)
+                is TableInit -> validateTableInit(instruction.elementIndex, instruction.tableIndex, instructionIndex)
+                is ElementDrop ->
+                    owner.requireIndex(instruction.elementIndex, module.elementSegments.size, "elem.drop element segment")
+                is TableCopy -> validateTableCopy(instruction.dstIndex, instruction.srcIndex, instructionIndex)
+                is TableGrow -> validateTableGrow(instruction.tableIndex, instructionIndex)
+                is TableSize -> {
+                    val table = owner.tableType(instruction.tableIndex, instructionLocation(instructionIndex))
                     push(owner.indexValueType(table.limits.indexType))
                 }
-                0x11FC -> validateTableFill(instruction.index, instructionIndex)
-                0xFB -> throw UnsupportedFeature("gc", instructionLocation(instructionIndex))
-                else -> invalidInstruction("unknown indexed opcode 0x${instruction.opcode.toString(16)}", instructionIndex)
+                is TableFill -> validateTableFill(instruction.tableIndex, instructionIndex)
             }
         }
 

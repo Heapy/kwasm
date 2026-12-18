@@ -50,7 +50,7 @@ class HostValueIsolationTest {
             types += FuncType(listOf(ValType.V128), listOf(ValType.V128))
             imports += Import("m", "observe", ImportDesc.Function(0))
             functions += Function(1, emptyList(), listOf(
-                Instr.FcIndex(0x20, 0), Instr.Call(0), Instr.FcIndex(0x20, 0),
+                Instr.LocalGet(0), Instr.Call(0), Instr.LocalGet(0),
             ))
             exports += Export("run", ExportDesc.Function(1))
         }

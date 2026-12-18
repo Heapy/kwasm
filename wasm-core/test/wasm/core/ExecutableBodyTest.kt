@@ -31,7 +31,7 @@ class ExecutableBodyTest {
             Instr.I32Const(Int.MIN_VALUE), Instr.F32Const(nan), Instr.BrIf(4), Instr.Call(91),
             Instr.Load(0x28, 2, UInt.MAX_VALUE, 4095), Instr.Store(0x38, 2, 0x80000000u, 32),
             Instr.Numeric(0x6C), Instr.Numeric(0x6D), Instr.RefAsNonNull,
-            Instr.Gc(0), Instr.FcIndex(0x0FFC, 0), Instr.Numeric(0x07FC),
+            Instr.Gc(0), Instr.TableGrow(0), Instr.Numeric(0x07FC),
         ))
         val ir = ExecutableBody(source)
         assertEquals(source.size, ir.size)
@@ -55,7 +55,8 @@ class ExecutableBodyTest {
         assertTrue(ir[9].mayTrap)
         assertTrue(lower(Instr.Gc(24)).needsRuntime)
         assertTrue(lower(Instr.Gc(25)).needsRuntime)
-        assertTrue(ir[10].needsRuntime)
+        assertFalse(ir[10].needsRuntime)
+        assertTrue(ir[10].mayTrap)
         assertFalse(ir[11].needsRuntime)
     }
 
@@ -99,7 +100,7 @@ class ExecutableBodyTest {
     }
 
     @Test
-    fun referenceAndMemoryOperationsAcrossRuntimeExitsConsumeEachSourceInstructionOnce(): Unit = runBlocking {
+    fun bulkMemoryOperationsConsumeEachSourceInstructionOnce(): Unit = runBlocking {
         val body = listOf(
             Instr.RefNull(HeapType.Extern), Instr.RefIsNull, Instr.Drop(),
             Instr.I32Const(8), Instr.I32Const(42), Instr.Store(0x36, 2, 8u, 1),
@@ -111,6 +112,7 @@ class ExecutableBodyTest {
             types += FuncType(emptyList(), listOf(ValType.I32))
             functions += Function(0, emptyList(), body)
         }.build(ByteArray(0)).also(ModuleValidator::validate)
+        assertFalse(lower(body[9]).needsRuntime)
         for (config in dispatchModes) {
             val store = Store(config)
             try {
@@ -120,6 +122,29 @@ class ExecutableBodyTest {
             } finally {
                 store.cancel()
             }
+        }
+    }
+
+    @Test
+    fun failedBulkCopyPublishesItsOwnPcAndLeavesTheDestinationIntact(): Unit = runBlocking {
+        val body = listOf(
+            Instr.I32Const(0), Instr.I32Const(65_535), Instr.I32Const(2), Instr.MemoryCopy(0, 1),
+            Instr.I32Const(1), Instr.Drop(),
+        )
+        val module = ModuleBuilder().apply {
+            repeat(2) { memories += Memory(MemoryType(Limits(1u, null))) }
+            types += FuncType(emptyList(), emptyList())
+            functions += Function(0, emptyList(), body)
+        }.build(ByteArray(0)).also(ModuleValidator::validate)
+        for (config in dispatchModes) {
+            val store = Store(config)
+            val guest = Instance(store, module, ResolvedImports())
+            guest.memories[0].store(0L, byteArrayOf(42))
+            val failure = assertFailsWith<WasmTrap> { guest.invokeFunction(0) }
+            assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, failure.kind)
+            assertEquals(3, failure.guestStack.single().instructionIndex)
+            assertEquals(config.initialFuel - 4, store.fuel)
+            assertEquals(42, guest.memories[0].loadByte(0))
         }
     }
 

@@ -193,11 +193,11 @@ class ValidatorTest {
                 listOf(baseRef),
                 listOf(
                     Gc(0, firstIndex = 1),
-                    FcIndex(0x21, 0),
-                    FcIndex(0x20, 0),
+                    LocalSet(0),
+                    LocalGet(0),
                     Gc(20, targetType = derivedRef),
                     Drop(),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     Gc(22, targetType = derivedRef),
                     Drop(),
                     RefNull(HeapType.None),
@@ -468,7 +468,7 @@ class ValidatorTest {
             )
             globals += Global(
                 GlobalType(ValType.I32, Mutability.CONST),
-                listOf(FcIndex(0x23, 0)),
+                listOf(GlobalGet(0)),
             )
         }
         assertFailsWith<InvalidModule> { ModuleValidator.validate(mutableImportedGlobalGet) }
@@ -483,7 +483,7 @@ class ValidatorTest {
 
         val precedingImmutableGlobal = module {
             globals += Global(GlobalType(ValType.I32, Mutability.CONST), listOf(I32Const(1)))
-            globals += Global(GlobalType(ValType.I32, Mutability.CONST), listOf(FcIndex(0x23, 0)))
+            globals += Global(GlobalType(ValType.I32, Mutability.CONST), listOf(GlobalGet(0)))
         }
         ModuleValidator.validate(precedingImmutableGlobal)
     }
@@ -512,11 +512,11 @@ class ValidatorTest {
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Any, nullable = true), Mutability.CONST),
-                listOf(FcIndex(0x23, 0), Gc(26)),
+                listOf(GlobalGet(0), Gc(26)),
             )
             globals += Global(
                 GlobalType(nullableExtern, Mutability.CONST),
-                listOf(FcIndex(0x23, 1), Gc(27)),
+                listOf(GlobalGet(1), Gc(27)),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.I31, nullable = false), Mutability.CONST),
@@ -524,7 +524,7 @@ class ValidatorTest {
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Index(0), nullable = false), Mutability.CONST),
-                listOf(I32Const(0x123), FcIndex(0x23, 0), Gc(0, firstIndex = 0)),
+                listOf(I32Const(0x123), GlobalGet(0), Gc(0, firstIndex = 0)),
             )
             globals += Global(
                 GlobalType(RefType(HeapType.Index(1), nullable = false), Mutability.CONST),
@@ -690,7 +690,7 @@ class ValidatorTest {
                     I32Const(0),
                     I64Const(0),
                     I32Const(0),
-                    FcIndex(0x0EFC, 0, 1),
+                    TableCopy(0, 1),
                 ),
             )
         }
@@ -711,10 +711,10 @@ class ValidatorTest {
                     I64Const(0),
                     Load(0x28, 2, 0uL, memoryIndex = 1),
                     Drop(),
-                    MemorySizeAt(1),
+                    MemorySize(1),
                     Drop(),
                     I64Const(0),
-                    MemoryGrowAt(1),
+                    MemoryGrow(1),
                     Drop(),
                 ),
             )
@@ -756,8 +756,8 @@ class ValidatorTest {
                 0,
                 emptyList(),
                 listOf(
-                    I32Const(0), I32Const(0), I32Const(0), FcIndex(0x0CFC, 0, 0),
-                    I32Const(0), I32Const(0), I32Const(0), FcIndex(0x0CFC, 1, 0),
+                    I32Const(0), I32Const(0), I32Const(0), TableInit(0, 0),
+                    I32Const(0), I32Const(0), I32Const(0), TableInit(1, 0),
                 ),
             )
         }
@@ -796,7 +796,7 @@ class ValidatorTest {
         val nonNullFuncRef = RefType(HeapType.Func, nullable = false)
         val uninitialized = module {
             types += FuncType(emptyList(), emptyList())
-            functions += Function(0, listOf(nonNullFuncRef), listOf(FcIndex(0x20, 0), Drop()))
+            functions += Function(0, listOf(nonNullFuncRef), listOf(LocalGet(0), Drop()))
         }
         assertFailsWith<InvalidModule> { ModuleValidator.validate(uninitialized) }
 
@@ -805,7 +805,7 @@ class ValidatorTest {
             functions += Function(
                 0,
                 listOf(nonNullFuncRef),
-                listOf(RefFunc(0), FcIndex(0x21, 0), FcIndex(0x20, 0), Drop()),
+                listOf(RefFunc(0), LocalSet(0), LocalGet(0), Drop()),
             )
             exports += Export("self", ExportDesc.Function(0))
         }
@@ -819,9 +819,9 @@ class ValidatorTest {
                 listOf(
                     Block(
                         BlockType.Empty,
-                        listOf(Br(0), RefFunc(0), FcIndex(0x21, 0)),
+                        listOf(Br(0), RefFunc(0), LocalSet(0)),
                     ),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     Drop(),
                 ),
             )
@@ -838,10 +838,10 @@ class ValidatorTest {
                     I32Const(1),
                     If(
                         BlockType.Empty,
-                        listOf(RefFunc(0), FcIndex(0x21, 0)),
-                        listOf(RefFunc(0), FcIndex(0x21, 0)),
+                        listOf(RefFunc(0), LocalSet(0)),
+                        listOf(RefFunc(0), LocalSet(0)),
                     ),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     Drop(),
                 ),
             )
@@ -857,9 +857,9 @@ class ValidatorTest {
                 listOf(
                     Block(
                         BlockType.Empty,
-                        listOf(RefFunc(0), FcIndex(0x21, 0)),
+                        listOf(RefFunc(0), LocalSet(0)),
                     ),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     Drop(),
                 ),
             )
@@ -874,8 +874,8 @@ class ValidatorTest {
                 listOf(nonNullFuncRef),
                 listOf(
                     I32Const(1),
-                    If(BlockType.Empty, listOf(RefFunc(0), FcIndex(0x21, 0)), emptyList()),
-                    FcIndex(0x20, 0),
+                    If(BlockType.Empty, listOf(RefFunc(0), LocalSet(0)), emptyList()),
+                    LocalGet(0),
                     Drop(),
                 ),
             )
@@ -886,7 +886,7 @@ class ValidatorTest {
 
     @Test
     fun nonNullLocalReadsNeedAnAssignmentEvenAfterUnreachableInstructions() {
-        val read = listOf(FcIndex(0x20, 0), Drop())
+        val read = listOf(LocalGet(0), Drop())
         for (prefix in listOf(
             Unreachable,
             Return,
@@ -900,14 +900,14 @@ class ValidatorTest {
         }
         // Unreachable code can still assign the local. The polymorphic
         // operand stack supplies the value consumed by local.set.
-        ModuleValidator.validate(withNonNullLocal(listOf(Unreachable, FcIndex(0x21, 0)) + read))
-        ModuleValidator.validate(withNonNullLocal(listOf(Unreachable, FcIndex(0x22, 0), Drop()) + read))
+        ModuleValidator.validate(withNonNullLocal(listOf(Unreachable, LocalSet(0)) + read))
+        ModuleValidator.validate(withNonNullLocal(listOf(Unreachable, LocalTee(0), Drop()) + read))
     }
 
     @Test
     fun catchTargetsCannotMakeAnUninitializedReadValid() {
-        val read = listOf(FcIndex(0x20, 0), Drop())
-        val write = listOf(RefFunc(0), FcIndex(0x21, 0))
+        val read = listOf(LocalGet(0), Drop())
+        val write = listOf(RefFunc(0), LocalSet(0))
         for (clause in listOf(CatchClause.All(0, false), CatchClause.Tagged(0, 0, false))) {
             val handler = TryTable(BlockType.Empty, listOf(clause), listOf(Throw(0)))
             val caught = Block(BlockType.Empty, listOf(handler))
@@ -929,21 +929,21 @@ class ValidatorTest {
     @Test
     fun nestedControlOnlyRollsBackNewLocalInitializations() {
         val ref = RefType(HeapType.Func, nullable = false)
-        val readOuter = listOf(FcIndex(0x20, 1), Drop())
-        val readInner = listOf(FcIndex(0x20, 2), Drop())
-        val writeInner = listOf(FcIndex(0x20, 0), FcIndex(0x22, 2), Drop())
+        val readOuter = listOf(LocalGet(1), Drop())
+        val readInner = listOf(LocalGet(2), Drop())
+        val writeInner = listOf(LocalGet(0), LocalTee(2), Drop())
         fun withBody(body: List<Instr>): Module = module {
             types += FuncType(listOf(ref), emptyList())
             functions += Function(
                 typeIndex = 0,
                 locals = listOf(ref, ref),
-                body = listOf(FcIndex(0x20, 0), FcIndex(0x21, 1)) + body,
+                body = listOf(LocalGet(0), LocalSet(1)) + body,
             )
         }
 
         val block = Block(
             BlockType.Empty,
-            listOf(FcIndex(0x20, 0), FcIndex(0x21, 1)) +
+            listOf(LocalGet(0), LocalSet(1)) +
                 writeInner + writeInner + readInner + listOf(Br(0)),
         )
         ModuleValidator.validate(withBody(listOf(block) + readOuter))
@@ -1086,7 +1086,7 @@ class ValidatorTest {
                 locals = listOf(nonNullFuncRef),
                 body = listOf(
                     Block(BlockType.Empty, listOf(Return)),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     Drop(),
                 ),
             )
@@ -1106,7 +1106,7 @@ class ValidatorTest {
             functions += Function(
                 typeIndex = 2,
                 locals = emptyList(),
-                body = listOf(FcIndex(0x20, 0)),
+                body = listOf(LocalGet(0)),
             )
         }
 

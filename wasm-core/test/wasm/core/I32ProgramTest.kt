@@ -12,9 +12,11 @@ import io.heapy.kwasm.binary.Instr.Br
 import io.heapy.kwasm.binary.Instr.BrIf
 import io.heapy.kwasm.binary.Instr.BrTable
 import io.heapy.kwasm.binary.Instr.Call
-import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.If
+import io.heapy.kwasm.binary.Instr.LocalGet
+import io.heapy.kwasm.binary.Instr.LocalSet
+import io.heapy.kwasm.binary.Instr.LocalTee
 import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Limits
@@ -86,7 +88,7 @@ class I32ProgramTest {
                             get(0), get(1), Numeric(opcode), set(2),
                             get(1), I32Const(Int.MIN_VALUE), Numeric(opcode), set(1),
                             I32Const(-2), get(0), Numeric(opcode), get(2), Numeric(0x73),
-                            get(1), Numeric(0x73), FcIndex(0x22, 0), Numeric(0x45),
+                            get(1), Numeric(0x73), LocalTee(0), Numeric(0x45),
                             get(0), get(1), Numeric(opcode), get(2), Instr.Select, set(0),
                         ),
                     ),
@@ -332,7 +334,7 @@ class I32ProgramTest {
             body = listOf(Loop(
                 BlockType.Single(ValType.I32),
                 listOf(get(0), I32Const(8), Numeric(0x76)) +
-                    (if (tee) listOf(FcIndex(0x22, 1)) else emptyList()) +
+                    (if (tee) listOf(LocalTee(1)) else emptyList()) +
                     listOf(I32Const(0x7f), Numeric(0x71)) +
                     (if (tee) listOf(get(1), Numeric(0x6b)) else listOf(set(1), get(1))),
             )),
@@ -1404,7 +1406,7 @@ class I32ProgramTest {
                 get(0),
             ),
         )
-        val tee = instance(countdown(listOf(FcIndex(0x22, 0), BrIf(0))))
+        val tee = instance(countdown(listOf(LocalTee(0), BrIf(0))))
         val direct = countdown(listOf(set(0), get(0), BrIf(0)))
         val inverted = countdown(listOf(set(0), get(0), Numeric(0x45), BrIf(0)))
         assertEquals(listOf(Value.I32(0)), tee.run(7))
@@ -1464,7 +1466,7 @@ class I32ProgramTest {
             listOf(I32Const(12), Instr.Load(0x2d, 0, 0u)) to 91,
         )
         for ((producer, expected) in producers) {
-            val loop = producer + listOf(FcIndex(0x22, 0), BrIf(0))
+            val loop = producer + listOf(LocalTee(0), BrIf(0))
             val module = module(
                 parameters = 1,
                 pages = 1u,
@@ -1509,7 +1511,7 @@ class I32ProgramTest {
             body = listOf(
                 Loop(BlockType.Empty, listOf(
                     get(1), get(0), Numeric(0x6a), set(1),
-                    get(0), I32Const(1), Numeric(0x6b), FcIndex(0x22, 0), BrIf(0),
+                    get(0), I32Const(1), Numeric(0x6b), LocalTee(0), BrIf(0),
                 )),
                 get(1), get(0), Numeric(0x6a),
             ),
@@ -1534,7 +1536,7 @@ class I32ProgramTest {
             listOf(get(0)),
             listOf(get(0), Numeric(0x45)),
             listOf(get(0), I32Const(0), Numeric(0x47)),
-            listOf(get(0), I32Const(1), Numeric(0x6a), FcIndex(0x22, 1)),
+            listOf(get(0), I32Const(1), Numeric(0x6a), LocalTee(1)),
         )) {
             val loop = listOf(I32Const(40)) + condition + listOf(BrIf(1), set(1), I32Const(0), BrIf(0))
             val module = module(
@@ -1570,7 +1572,7 @@ class I32ProgramTest {
                     Instr.Nop,
                     Loop(BlockType.Empty, listOf(
                         get(1), I32Const(1), Numeric(0x6a), set(1),
-                        get(0), I32Const(1), Numeric(0x6b), FcIndex(0x22, 0), BrIf(1),
+                        get(0), I32Const(1), Numeric(0x6b), LocalTee(0), BrIf(1),
                     )),
                 )),
                 get(1),
@@ -1652,14 +1654,14 @@ class I32ProgramTest {
                         listOf(operand(), operand(), operation()),
                         listOf(operand()),
                     )
-                    else -> body += listOf(FcIndex(0x22, dest), get(dest), operation())
+                    else -> body += listOf(LocalTee(dest), get(dest), operation())
                 }
                 body += set(dest)
                 val address = I32Const(random.nextInt(60))
                 body += listOf(address, get(dest), Instr.Store(0x36, 0, 0u))
                 body += listOf(address, Instr.Load(0x2e, 0, 1u), set(random.nextInt(1, 5)))
             }
-            body += listOf(get(0), I32Const(1), Numeric(0x6b), FcIndex(0x22, 0), BrIf(0))
+            body += listOf(get(0), I32Const(1), Numeric(0x6b), LocalTee(0), BrIf(0))
             val module = module(
                 parameters = 3, locals = 2, pages = 1u,
                 body = listOf(Loop(BlockType.Empty, body), get(1), get(2), Numeric(0x73)),
@@ -1739,8 +1741,8 @@ class I32ProgramTest {
         val HEADER = byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
     }
 
-    private fun get(index: Int) = FcIndex(0x20, index)
-    private fun set(index: Int) = FcIndex(0x21, index)
+    private fun get(index: Int) = LocalGet(index)
+    private fun set(index: Int) = LocalSet(index)
     private suspend fun Instance.run(vararg arguments: Int): List<Value> =
         invoke("run", arguments.map { Value.I32(it) })
 }

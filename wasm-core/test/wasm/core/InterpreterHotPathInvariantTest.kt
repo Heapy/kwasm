@@ -13,9 +13,11 @@ import io.heapy.kwasm.binary.Instr.Block
 import io.heapy.kwasm.binary.Instr.Br
 import io.heapy.kwasm.binary.Instr.BrIf
 import io.heapy.kwasm.binary.Instr.Call
-import io.heapy.kwasm.binary.Instr.FcIndex
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.I64Const
+import io.heapy.kwasm.binary.Instr.LocalGet
+import io.heapy.kwasm.binary.Instr.LocalSet
+import io.heapy.kwasm.binary.Instr.LocalTee
 import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Module
@@ -269,19 +271,19 @@ class InterpreterHotPathInvariantTest {
     @Test
     fun plannerFusesTheFixtureComparisonBranchShapesOnly() {
         val fibShape = listOf<Instr>(
-            FcIndex(0x20, 0),
+            LocalGet(0),
             I32Const(2),
             Numeric(0x48),
             BrIf(0),
         )
         val loopLimitShape = listOf<Instr>(
-            FcIndex(0x20, 0),
-            FcIndex(0x20, 1),
+            LocalGet(0),
+            LocalGet(1),
             Numeric(0x4F),
             BrIf(1),
         )
         val arithmeticShape = listOf<Instr>(
-            FcIndex(0x20, 0),
+            LocalGet(0),
             I32Const(2),
             Numeric(0x6A),
             BrIf(0),
@@ -304,10 +306,10 @@ class InterpreterHotPathInvariantTest {
     @Test
     fun plannerFusesCounterUpdateWithItsBackedge() {
         val updateAndBackedge = listOf<Instr>(
-            FcIndex(0x20, 0),
+            LocalGet(0),
             I32Const(1),
             Numeric(0x6A),
-            FcIndex(0x21, 0),
+            LocalSet(0),
             Br(0),
         )
         val updateWithoutBackedge = updateAndBackedge.dropLast(1)
@@ -559,18 +561,18 @@ class InterpreterHotPathInvariantTest {
                 locals = listOf(ValType.I32),
                 body = listOf(
                     I32Const(3),
-                    FcIndex(0x21, 0),
+                    LocalSet(0),
                     Loop(
                         BlockType.Empty,
                         listOf(
-                            FcIndex(0x20, 0),
+                            LocalGet(0),
                             I32Const(1),
                             Numeric(0x6B),
-                            FcIndex(0x22, 0),
+                            LocalTee(0),
                             BrIf(0),
                         ),
                     ),
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                 ),
             )
             exports += Export("countdown", ExportDesc.Function(0))
@@ -733,7 +735,7 @@ class InterpreterHotPathInvariantTest {
         Numeric(0x6A),
         I32Const(Int.MAX_VALUE),
         Numeric(0x73),
-        FcIndex(0x21, 0),
+        LocalSet(0),
     )
 
     private suspend fun invokeCompareBranch(
@@ -1019,7 +1021,7 @@ class InterpreterHotPathInvariantTest {
         val parameters =
             if (localLimit) listOf(ValType.I32, ValType.I32) else listOf(ValType.I32)
         val comparisonRight: Instr =
-            if (localLimit) FcIndex(0x20, 1) else I32Const(2)
+            if (localLimit) LocalGet(1) else I32Const(2)
         types += FuncType(parameters, listOf(ValType.I32))
         functions += Function(
             0,
@@ -1029,7 +1031,7 @@ class InterpreterHotPathInvariantTest {
                     BlockType.Single(ValType.I32),
                     listOf(
                         I32Const(41),
-                        FcIndex(0x20, 0),
+                        LocalGet(0),
                         comparisonRight,
                         Numeric(0x48),
                         BrIf(0),
@@ -1051,27 +1053,27 @@ class InterpreterHotPathInvariantTest {
             locals = listOf(ValType.I32),
             body = listOf(
                 I32Const(0),
-                FcIndex(0x21, 1),
+                LocalSet(1),
                 Block(
                     BlockType.Empty,
                     listOf(
                         Loop(
                             BlockType.Empty,
                             listOf(
-                                FcIndex(0x20, 1),
-                                FcIndex(0x20, 0),
+                                LocalGet(1),
+                                LocalGet(0),
                                 Numeric(0x4F),
                                 BrIf(1),
-                                FcIndex(0x20, 1),
+                                LocalGet(1),
                                 I32Const(1),
                                 Numeric(0x6A),
-                                FcIndex(0x21, 1),
+                                LocalSet(1),
                                 Br(0),
                             ),
                         ),
                     ),
                 ),
-                FcIndex(0x20, 1),
+                LocalGet(1),
             ),
         )
         exports += Export("count", ExportDesc.Function(0))
@@ -1084,21 +1086,21 @@ class InterpreterHotPathInvariantTest {
             listOf(ValType.I32),
             listOf(
                 I32Const(0),
-                FcIndex(0x21, 0),
+                LocalSet(0),
                 Loop(
                     BlockType.Empty,
                     listOf(
-                        FcIndex(0x20, 0),
+                        LocalGet(0),
                         I32Const(1),
                         Numeric(0x6A),
-                        FcIndex(0x21, 0),
-                        FcIndex(0x20, 0),
+                        LocalSet(0),
+                        LocalGet(0),
                         I32Const(2),
                         Numeric(0x48),
                         BrIf(0),
                     ),
                 ),
-                FcIndex(0x20, 0),
+                LocalGet(0),
             ),
         )
         exports += Export("count", ExportDesc.Function(0))
@@ -1117,7 +1119,7 @@ class InterpreterHotPathInvariantTest {
                     BlockType.Single(ValType.I32),
                     listOf(
                         I32Const(41),
-                        FcIndex(0x20, 0),
+                        LocalGet(0),
                         I32Const(2),
                         Numeric(0x48),
                         BrIf(0),
@@ -1138,15 +1140,15 @@ class InterpreterHotPathInvariantTest {
             typeIndex = 0,
             locals = emptyList(),
             body = listOf(
-                FcIndex(0x20, 0),
+                LocalGet(0),
                 I32Const(0),
                 Numeric(0x48),
                 BrIf(0),
-                FcIndex(0x20, 0),
+                LocalGet(0),
                 I32Const(1),
                 Numeric(0x48),
                 BrIf(0),
-                FcIndex(0x20, 0),
+                LocalGet(0),
                 I32Const(2),
                 Numeric(0x48),
                 BrIf(0),
@@ -1162,7 +1164,7 @@ class InterpreterHotPathInvariantTest {
                 typeIndex = 0,
                 locals = emptyList(),
                 body = listOf(
-                    FcIndex(0x20, 0),
+                    LocalGet(0),
                     I32Const(1),
                     Numeric(0x48),
                     BrIf(depth),

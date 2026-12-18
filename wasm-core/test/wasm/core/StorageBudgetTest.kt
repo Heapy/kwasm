@@ -39,9 +39,9 @@ class StorageBudgetTest {
         memories += Memory(memory)
         tables += Table(table)
         types += FuncType(emptyList(), listOf(ValType.I32))
-        functions += Function(0, emptyList(), listOf(Instr.I32Const(1), Instr.MemoryGrow))
+        functions += Function(0, emptyList(), listOf(Instr.I32Const(1), Instr.MemoryGrow()))
         functions += Function(0, emptyList(), listOf(
-            Instr.RefNull(HeapType.Func), Instr.I32Const(1), Instr.FcIndex(0x0FFC, 0),
+            Instr.RefNull(HeapType.Func), Instr.I32Const(1), Instr.TableGrow(0),
         ))
     }
 

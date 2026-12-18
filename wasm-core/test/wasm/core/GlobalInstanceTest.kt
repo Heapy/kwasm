@@ -10,7 +10,7 @@ import io.heapy.kwasm.binary.GlobalType
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Import
 import io.heapy.kwasm.binary.ImportDesc
-import io.heapy.kwasm.binary.Instr.FcIndex
+import io.heapy.kwasm.binary.Instr.GlobalGet
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
@@ -136,7 +136,7 @@ class GlobalInstanceTest {
     private fun readModule(type: GlobalType): Module = module {
         imports += Import("m", "g", ImportDesc.Global(type))
         types += FuncType(emptyList(), listOf(type.type))
-        functions += Function(0, emptyList(), listOf(FcIndex(0x23, 0)))
+        functions += Function(0, emptyList(), listOf(GlobalGet(0)))
         exports += Export("read", ExportDesc.Function(0))
     }
 

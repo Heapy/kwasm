@@ -384,6 +384,7 @@ internal object Interpreter {
             0xD3 -> stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
             0xD4 -> if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
             0xFB -> execGc(instance, stack, body[pc] as Gc)
+            in 0x08FC..0x11FC -> execBulk(instance, body[pc] as Bulk, stack)
             else -> execNumeric(opcode, stack)
         }
     }
@@ -621,17 +622,16 @@ internal object Interpreter {
             } else {
                 execGc(instance, stack, instruction)
             }
-            is FcIndex -> execFcIndex(instance, frame, instruction, stack)
+            is LocalGet -> store.stack.locals.copyTo(frame.localsBase + instruction.index, stack)
+            is LocalSet -> stack.moveLastTo(store.stack.locals, frame.localsBase + instruction.index)
+            is LocalTee -> stack.copyTo(stack.lastIndex, store.stack.locals, frame.localsBase + instruction.index)
+            is GlobalGet, is GlobalSet, is TableGet, is TableSet ->
+                execGlobalOrTable(instance, instruction.opcode, instruction.index, stack)
             is Load -> execLoad(instance, instruction.opcode, instruction.memoryIndex, instruction.offset, stack)
             is Instr.Store -> execStore(instance, instruction.opcode, instruction.memoryIndex, instruction.offset, stack)
-            MemorySize -> execMemorySize(instance, 0, stack)
-            is MemorySizeAt -> execMemorySize(instance, instruction.memoryIndex, stack)
-            MemoryGrow -> execMemoryGrow(instance, 0, stack)
-            is MemoryGrowAt -> execMemoryGrow(instance, instruction.memoryIndex, stack)
-            is MemoryCopy -> execMemoryCopy(instance, instruction, stack)
-            is MemoryFill -> execMemoryFill(instance, instruction, stack)
-            is MemoryInit -> execMemoryInit(instance, instruction, stack)
-            DataDrop -> dataDrop(instance, 0)
+            is MemorySize -> execMemorySize(instance, instruction.memoryIndex, stack)
+            is MemoryGrow -> execMemoryGrow(instance, instruction.memoryIndex, stack)
+            is Bulk -> execBulk(instance, instruction, stack)
             is Numeric -> execNumeric(instruction.opcode, stack)
             is RawImmediate -> throw ExecutionTrap(
                 TrapKind.UNREACHABLE,
@@ -1193,128 +1193,6 @@ internal object Interpreter {
             0x07_FC -> stack.addLastI64(truncSatF64ToI64U(stack.removeLastF64()))
             else -> error("invalid saturating conversion")
         }
-    }
-
-    private fun execFcIndex(
-        instance: Instance,
-        frame: GuestCallFrame,
-        ins: FcIndex,
-        stack: RuntimeValueStack,
-    ) {
-        val locals = instance.store.stack.locals
-        val localIndex = frame.localsBase + ins.index
-        when (ins.opcode) {
-            0x20 -> locals.copyTo(localIndex, stack)                            // local.get
-            0x21 -> stack.moveLastTo(locals, localIndex)                        // local.set
-            0x22 -> stack.copyTo(stack.lastIndex, locals, localIndex)           // local.tee
-            in 0x23..0x26 -> execGlobalOrTable(instance, ins.opcode, ins.index, stack)
-            0x09_FC -> dataDrop(instance, ins.index)
-            0x0C_FC -> {
-                val count = stack.removeLastI32().toUInt().toULong()
-                val source = stack.removeLastI32().toUInt().toULong()
-                val table = instance.tables[ins.second]
-                val destination = popIndex(stack, table.indexType)
-                tableInit(instance, ins.second, ins.index, destination, source, count)
-            }
-            0x0D_FC -> elementDrop(instance, ins.index)
-            0x0E_FC -> {
-                val destinationTable = instance.tables[ins.index]
-                val sourceTable = instance.tables[ins.second]
-                val lengthType =
-                    minimumIndexType(destinationTable.indexType, sourceTable.indexType)
-                val count = popIndex(stack, lengthType)
-                val source = popIndex(stack, sourceTable.indexType)
-                val destination = popIndex(stack, destinationTable.indexType)
-                tableCopy(instance, ins.index, ins.second, destination, source, count)
-            }
-            0x0F_FC -> {
-                val table = instance.tables[ins.index]
-                val n = popIndex(stack, table.indexType)
-                val v = stack.removeLast() as Value.Ref
-                val result =
-                    if (n > Int.MAX_VALUE.toULong()) -1
-                    else table.grow(n.toInt(), v)
-                pushIndexResult(stack, table.indexType, result)
-            }
-            0x10_FC -> {
-                val table = instance.tables[ins.index]
-                pushIndex(stack, table.indexType, table.size.toULong())
-            }
-            0x11_FC -> {
-                val table = instance.tables[ins.index]
-                val count = popIndex(stack, table.indexType)
-                val value = stack.removeLast() as Value.Ref
-                val destination = popIndex(stack, table.indexType)
-                tableFill(instance, ins.index, destination, value, count)
-            }
-            0xFB -> Unit // GC op skipped
-            else -> throw ExecutionTrap(TrapKind.UNREACHABLE, "unknown FcIndex opcode 0x${ins.opcode.toString(16)}")
-        }
-    }
-
-    private fun tableInit(
-        instance: Instance,
-        tableIdx: Int,
-        segIdx: Int,
-        destination: ULong,
-        source: ULong,
-        count: ULong,
-    ) {
-        val table = instance.tables[tableIdx]
-        val seg = instance.elementSegments.getOrNull(segIdx)
-            ?: throw ExecutionTrap(TrapKind.UNDEFINED_ELEMENT, "unknown element segment $segIdx")
-        if (
-            source > seg.size.toULong() ||
-            count > seg.size.toULong() - source ||
-            destination > table.size.toULong() ||
-            count > table.size.toULong() - destination
-        ) {
-            throw ExecutionTrap.oobTable(destination.saturatedInt(), table.size)
-        }
-        table.initRange(seg, source.toInt(), destination.toInt(), count.toInt())
-    }
-
-    private fun elementDrop(instance: Instance, segIdx: Int) {
-        val segments = instance.elementSegments
-        if (segments[segIdx].isNotEmpty()) segments[segIdx] = emptyArray()
-    }
-
-    private fun tableCopy(
-        instance: Instance,
-        dstIdx: Int,
-        srcIdx: Int,
-        destination: ULong,
-        source: ULong,
-        count: ULong,
-    ) {
-        val dst = instance.tables[dstIdx]
-        val src = instance.tables[srcIdx]
-        if (
-            source > src.size.toULong() ||
-            count > src.size.toULong() - source ||
-            destination > dst.size.toULong() ||
-            count > dst.size.toULong() - destination
-        ) {
-            throw ExecutionTrap.oobTable(destination.saturatedInt(), dst.size)
-        }
-        dst.copyRange(src, source.toInt(), destination.toInt(), count.toInt())
-    }
-
-    private fun tableFill(
-        instance: Instance,
-        tableIdx: Int,
-        destination: ULong,
-        value: Value.Ref,
-        count: ULong,
-    ) {
-        val table = instance.tables[tableIdx]
-        if (
-            destination > table.size.toULong() ||
-            count > table.size.toULong() - destination
-        ) {
-            throw ExecutionTrap.oobTable(destination.saturatedInt(), table.size)
-        }
-        table.fillRange(destination.toInt(), value, count.toInt())
     }
 
     // ---- numeric / comparison / arithmetic ----

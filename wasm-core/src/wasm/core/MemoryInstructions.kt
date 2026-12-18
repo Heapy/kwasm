@@ -119,7 +119,7 @@ internal fun execMemoryCopy(instance: Instance, ins: MemoryCopy, stack: RuntimeV
 }
 
 internal fun execMemoryFill(instance: Instance, ins: MemoryFill, stack: RuntimeValueStack) {
-    val mem = instance.memories[ins.dstIndex]
+    val mem = instance.memories[ins.memoryIndex]
     val count = popIndex(stack, mem.indexType)
     val v = stack.removeLastI32().toByte()
     val destination = popIndex(stack, mem.indexType)
@@ -137,7 +137,7 @@ internal fun execMemoryInit(instance: Instance, ins: MemoryInit, stack: RuntimeV
     val source = stack.removeLastI32().toUInt().toULong()
     val seg = instance.dataSegments.getOrNull(ins.dataSegment)
         ?: throw ExecutionTrap(TrapKind.UNDEFINED_ELEMENT, "unknown data segment ${ins.dataSegment}")
-    val mem = instance.memories[ins.memIndex]
+    val mem = instance.memories[ins.memoryIndex]
     val destination = popIndex(stack, mem.indexType)
     if (
         source > seg.rawInit.size.toULong() ||

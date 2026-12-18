@@ -27,10 +27,7 @@ public class ConstExprEvaluator(private val instance: Instance) {
                 is F64Const -> stack.addLast(Value.F64(ins.value).canonicalizeNaN(canonicalize))
                 is RefNull -> stack.addLast(nullValue(ins.heap, instance.module))
                 is RefFunc -> stack.addLast(Value.Ref.Func(ins.funcIndex, instance))
-                is FcIndex -> when (ins.opcode) {
-                    0x23 -> stack.addLast(instance.globals[ins.index].value.canonicalizeNaN(canonicalize))
-                    else -> throw IllegalArgumentException("const expr opcode ${ins.opcode}")
-                }
+                is GlobalGet -> stack.addLast(instance.globals[ins.index].value.canonicalizeNaN(canonicalize))
                 is Numeric -> when (ins.opcode) {
                     0x6A -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLast(Value.I32(a + b)) }
                     0x6B -> { val b = stack.removeLastI32(); val a = stack.removeLastI32(); stack.addLast(Value.I32(a - b)) }

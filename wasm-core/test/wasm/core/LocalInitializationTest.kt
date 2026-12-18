@@ -23,7 +23,7 @@ class LocalInitializationTest {
             functions += Function(
                 0,
                 List(15) { ValType.I32 } + ValType.V128,
-                listOf(Instr.FcIndex(0x20, 15)),
+                listOf(Instr.LocalGet(15)),
             )
             exports += Export("run", ExportDesc.Function(0))
         }.build(byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0))

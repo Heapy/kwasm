@@ -67,7 +67,7 @@ class MemoryAccessTest {
             types += FuncType(List(3) { ValType.I32 }, emptyList())
             repeat(2) { imports += Import("m", "shared", ImportDesc.Memory(type)) }
             functions += Function(0, emptyList(), listOf(
-                Instr.FcIndex(0x20, 0), Instr.FcIndex(0x20, 1), Instr.FcIndex(0x20, 2), Instr.MemoryCopy(1, 0),
+                Instr.LocalGet(0), Instr.LocalGet(1), Instr.LocalGet(2), Instr.MemoryCopy(1, 0),
             ))
         }.build(ByteArray(0)).also(ModuleValidator::validate)
         val memory = MemoryInstance(type)
