@@ -25,6 +25,38 @@ import kotlinx.coroutines.runBlocking
 
 class PlannedTrapAttributionTest {
     @Test
+    fun aFaultChargesTheFusedPrefixThroughTheFaultingInstruction(): Unit = runBlocking {
+        suspend fun check(module: Module, pc: Int, address: Int? = null) {
+            for (costs in listOf(InstructionCostTable { 1L }, null)) {
+                var fuelAtTrap = -1L
+                val store = Store(StoreConfig(
+                    initialFuel = 100,
+                    fuelEnabled = true,
+                    instructionCosts = costs,
+                    listener = object : ExecutionListener {
+                        override fun onTrap(instance: Instance, trap: WasmTrap) {
+                            fuelAtTrap = instance.store.fuel
+                        }
+                    },
+                ))
+                val instance = Instance(store, module, ResolvedImports())
+                val args = if (address != null) {
+                    instance.memories.single().storeI32(0, 65_536)
+                    listOf(Value.I32(address))
+                } else emptyList()
+                val trap = assertFailsWith<ExecutionTrap> { instance.invoke("run", args) }
+                assertEquals(pc, trap.guestStack.single().instructionIndex)
+                assertEquals(100L - pc - 1, fuelAtTrap, "fuel at pc $pc, custom costs = ${costs != null}")
+                assertEquals(fuelAtTrap, store.fuel)
+            }
+        }
+        check(plannedDivisionTrapModule(trapInSecondOperation = false), 2)
+        check(plannedDivisionTrapModule(trapInSecondOperation = true), 4)
+        check(plannedNestedLoadTrapModule(), 1, 65_536)
+        check(plannedNestedLoadTrapModule(), 2, 0)
+    }
+
+    @Test
     fun plannedFusionPublishesExactTrapPcAcrossDispatchAndCheckpointModes(): Unit = runBlocking {
         assertExactTrapPcAcrossModes(
             module = plannedDivisionTrapModule(trapInSecondOperation = false),

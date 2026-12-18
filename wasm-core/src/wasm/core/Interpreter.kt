@@ -917,7 +917,7 @@ internal object Interpreter {
                         val right = scratch[--depth]
                         val leftIndex = depth - 1
                         scratch[leftIndex] =
-                            executePlannedI32Binary(
+                            instance.executePlannedI32Binary(
                                 control = control,
                                 instructionIndex = index,
                                 opcode = instruction.opcode,
@@ -941,7 +941,7 @@ internal object Interpreter {
             val target = body[pc + 1] as FcIndex
             locals.setI32(
                 localsBase + target.index,
-                executePlannedI32Binary(
+                instance.executePlannedI32Binary(
                     control = control,
                     instructionIndex = pc,
                     opcode = operation.opcode,
@@ -958,7 +958,7 @@ internal object Interpreter {
             val right = (body[pc] as I32Const).value
             val operation = body[pc + 1] as Simple
             val result =
-                executePlannedI32Binary(
+                instance.executePlannedI32Binary(
                     control = control,
                     instructionIndex = pc + 1,
                     opcode = operation.opcode,
@@ -985,7 +985,7 @@ internal object Interpreter {
                 body,
                 pc,
             ) { instructionIndex, opcode, left, right ->
-                executePlannedI32Binary(
+                instance.executePlannedI32Binary(
                     control,
                     instructionIndex,
                     opcode,
@@ -1001,7 +1001,7 @@ internal object Interpreter {
             plan == LINEAR_PLAN_LOCAL_BINARY_SET.toInt()
         ) {
             val operation = second as Simple
-            val result = executePlannedI32Binary(
+            val result = instance.executePlannedI32Binary(
                 control = control,
                 instructionIndex = pc + 1,
                 opcode = operation.opcode,
@@ -1038,7 +1038,7 @@ internal object Interpreter {
             if (secondMemory != null && secondMemory.indexType != IndexType.I32) {
                 return false
             }
-            var result = executeWithPlannedTrapAttribution(control, pc + 1) {
+            var result = instance.executeWithPlannedTrapAttribution(control, pc + 1) {
                 executePlannedI32Load(
                     firstMemory,
                     firstLoad,
@@ -1046,7 +1046,7 @@ internal object Interpreter {
                 )
             }
             if (secondLoad != null) {
-                result = executeWithPlannedTrapAttribution(control, pc + 2) {
+                result = instance.executeWithPlannedTrapAttribution(control, pc + 2) {
                     executePlannedI32Load(secondMemory!!, secondLoad, result)
                 }
             }
@@ -1080,7 +1080,7 @@ internal object Interpreter {
         } else {
             locals.getI32(localsBase + (second as FcIndex).index)
         }
-        val innerResult = executePlannedI32Binary(
+        val innerResult = instance.executePlannedI32Binary(
             control = control,
             instructionIndex = pc + 2,
             opcode = operation.opcode,
@@ -1096,7 +1096,7 @@ internal object Interpreter {
         ) {
             val outerLeft = stack.removeLastI32()
             val outerOperation = body[pc + 3] as Simple
-            result = executePlannedI32Binary(
+            result = instance.executePlannedI32Binary(
                 control = control,
                 instructionIndex = pc + 3,
                 opcode = outerOperation.opcode,
@@ -1110,7 +1110,7 @@ internal object Interpreter {
         ) {
             val outerLeft = stack.removeLastI32()
             val outerOperation = body[pc + 4] as Simple
-            result = executePlannedI32Binary(
+            result = instance.executePlannedI32Binary(
                 control = control,
                 instructionIndex = pc + 4,
                 opcode = outerOperation.opcode,
@@ -1139,7 +1139,7 @@ internal object Interpreter {
     }
 
     @Suppress("NOTHING_TO_INLINE")
-    private inline fun executePlannedI32Binary(
+    private inline fun Instance.executePlannedI32Binary(
         control: GuestControlFrame,
         instructionIndex: Int,
         opcode: Int,
@@ -1159,14 +1159,23 @@ internal object Interpreter {
      * group completes. A potentially trapping member must instead remain
      * visible at its exact logical instruction if evaluation throws.
      */
-    private inline fun <T> executeWithPlannedTrapAttribution(
+    private inline fun <T> Instance.executeWithPlannedTrapAttribution(
         control: GuestControlFrame,
         instructionIndex: Int,
         operation: () -> T,
     ): T {
         val groupStart = control.pc
         control.pc = instructionIndex + 1
-        val result = operation()
+        val result = try {
+            operation()
+        } catch (trap: WasmTrap) {
+            // Success charges the whole group in the dispatcher. On a trap only the
+            // prefix through this member ran, and it fits in the current slice.
+            if (store.config.checkpointMode == CheckpointMode.Enabled) {
+                store.instructionsUntilCheckpoint -= control.pc - groupStart
+            }
+            throw trap
+        }
         control.pc = groupStart
         return result
     }
