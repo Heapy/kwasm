@@ -284,7 +284,7 @@ public class Instance private constructor(
                             seg.rawInit.size,
                         )
                     }
-                    seg.rawInit.copyInto(mem.data(), address.toInt())
+                    mem.store(address.toLong(), seg.rawInit)
                     // Active data is no longer observable by memory.init after
                     // the instantiation expression has initialized memory.
                     dataSegments[segmentIndex] = seg.dropped()

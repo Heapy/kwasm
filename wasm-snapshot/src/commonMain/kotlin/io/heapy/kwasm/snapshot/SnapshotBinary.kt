@@ -174,8 +174,9 @@ internal object SnapshotBinary {
             } else {
                 u32(directMemories.size)
                 for (memory in directMemories) {
-                    val bytes = memory.data()
-                    bytePayload(bytes.size) { output, offset -> bytes.copyInto(output, offset) }
+                    bytePayload(memory.byteSize) { output, offset ->
+                        memory.loadInto(0, output, offset, memory.byteSize)
+                    }
                 }
             }
         }

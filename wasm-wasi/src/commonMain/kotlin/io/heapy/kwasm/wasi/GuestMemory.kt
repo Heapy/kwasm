@@ -22,9 +22,10 @@ internal class GuestMemory(
 
     fun readUtf8(address: Long, length: Int): String {
         check(address, length)
-        val start = address.toInt()
         return try {
-            memory.data().decodeToString(start, start + length, throwOnInvalidSequence = true)
+            memory.readRegion(address, length) { bytes, start, count ->
+                bytes.decodeToString(start, start + count, throwOnInvalidSequence = true)
+            }
         } catch (_: CharacterCodingException) {
             fail(WasiErrno.ILSEQ)
         }
@@ -38,69 +39,27 @@ internal class GuestMemory(
     fun writePrefix(address: Long, bytes: ByteArray, maximum: Int): Int {
         val count = minOf(bytes.size, maximum)
         check(address, count)
-        bytes.copyInto(memory.data(), destinationOffset = address.toInt(), endIndex = count)
+        memory.store(address, bytes, length = count)
         return count
     }
 
     fun zero(address: Long, length: Int) {
         check(address, length)
-        val start = address.toInt()
-        memory.data().fill(0, start, start + length)
+        memory.fill(address, length, 0)
     }
 
     fun writeU8(address: Long, value: Int) {
         memory.storeByte(address, value)
     }
 
-    fun writeU16(address: Long, value: Int) {
-        check(address, 2)
-        val bytes = memory.data()
-        val offset = address.toInt()
-        bytes[offset] = value.toByte()
-        bytes[offset + 1] = (value ushr 8).toByte()
-    }
+    fun writeU16(address: Long, value: Int) = memory.storeI16(address, value)
+    fun writeU32(address: Long, value: UInt) = memory.storeI32(address, value.toInt())
+    fun writeU64(address: Long, value: ULong) = memory.storeI64(address, value.toLong())
 
-    fun writeU32(address: Long, value: UInt) {
-        check(address, 4)
-        memory.data().writeU32(address.toInt(), value)
-    }
-
-    fun writeU64(address: Long, value: ULong) {
-        check(address, 8)
-        memory.data().writeU64(address.toInt(), value)
-    }
-
-    fun readU8(address: Long): Int =
-        memory.loadByte(address)
-
-    fun readU16(address: Long): Int {
-        check(address, 2)
-        val bytes = memory.data()
-        val offset = address.toInt()
-        return bytes[offset].toUByte().toInt() or
-            (bytes[offset + 1].toUByte().toInt() shl 8)
-    }
-
-    fun readU32(address: Long): UInt {
-        check(address, 4)
-        val bytes = memory.data()
-        val offset = address.toInt()
-        return bytes[offset].toUByte().toUInt() or
-            (bytes[offset + 1].toUByte().toUInt() shl 8) or
-            (bytes[offset + 2].toUByte().toUInt() shl 16) or
-            (bytes[offset + 3].toUByte().toUInt() shl 24)
-    }
-
-    fun readU64(address: Long): ULong {
-        check(address, 8)
-        val bytes = memory.data()
-        val offset = address.toInt()
-        var value = 0uL
-        repeat(8) { index ->
-            value = value or (bytes[offset + index].toUByte().toULong() shl (index * 8))
-        }
-        return value
-    }
+    fun readU8(address: Long): Int = memory.loadByte(address)
+    fun readU16(address: Long): Int = memory.loadU16(address)
+    fun readU32(address: Long): UInt = memory.loadI32(address).toUInt()
+    fun readU64(address: Long): ULong = memory.loadI64(address).toULong()
 
     inline fun transfer(
         iovecs: List<GuestIovec>,

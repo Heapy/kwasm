@@ -127,7 +127,9 @@ public class KwasmInstanceHostInvoker(
         val request = GuestRegion(reader.nonNegativeInt("request pointer"), reader.positiveInt("request length"))
         reader.requireEnd()
         requireRegionInMemory(request, "restored request")
-        WasmGuestRuntimeRequestCodec.validateRegion(memory.data(), request.pointer, request.length, limits)
+        memory.readRegion(request.pointer.toLong(), request.length) { bytes, offset, length ->
+            WasmGuestRuntimeRequestCodec.validateRegion(bytes, offset, length, limits)
+        }
         complete(request) { resumeDispatch() }
     }
 
@@ -139,7 +141,7 @@ public class KwasmInstanceHostInvoker(
         val request = WasmGuestRuntimeRequestCodec.encode(boundary, function, arguments, limits)
         val region = allocate(request.size, "request allocation")
         return complete(region) {
-            request.copyInto(memory.data(), destinationOffset = region.pointer)
+            memory.store(region.pointer.toLong(), request)
             dispatch(invokeFunction, listOf(Value.I32(region.pointer), Value.I32(region.length))) {
                 val state = BindgenStateWriter(8)
                 state.u32(region.pointer)
@@ -165,10 +167,7 @@ public class KwasmInstanceHostInvoker(
             resultRegion = candidate
             limits.requireResultSize(candidate.length)
 
-            return memory.data().copyOfRange(
-                fromIndex = candidate.pointer,
-                toIndex = candidate.pointer + candidate.length,
-            )
+            return memory.load(candidate.pointer.toLong(), candidate.length)
         } catch (failure: Throwable) {
             primaryFailure = failure
             throw failure

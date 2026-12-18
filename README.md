@@ -340,9 +340,11 @@ The first successful link binds a memory or table to one store for its
 lifetime. Aliases and sibling instances count it once. Restore replaces the
 target's unique resources within the remaining store budget. All aliases
 observe changes to shared mutable storage, including a rollback on restore.
-Use separate resources for independently recoverable guests. A buffer
-borrowed from `memory.data()` expires on growth or restore. Use `load` and
-`store` to copy data across the boundary.
+Use separate resources for independently recoverable guests. `loadInto`
+and `store` transfer ranges between guest memory and a host buffer without
+temporary slices. Scalar operations such as `loadI32` and `storeI64` use
+little-endian order and support unaligned addresses. A buffer borrowed
+from `memory.data()` expires on growth or restore.
 
 The per-array limit defaults to 10,000,000 elements. A larger guest GC
 allocation traps with `ARRAY_TOO_LARGE`. Set `maxGcHeapBytes` to cap the

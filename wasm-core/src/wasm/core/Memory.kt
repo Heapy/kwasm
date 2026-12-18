@@ -17,7 +17,7 @@ import io.heapy.kwasm.binary.valueTypesEquivalent
  * A linear memory instance. Backed by a growable [ByteArray].
  *
  * WebAssembly linear memory is byte-addressable, little-endian, and grows in
- * 64KiB pages. [pageSize] is fixed by the spec.
+ * 64 KiB pages. Scalar access supports unaligned addresses.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class MemoryInstance(initial: MemoryType) {
@@ -26,8 +26,7 @@ public class MemoryInstance(initial: MemoryType) {
     public val indexType: IndexType = initial.limits.indexType
     public var sizeInPages: ULong = initial.limits.min
         private set
-    public var maxPages: ULong? = initial.limits.max
-        private set
+    public val maxPages: ULong? = initial.limits.max
     private var bytes: ByteArray =
         try {
             ByteArray(initialByteSize(sizeInPages))
@@ -86,18 +85,85 @@ public class MemoryInstance(initial: MemoryType) {
         return bytes.copyOfRange(a, a + len)
     }
 
-    public fun store(addr: Long, data: ByteArray) {
-        checkRange(addr, data.size)
-        val a = addr.toInt()
-        data.copyInto(bytes, a, 0, data.size)
+    /** Copy a guest range into an existing host buffer. Check both ends before writing. */
+    public fun loadInto(
+        addr: Long,
+        destination: ByteArray,
+        destinationOffset: Int = 0,
+        length: Int = destination.size - destinationOffset,
+    ) {
+        require(destinationOffset in 0..destination.size && length in 0..destination.size - destinationOffset)
+        checkRange(addr, length)
+        bytes.copyInto(destination, destinationOffset, addr.toInt(), addr.toInt() + length)
+    }
+
+    /** Copy a host range into guest memory without slicing the input. */
+    public fun store(
+        addr: Long,
+        data: ByteArray,
+        sourceOffset: Int = 0,
+        length: Int = data.size - sourceOffset,
+    ) {
+        require(sourceOffset in 0..data.size && length in 0..data.size - sourceOffset)
+        checkRange(addr, length)
+        data.copyInto(bytes, addr.toInt(), sourceOffset, sourceOffset + length)
+    }
+
+    /** Internal codecs may read only [len] bytes at the supplied offset during this call. */
+    @InternalKwasmApi
+    public fun <T> readRegion(addr: Long, len: Int, read: (ByteArray, Int, Int) -> T): T {
+        checkRange(addr, len)
+        return read(bytes, addr.toInt(), len)
+    }
+
+    public fun fill(addr: Long, length: Int, value: Byte) {
+        checkRange(addr, length)
+        bytes.fill(value, addr.toInt(), addr.toInt() + length)
+    }
+
+    /** Offsets and count have already been checked in the unsigned guest index space. */
+    internal fun copyFrom(source: MemoryInstance, src: Int, dst: Int, count: Int) {
+        source.bytes.copyInto(bytes, dst, src, src + count)
     }
 
     public fun loadByte(addr: Long): Int {
-        checkRange(addr, 1); return bytes[addr.toInt()].toInt() and 0xFF
+        checkRange(addr, 1)
+        return bytes[addr.toInt()].toInt() and 255
+    }
+
+    public fun loadU16(addr: Long): Int {
+        checkRange(addr, 2)
+        return bytes.readHalfWord(addr.toInt())
+    }
+
+    public fun loadI32(addr: Long): Int {
+        checkRange(addr, 4)
+        return bytes.readWord(addr.toInt())
+    }
+
+    public fun loadI64(addr: Long): Long {
+        checkRange(addr, 8)
+        return bytes.readDoubleWord(addr.toInt())
     }
 
     public fun storeByte(addr: Long, v: Int) {
-        checkRange(addr, 1); bytes[addr.toInt()] = v.toByte()
+        checkRange(addr, 1)
+        bytes[addr.toInt()] = v.toByte()
+    }
+
+    public fun storeI16(addr: Long, v: Int) {
+        checkRange(addr, 2)
+        bytes.writeHalfWord(addr.toInt(), v)
+    }
+
+    public fun storeI32(addr: Long, v: Int) {
+        checkRange(addr, 4)
+        bytes.writeWord(addr.toInt(), v)
+    }
+
+    public fun storeI64(addr: Long, v: Long) {
+        checkRange(addr, 8)
+        bytes.writeDoubleWord(addr.toInt(), v)
     }
 
     internal fun validateSnapshotMemory(snapshot: RuntimeMemorySnapshot) {

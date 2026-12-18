@@ -2,7 +2,6 @@ package io.heapy.kwasm.benchmarks
 
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.Linker
-import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Module
@@ -60,8 +59,8 @@ public open class ExternalCoreMarkBenchmark {
             "CoreMark module has no memory export 'memory'"
         }
         CoreMarkFixture.configureIterations(
-            readInt = memory::readIntLittleEndian,
-            writeInt = memory::writeIntLittleEndian,
+            readInt = { memory.loadI32(it.toLong()) },
+            writeInt = { address, value -> memory.storeI32(address.toLong(), value) },
         )
     }
 
@@ -70,24 +69,4 @@ public open class ExternalCoreMarkBenchmark {
         val result = instance.invoke(exportName).single() as Value.F32
         CoreMarkFixture.requireValidScore(result.v)
     }
-}
-
-private fun MemoryInstance.readIntLittleEndian(address: Int): Int {
-    val bytes = load(address.toLong(), Int.SIZE_BYTES)
-    return (bytes[0].toInt() and 0xFF) or
-        ((bytes[1].toInt() and 0xFF) shl 8) or
-        ((bytes[2].toInt() and 0xFF) shl 16) or
-        ((bytes[3].toInt() and 0xFF) shl 24)
-}
-
-private fun MemoryInstance.writeIntLittleEndian(address: Int, value: Int) {
-    store(
-        address.toLong(),
-        byteArrayOf(
-            value.toByte(),
-            (value ushr 8).toByte(),
-            (value ushr 16).toByte(),
-            (value ushr 24).toByte(),
-        ),
-    )
 }
