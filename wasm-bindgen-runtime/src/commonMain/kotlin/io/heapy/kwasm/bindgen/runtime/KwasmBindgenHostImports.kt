@@ -133,14 +133,16 @@ public class KwasmBindgenHostImportRegistry(
         val requestPointer = arguments.requireI32(0, "begin request pointer")
         val requestSize = arguments.requireI32(1, "begin request size")
         val memory = context.caller.requireBindgenMemory("caller memory")
-        val requestBytes = memory.copyRegion(
+        memory.requireRegion(
             pointer = requestPointer,
             length = requestSize,
             contractElement = WasmGuestRuntimeAbi.HOST_BEGIN_IMPORT,
         )
         val request =
             try {
-                WasmGuestRuntimeRequestCodec.decode(requestBytes, limits.request)
+                WasmGuestRuntimeRequestCodec.decodeRegion(
+                    memory.data(), requestPointer, requestSize, limits.request,
+                )
             } catch (failure: WasmGuestRuntimeProtocolException) {
                 throw KwasmBindgenContractException(
                     contractElement = WasmGuestRuntimeAbi.HOST_BEGIN_IMPORT,
@@ -152,17 +154,18 @@ public class KwasmBindgenHostImportRegistry(
                 boundary = request.boundary,
                 function = request.function,
             )
+        // A full table cannot accept even an empty result. Avoid invoking
+        // a host handler with side effects when failure is already certain.
+        snapshotParticipant.requireCapacity()
         val result = binding.invoke(request.arguments)
         requireLimit(
             name = "maxResultBytes",
             actual = result.size,
             maximum = limits.request.maxResultBytes,
         )
-        val retained = result.copyOf()
-
-        val callId = snapshotParticipant.retain(context.caller, retained)
+        val callId = snapshotParticipant.retain(context.caller, result)
         val packed =
-            (retained.size.toULong() shl 32) or callId.toUInt().toULong()
+            (result.size.toULong() shl 32) or callId.toUInt().toULong()
         return listOf(Value.I64(packed.toLong()))
     }
 
@@ -219,15 +222,6 @@ public class KwasmBindgenHostImportRegistry(
             )
         }
         return pending
-    }
-
-    private fun MemoryInstance.copyRegion(
-        pointer: Int,
-        length: Int,
-        contractElement: String,
-    ): ByteArray {
-        requireRegion(pointer, length, contractElement)
-        return data().copyOfRange(pointer, pointer + length)
     }
 
     private fun MemoryInstance.requireRegion(
@@ -319,41 +313,49 @@ public class KwasmBindgenHostImportRegistry(
         override val id: String
             get() = SNAPSHOT_PARTICIPANT_ID
 
-        suspend fun retain(caller: Instance, bytes: ByteArray): Int =
-            stateMutex.withLock {
-                check(caller.store === store) {
-                    "bindgen pending result belongs to a different store"
-                }
+        fun requireCapacity() = requireCapacity(state.value, 0)
+
+        private fun requireCapacity(current: PendingTableState, additionalBytes: Int) {
+            if (current.entries.size >= limits.maxPendingCalls) {
+                throw KwasmBindgenLimitExceeded(
+                    limit = "maxPendingCalls",
+                    actual = current.entries.size.toLong() + 1,
+                    maximum = limits.maxPendingCalls.toLong(),
+                )
+            }
+            val projectedBytes = pendingPayloadSize(
+                entryCount = current.entries.size + 1,
+                resultBytes = current.resultBytes + additionalBytes,
+            )
+            if (projectedBytes > limits.maxPendingStateBytes) {
+                throw KwasmBindgenLimitExceeded(
+                    limit = "maxPendingStateBytes",
+                    actual = projectedBytes,
+                    maximum = limits.maxPendingStateBytes.toLong(),
+                )
+            }
+        }
+
+        suspend fun retain(caller: Instance, bytes: ByteArray): Int {
+            check(caller.store === store) { "bindgen pending result belongs to a different store" }
+            // Own the result before the first possible suspension. Recheck
+            // capacity with the actual byte count when committing the entry.
+            requireCapacity(state.value, bytes.size)
+            val owned = bytes.copyOf()
+            return stateMutex.withLock {
                 val current = state.value
-                if (current.entries.size >= limits.maxPendingCalls) {
-                    throw KwasmBindgenLimitExceeded(
-                        limit = "maxPendingCalls",
-                        actual = current.entries.size.toLong() + 1,
-                        maximum = limits.maxPendingCalls.toLong(),
-                    )
-                }
-                val projectedBytes =
-                    pendingPayloadSize(
-                        entryCount = current.entries.size + 1,
-                        resultBytes = current.resultBytes + bytes.size,
-                    )
-                if (projectedBytes > limits.maxPendingStateBytes) {
-                    throw KwasmBindgenLimitExceeded(
-                        limit = "maxPendingStateBytes",
-                        actual = projectedBytes,
-                        maximum = limits.maxPendingStateBytes.toLong(),
-                    )
-                }
+                requireCapacity(current, owned.size)
                 val allocation = allocateCallId(current)
                 state.value = PendingTableState(
                     nextCallId = allocation.nextCallId,
                     entries = current.entries + (
-                        allocation.id to PendingResult(caller, bytes.copyOf())
+                        allocation.id to PendingResult(caller, owned)
                     ),
-                    resultBytes = current.resultBytes + bytes.size,
+                    resultBytes = current.resultBytes + owned.size,
                 )
                 allocation.id
             }
+        }
 
         suspend fun finish(
             caller: Instance,
@@ -386,7 +388,7 @@ public class KwasmBindgenHostImportRegistry(
                 val memory = caller.requireBindgenMemory("caller memory")
                 memory.requireRegion(
                     pointer = resultPointer,
-                    length = retained.bytes.size,
+                    length = resultCapacity,
                     contractElement = WasmGuestRuntimeAbi.HOST_FINISH_IMPORT,
                 )
                 retained.bytes.copyInto(memory.data(), destinationOffset = resultPointer)

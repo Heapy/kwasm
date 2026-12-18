@@ -103,6 +103,15 @@ implementations that serialize access to the pending-call table, validate
 every caller-memory range, reject unknown ids or capacity mismatches, scope ids
 to the originating instance, and consume each result exactly once.
 
+The host validates the request within the exact caller-memory range before
+copying arguments. Routing strings and arguments are independent of guest
+memory when the binding starts. A full table or insufficient space for an
+empty entry rejects `begin` before it invokes the binding. The result size is
+only known after invocation. A result that exceeds the byte limits can still
+fail at that point, after the handler has run. The entire buffer declared by
+`finish` must fit in caller memory. Invalid capacity or range leaves the
+result available for a corrected call or explicit cancellation.
+
 Pending results participate in the portable snapshot transaction. Between
 `begin` and `finish`, the registry's versioned participant payload contains:
 

@@ -150,6 +150,110 @@ class KwasmBindgenHostImportsTest {
     }
 
     @Test
+    fun fullPendingTableRejectsCallsBeforeStartingTheHandler(): Unit = runBlocking {
+        val request = WasmGuestRuntimeRequestCodec.encode("test:imports", "call", byteArrayOf(7))
+        for ((limits, expected) in listOf(
+            KwasmBindgenHostImportLimits(maxPendingCalls = 1) to "maxPendingCalls",
+            // Header (16), one entry (12) and a single result byte.
+            KwasmBindgenHostImportLimits(maxPendingStateBytes = 29) to "maxPendingStateBytes",
+        )) {
+            var invoked = 0
+            val result = byteArrayOf(42)
+            val registry = KwasmBindgenHostImportRegistry(
+                listOf(WasmImportBinding("test:imports", "call", false) {
+                    invoked++
+                    result
+                }),
+                limits,
+            )
+            val caller = fixtureInstance(registry)
+            val memory = requireNotNull(caller.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT))
+            val first = begin(caller, memory, request)
+            result[0] = 9
+            val failure = assertSuspendFailsWith<KwasmBindgenLimitExceeded> {
+                begin(caller, memory, request)
+            }
+            assertEquals(expected, failure.limit)
+            assertEquals(1, invoked)
+            assertEquals(1, finish(caller, first, RESULT_POINTER))
+            assertEquals(42, memory.loadByte(RESULT_POINTER.toLong()))
+            val second = begin(caller, memory, request)
+            assertEquals(2, invoked)
+            assertEquals(first.callId + 1, second.callId)
+            assertEquals(1, finish(caller, second, RESULT_POINTER))
+            assertEquals(9, memory.loadByte(RESULT_POINTER.toLong()))
+        }
+    }
+
+    @Test
+    fun beginChecksTheExactMemorySliceAndIsolatesBothPayloads(): Unit = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val result = byteArrayOf(10, 11)
+        var calls = 0
+        var validRequest = false
+        val registry = KwasmBindgenHostImportRegistry(
+            listOf(WasmImportBinding("test:imports", "call", true) { arguments ->
+                check(validRequest) { "unexpected invocation for a malformed request" }
+                calls++
+                entered.complete(Unit)
+                resume.await()
+                assertContentEquals(byteArrayOf(7, 8), arguments)
+                arguments[0] = 44
+                result
+            }),
+            KwasmBindgenHostImportLimits(request = WasmGuestRuntimeLimits(maxArgumentsBytes = 2)),
+        )
+        val caller = fixtureInstance(registry)
+        val memory = requireNotNull(caller.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT))
+        val oversized = WasmGuestRuntimeRequestCodec.encode("test:imports", "call", ByteArray(3))
+        memory.store(REQUEST_POINTER.toLong(), oversized)
+        assertSuspendFailsWith<KwasmBindgenContractException> {
+            invokeBegin(caller, REQUEST_POINTER, oversized.size)
+        }
+        val request = WasmGuestRuntimeRequestCodec.encode("test:imports", "call", byteArrayOf(7, 8))
+        memory.store(REQUEST_POINTER.toLong(), request)
+        for (size in listOf(request.size - 1, request.size + 1)) {
+            assertSuspendFailsWith<KwasmBindgenContractException> { invokeBegin(caller, REQUEST_POINTER, size) }
+        }
+        assertEquals(0, calls)
+        validRequest = true
+        val call = async { begin(caller, memory, request) }
+        entered.await()
+        val payload = REQUEST_POINTER + request.size - 2
+        memory.store(payload.toLong(), byteArrayOf(1, 2))
+        resume.complete(Unit)
+        val pending = call.await()
+        assertContentEquals(byteArrayOf(1, 2), memory.load(payload.toLong(), 2))
+        result.fill(0)
+        assertEquals(2, finish(caller, pending, RESULT_POINTER))
+        assertContentEquals(byteArrayOf(10, 11), memory.load(RESULT_POINTER.toLong(), 2))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun finishChecksTheEntireDeclaredCapacityBeforeWritingOrConsuming(): Unit = runBlocking {
+        val registry = KwasmBindgenHostImportRegistry(
+            listOf(WasmImportBinding("test:imports", "call", false) { byteArrayOf(3, 5) }),
+        )
+        val caller = fixtureInstance(registry)
+        val memory = requireNotNull(caller.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT))
+        val request = WasmGuestRuntimeRequestCodec.encode("test:imports", "call", byteArrayOf())
+        val pending = begin(caller, memory, request)
+        val pointer = memory.byteSize - 3
+        memory.store(pointer.toLong(), byteArrayOf(6, 7, 8))
+        for (capacity in listOf(4, Int.MAX_VALUE)) {
+            assertSuspendFailsWith<KwasmBindgenContractException> {
+                invokeFinish(caller, pending.callId, pointer, capacity)
+            }
+            assertContentEquals(byteArrayOf(6, 7, 8), memory.load(pointer.toLong(), 3))
+        }
+        assertEquals(2, invokeFinish(caller, pending.callId, pointer, capacity = 3))
+        assertContentEquals(byteArrayOf(3, 5, 8), memory.load(pointer.toLong(), 3))
+        assertEquals(0, registry.cancelPendingCalls(caller))
+    }
+
+    @Test
     fun finishRejectsCapacityRangeAndIdMisuseWithoutLeakingPendingResults() = runBlocking {
         val registry = KwasmBindgenHostImportRegistry(
             listOf(

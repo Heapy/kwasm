@@ -26,23 +26,33 @@ class WasmGuestRuntimeTest {
         assertContentEquals(arguments, decoded.arguments)
     }
 
+    // The guest registry lives for the process, including repeated Native test runs.
+    private object TestRoutes {
+        val echo = WasmExportBinding(
+            boundary = "test:registry:immediate",
+            function = "echo",
+            isSuspend = true,
+        ) { arguments -> arguments + 42 }
+
+        val suspending = WasmExportBinding(
+            boundary = "test:registry:suspends",
+            function = "wait",
+            isSuspend = true,
+        ) { suspendCoroutine<ByteArray> { } }
+
+        init {
+            WasmGuestExportRegistry.install(listOf(echo, suspending))
+        }
+    }
+
     @Test
     fun registryDispatchesImmediateSuspendHandler() {
-        WasmGuestExportRegistry.install(
-            listOf(
-                WasmExportBinding(
-                    boundary = "test:registry:immediate",
-                    function = "echo",
-                    isSuspend = true,
-                ) { arguments -> arguments + 42 },
-            ),
-        )
-
+        val route = TestRoutes.echo
         assertContentEquals(
             byteArrayOf(1, 2, 42),
             WasmGuestExportRegistry.dispatchBlocking(
-                boundary = "test:registry:immediate",
-                function = "echo",
+                boundary = route.boundary,
+                function = route.function,
                 arguments = byteArrayOf(1, 2),
             ),
         )
@@ -50,25 +60,56 @@ class WasmGuestRuntimeTest {
 
     @Test
     fun registryRejectsGuestImplementationThatActuallySuspends() {
-        WasmGuestExportRegistry.install(
-            listOf(
-                WasmExportBinding(
-                    boundary = "test:registry:suspends",
-                    function = "wait",
-                    isSuspend = true,
-                ) {
-                    suspendCoroutine<ByteArray> { }
-                },
-            ),
-        )
-
+        val route = TestRoutes.suspending
         assertFailsWith<WasmGuestSuspensionNotSupportedException> {
             WasmGuestExportRegistry.dispatchBlocking(
-                boundary = "test:registry:suspends",
-                function = "wait",
+                boundary = route.boundary,
+                function = route.function,
                 arguments = byteArrayOf(),
             )
         }
+    }
+
+    @Test
+    fun registryRejectsReplacementAndPreservesTheOriginalHandler() {
+        val route = TestRoutes.echo
+        val replacement = WasmExportBinding(route.boundary, route.function, route.isSuspend) { byteArrayOf(0) }
+        assertFailsWith<IllegalArgumentException> {
+            WasmGuestExportRegistry.install(listOf(replacement))
+        }
+        assertContentEquals(
+            byteArrayOf(42),
+            WasmGuestExportRegistry.dispatchBlocking(route.boundary, route.function, byteArrayOf()),
+        )
+    }
+
+    @Test
+    fun decodeRegionChecksLengthsWithinTheSuppliedRangeAndOwnsItsArguments() {
+        val message = WasmGuestRuntimeRequestCodec.encode("é", "run", byteArrayOf(2, 3))
+        val bytes = ByteArray(message.size + 5) { -1 }
+        val limits = WasmGuestRuntimeLimits(maxBoundaryNameBytes = 2, maxFunctionNameBytes = 3, maxArgumentsBytes = 2)
+        fun decode(start: Int, length: Int) = WasmGuestRuntimeRequestCodec.decodeRegion(bytes, start, length, limits)
+
+        for (start in listOf(0, 3, 5)) {
+            message.copyInto(bytes, start)
+            for (length in 0 until message.size) {
+                assertFailsWith<WasmGuestRuntimeProtocolException> { decode(start, length) }
+            }
+            assertFailsWith<WasmGuestRuntimeProtocolException> { decode(start, message.size + 1) }
+            val decoded = decode(start, message.size)
+            bytes.fill(0)
+            assertEquals("é", decoded.boundary)
+            assertEquals("run", decoded.function)
+            assertContentEquals(byteArrayOf(2, 3), decoded.arguments)
+        }
+        for ((start, length) in listOf(
+            -1 to message.size, 1 to -1, 6 to message.size, 1 to Int.MAX_VALUE, Int.MAX_VALUE to 20,
+        )) {
+            assertFailsWith<WasmGuestRuntimeProtocolException> { decode(start, length) }
+        }
+        message.copyInto(bytes, 3)
+        bytes[3 + WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE] = 0xff.toByte()
+        assertFailsWith<WasmGuestRuntimeProtocolException> { decode(3, message.size) }
     }
 
     @Test

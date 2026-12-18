@@ -98,38 +98,50 @@ public object WasmGuestRuntimeRequestCodec {
     public fun decode(
         request: ByteArray,
         limits: WasmGuestRuntimeLimits = WasmGuestRuntimeLimits(),
+    ): WasmGuestRuntimeRequest = decodeRegion(request, 0, request.size, limits)
+
+    /** Read one envelope from caller memory. No view of the input escapes this call. */
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun decodeRegion(
+        request: ByteArray,
+        start: Int,
+        length: Int,
+        limits: WasmGuestRuntimeLimits,
     ): WasmGuestRuntimeRequest {
-        if (request.size < WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE) {
+        if (start < 0 || length < 0 || start > request.size || length > request.size - start) {
+            throw WasmGuestRuntimeProtocolException("request region is outside the supplied buffer")
+        }
+        if (length < WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE) {
             throw WasmGuestRuntimeProtocolException(
-                "request is ${request.size} bytes; expected at least " +
+                "request is $length bytes; expected at least " +
                     WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE,
             )
         }
         if (
-            request[0] != 0x4B.toByte() ||
-            request[1] != 0x57.toByte() ||
-            request[2] != 0x52.toByte() ||
-            request[3] != 0x51.toByte()
+            request[start] != 0x4B.toByte() ||
+            request[start + 1] != 0x57.toByte() ||
+            request[start + 2] != 0x52.toByte() ||
+            request[start + 3] != 0x51.toByte()
         ) {
             throw WasmGuestRuntimeProtocolException("request magic is not KWRQ")
         }
-        val version = request[4].toInt() and 0xFF
+        val version = request[start + 4].toInt() and 0xFF
         if (version != WasmGuestRuntimeAbi.VERSION) {
             throw WasmGuestRuntimeProtocolException(
                 "unsupported request version $version; expected ${WasmGuestRuntimeAbi.VERSION}",
             )
         }
         if (
-            request[5].toInt() != 0 ||
-            request[6].toInt() != 0 ||
-            request[7].toInt() != 0
+            request[start + 5].toInt() != 0 ||
+            request[start + 6].toInt() != 0 ||
+            request[start + 7].toInt() != 0
         ) {
             throw WasmGuestRuntimeProtocolException("request flags and reserved bytes must be zero")
         }
 
-        val boundarySize = request.readLength(8, "boundary")
-        val functionSize = request.readLength(12, "function")
-        val argumentsSize = request.readLength(16, "arguments")
+        val boundarySize = request.readLength(start + 8, "boundary")
+        val functionSize = request.readLength(start + 12, "function")
+        val argumentsSize = request.readLength(start + 16, "arguments")
         requireDecodedSize("boundary", boundarySize, limits.maxBoundaryNameBytes)
         requireDecodedSize("function", functionSize, limits.maxFunctionNameBytes)
         requireDecodedSize("arguments", argumentsSize, limits.maxArgumentsBytes)
@@ -137,13 +149,13 @@ public object WasmGuestRuntimeRequestCodec {
         val payloadSize =
             boundarySize.toLong() + functionSize.toLong() + argumentsSize.toLong()
         val expectedSize = WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE.toLong() + payloadSize
-        if (expectedSize != request.size.toLong()) {
+        if (expectedSize != length.toLong()) {
             throw WasmGuestRuntimeProtocolException(
-                "request fields require $expectedSize bytes, received ${request.size}",
+                "request fields require $expectedSize bytes, received $length",
             )
         }
 
-        var offset = WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE
+        var offset = start + WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE
         val boundary = request.decodeWireName(offset, boundarySize, "boundary")
         offset += boundarySize
         val function = request.decodeWireName(offset, functionSize, "function")
