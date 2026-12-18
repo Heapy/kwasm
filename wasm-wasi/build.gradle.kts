@@ -42,6 +42,7 @@ kotlin {
         commonTest.dependencies {
             implementation(kotlin("test"))
             implementation(project(":snapshot"))
+            implementation(project(":test-support-wat"))
         }
     }
 }

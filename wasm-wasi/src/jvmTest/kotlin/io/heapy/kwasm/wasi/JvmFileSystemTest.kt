@@ -159,15 +159,16 @@ class JvmFileSystemTest {
     private fun wasi(
         root: Path,
         memory: MemoryInstance,
-    ): WasiPreview1 =
-        WasiPreview1(
+    ): WasiTestHost =
+        WasiTestHost(
+            memory,
             WasiConfig(
                 preopens = listOf(WasiPreopen("/data", JvmFileSystem(root))),
             ),
-        ).also { it.attach(memory) }
+        )
 
     private fun pathOpen(
-        wasi: WasiPreview1,
+        wasi: WasiTestHost,
         memory: MemoryInstance,
         path: String,
         rights: ULong,
@@ -193,11 +194,11 @@ class JvmFileSystemTest {
     }
 
     private fun call(
-        wasi: WasiPreview1,
+        wasi: WasiTestHost,
         name: String,
         vararg arguments: Value,
     ): Int = runBlocking {
-        val results = wasi.hostImport(name).fn.call(arguments.toList())
+        val results = wasi.call(name, arguments.toList())
         if (results.isEmpty()) 0 else (results.single() as Value.I32).v
     }
 

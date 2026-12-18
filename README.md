@@ -434,8 +434,10 @@ does so intentionally.
 
 ### WASI Preview 1
 
-WASI exposes no filesystem by default. Preopens, streams, clock, randomness,
-arguments, and environment entries are explicit:
+Each `WasiPreview1` belongs to one instance. Use `wasi.instantiate` or bind
+its imports through a linker and call `wasi.attach(instance)` before starting
+the guest. Every operation checks the caller and uses that instance’s memory 0.
+WASI exposes no filesystem until the host grants a preopen.
 
 The default `random_get` source is cryptographically secure host entropy:
 `SecureRandom` on JVM/Android, `SecRandomCopyBytes` on Apple targets, and

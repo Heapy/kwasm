@@ -41,7 +41,8 @@ class WasiPreview1Test {
     @Test
     fun argumentsEnvironmentClocksAndRandomUsePreview1Layouts() {
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 arguments = listOf("app", "two words"),
                 environment = linkedMapOf("MODE" to "test", "UNICODE" to "λ"),
@@ -55,7 +56,6 @@ class WasiPreview1Test {
                 },
             ),
         )
-        wasi.attach(memory)
 
         assertEquals(0, call(wasi, "args_sizes_get", i32(0), i32(4)))
         assertEquals(2u, memory.u32(0))
@@ -88,12 +88,12 @@ class WasiPreview1Test {
         fs.writeFile("sandbox/message.txt", "hello".encodeToByteArray())
         fs.writeFile("outside.txt", "secret".encodeToByteArray())
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 preopens = listOf(WasiPreopen("/data", fs.directory("sandbox"))),
             ),
         )
-        wasi.attach(memory)
 
         assertEquals(0, call(wasi, "fd_prestat_get", i32(3), i32(0)))
         assertEquals(0, memory.loadByte(0))
@@ -208,8 +208,7 @@ class WasiPreview1Test {
         val fs = InMemoryFileSystem()
         fs.writeFile("π.txt", byteArrayOf(1))
         val memory = memory()
-        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
-        wasi.attach(memory)
+        val wasi = WasiTestHost(memory, WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
         val address = 101
         val capacity = 128
         val count = 3
@@ -244,8 +243,7 @@ class WasiPreview1Test {
     fun fdReaddirChecksBothRangesBeforeWritingAnything() {
         val memory = memory()
         val fs = InMemoryFileSystem()
-        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
-        wasi.attach(memory)
+        val wasi = WasiTestHost(memory, WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
         val end = memory.byteSize
         memory.data().fill(0x55)
         for ((buffer, result) in listOf(1 to end - 3, end - 23 to 1, -1 to 3)) {
@@ -264,12 +262,12 @@ class WasiPreview1Test {
         fs.writeFile("sandbox/z.txt", byteArrayOf(1))
         fs.writeFile("sandbox/a.txt", byteArrayOf(2))
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 preopens = listOf(WasiPreopen("/data", fs.directory("sandbox"))),
             ),
         )
-        wasi.attach(memory)
 
         assertEquals(
             WasiErrno.SUCCESS.code,
@@ -325,7 +323,8 @@ class WasiPreview1Test {
         assertEquals(0u, memory.u32(780))
 
         val restrictedMemory = memory()
-        val restricted = WasiPreview1(
+        val restricted = WasiTestHost(
+            restrictedMemory,
             WasiConfig(
                 preopens = listOf(
                     WasiPreopen(
@@ -336,7 +335,6 @@ class WasiPreview1Test {
                 ),
             ),
         )
-        restricted.attach(restrictedMemory)
         assertEquals(
             WasiErrno.NOTCAPABLE.code,
             call(
@@ -358,8 +356,7 @@ class WasiPreview1Test {
     @Test
     fun sockShutdownDistinguishesMissingAndNonSocketDescriptors() {
         val memory = memory()
-        val wasi = WasiPreview1()
-        wasi.attach(memory)
+        val wasi = WasiTestHost(memory)
 
         assertEquals(
             WasiErrno.BADF.code,
@@ -374,7 +371,8 @@ class WasiPreview1Test {
     @Test
     fun pollOneoffUsesPaddedClockSubscriptionAndEventLayouts() {
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 clock = FixedWasiClock(
                     realtimeNanos = 5_000u,
@@ -382,7 +380,6 @@ class WasiPreview1Test {
                 ),
             ),
         )
-        wasi.attach(memory)
         memory.clockSubscription(
             address = 1024,
             userdata = 0x0123_4567_89AB_CDEFu,
@@ -420,8 +417,7 @@ class WasiPreview1Test {
     @Test
     fun pollOneoffReportsImmediateStdioReadinessAndDescriptorErrors() {
         val memory = memory()
-        val wasi = WasiPreview1()
-        wasi.attach(memory)
+        val wasi = WasiTestHost(memory)
         memory.fdSubscription(1024, userdata = 11u, type = 1, fd = 0)
         memory.fdSubscription(1072, userdata = 22u, type = 2, fd = 1)
         memory.fdSubscription(1120, userdata = 33u, type = 1, fd = 999)
@@ -465,8 +461,7 @@ class WasiPreview1Test {
             }
         }
         val memory = memory()
-        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/", directory))))
-        wasi.attach(memory)
+        val wasi = WasiTestHost(memory, WasiConfig(preopens = listOf(WasiPreopen("/", directory))))
         memory.store(64, "file".encodeToByteArray())
         val rights = WasiRights.FD_READ or WasiRights.POLL_FD_READWRITE
         assertEquals(
@@ -522,13 +517,13 @@ class WasiPreview1Test {
             }
         }
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 preopens = listOf(WasiPreopen("/", directory)),
                 clock = FixedWasiClock(monotonicNanos = 1_000u),
             ),
         )
-        wasi.attach(memory)
         memory.store(64, "file".encodeToByteArray())
         val rights = WasiRights.FD_READ or WasiRights.POLL_FD_READWRITE
         assertEquals(
@@ -552,8 +547,7 @@ class WasiPreview1Test {
     @Test
     fun pollOneoffReturnsOtherClocksThatExpiredDuringTheWait() = runBlocking {
         val memory = memory()
-        val wasi = WasiPreview1()
-        wasi.attach(memory)
+        val wasi = WasiTestHost(memory)
         memory.clockSubscription(1024, 1u, 1, 2u)
         memory.clockSubscription(1072, 2u, 1, 1u)
         memory.clockSubscription(1120, 3u, 1, ULong.MAX_VALUE)
@@ -567,13 +561,13 @@ class WasiPreview1Test {
         lateinit var pendingRead: Continuation<ByteArray>
         val output = BufferWasiOutput()
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 standardInput = WasiInput { suspendCoroutine { pendingRead = it } },
                 standardOutput = output,
             ),
         )
-        wasi.attach(memory)
         memory.iovec(address = 0, buffer = 64, length = 8)
 
         var completed = false
@@ -606,8 +600,7 @@ class WasiPreview1Test {
     @Test
     fun badPointersReturnFaultAndProcExitCarriesUnsignedCode() {
         val memory = memory()
-        val wasi = WasiPreview1()
-        wasi.attach(memory)
+        val wasi = WasiTestHost(memory)
 
         assertEquals(
             WasiErrno.FAULT.code,
@@ -623,14 +616,14 @@ class WasiPreview1Test {
     @Test
     fun unavailableSystemEntropyReturnsIoWithoutWritingGuestMemory() {
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 random = WasiRandom {
                     throw WasiRandomException("test entropy failure")
                 },
             ),
         )
-        wasi.attach(memory)
         memory.store(32, byteArrayOf(1, 2, 3, 4))
 
         assertEquals(
@@ -641,17 +634,17 @@ class WasiPreview1Test {
     }
 
     private fun call(
-        wasi: WasiPreview1,
+        wasi: WasiTestHost,
         name: String,
         vararg arguments: Value,
     ): Int = runImmediate { callSuspend(wasi, name, *arguments) }
 
     private suspend fun callSuspend(
-        wasi: WasiPreview1,
+        wasi: WasiTestHost,
         name: String,
         vararg arguments: Value,
     ): Int {
-        val results = wasi.hostImport(name).fn.call(arguments.toList())
+        val results = wasi.call(name, arguments.toList())
         return if (results.isEmpty()) 0 else (results.single() as Value.I32).v
     }
 

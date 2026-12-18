@@ -505,7 +505,7 @@ internal suspend fun call(
     name: String,
     vararg arguments: Value,
 ): Int {
-    val results = wasi.hostImport(name).fn.call(arguments.toList())
+    val results = wasi.call(WasiProcess.operations.getValue(name), arguments.toList())
     return if (results.isEmpty()) 0 else (results.single() as Value.I32).v
 }
 

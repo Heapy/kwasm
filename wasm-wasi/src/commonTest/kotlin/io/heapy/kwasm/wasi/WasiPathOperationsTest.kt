@@ -18,8 +18,7 @@ class WasiPathOperationsTest {
     fun invalidGuestPathBytesReturnAnErrnoAndDoNotCreateAPath() {
         val fs = InMemoryFileSystem()
         val memory = memory()
-        val wasi = WasiPreview1(WasiConfig(preopens = listOf(WasiPreopen("/data", fs.root))))
-        wasi.attach(memory)
+        val wasi = WasiTestHost(memory, WasiConfig(preopens = listOf(WasiPreopen("/data", fs.root))))
         for (invalid in listOf(
             byteArrayOf(0xff.toByte()),
             byteArrayOf(0x61, 0xd0.toByte()),
@@ -46,13 +45,13 @@ class WasiPathOperationsTest {
         val fileSystem = InMemoryFileSystem()
         fileSystem.writeFile("source.txt", "payload".encodeToByteArray())
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 preopens = listOf(WasiPreopen("/data", fileSystem.root)),
                 clock = FixedWasiClock(realtimeNanos = 999u),
             ),
         )
-        wasi.attach(memory)
 
         val directory = memory.path(0, "dir")
         assertEquals(
@@ -280,7 +279,8 @@ class WasiPathOperationsTest {
         val fileSystem = InMemoryFileSystem()
         fileSystem.writeFile("keep.txt", byteArrayOf(1))
         val memory = memory()
-        val wasi = WasiPreview1(
+        val wasi = WasiTestHost(
+            memory,
             WasiConfig(
                 preopens = listOf(
                     WasiPreopen(
@@ -291,7 +291,6 @@ class WasiPathOperationsTest {
                 ),
             ),
         )
-        wasi.attach(memory)
         val keep = memory.path(0, "keep.txt")
 
         assertEquals(
@@ -307,11 +306,12 @@ class WasiPathOperationsTest {
         assertTrue(fileSystem.exists("keep.txt"))
 
         val escape = memory.path(64, "../escape")
-        val fullRightsWasi = WasiPreview1(
+        val fullRightsWasi = WasiTestHost(
+            memory,
             WasiConfig(
                 preopens = listOf(WasiPreopen("/data", fileSystem.root)),
             ),
-        ).also { it.attach(memory) }
+        )
         assertEquals(
             WasiErrno.NOTCAPABLE.code,
             call(
@@ -431,11 +431,11 @@ class WasiPathOperationsTest {
     }
 
     private fun call(
-        wasi: WasiPreview1,
+        wasi: WasiTestHost,
         name: String,
         vararg arguments: Value,
     ): Int = runPathImmediate {
-        val results = wasi.hostImport(name).fn.call(arguments.toList())
+        val results = wasi.call(name, arguments.toList())
         (results.single() as Value.I32).v
     }
 
