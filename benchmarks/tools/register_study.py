@@ -375,25 +375,35 @@ def measure(args):
     write(output / "summary.json", summarize(results, settings))
 
 
-def verify_logs(folder, rows, settings):
-    """Recompute the guest metrics from independent reference, cold and warm process logs."""
+def read_references(folder, cases):
     references = {}
-    for case in settings["cases"]:
+    for case in cases:
         for host in HOSTS:
             ref = parse((folder / f"reference-{host}-{case}.log").read_text(), case, 0)
             if ref["plans"]:
                 raise ValueError(f"{case}: reference unexpectedly ran register code")
             verify(references.setdefault(case, ref), ref, "A")
+    return references
+
+
+def verify_trial_logs(folder, row, reference, mode, label, count, operations):
+    case = row["name"]
+    prefix = f"{row['round']:02d}-{row['host']}-{case}-{label}"
+    cold = parse((folder / f"{prefix}-cold.log").read_text(), case, 0)
+    warm = parse((folder / f"{prefix}-warm.log").read_text(), case, count, operations)
+    verify_pair(reference, mode, cold, warm)
+    if any(row[k] != v for k, v in cold.items()) or row["warmNs"] != warm["warmNs"]:
+        raise ValueError(f"{prefix}: recorded metrics differ from process logs")
+
+
+def verify_logs(folder, rows, settings):
+    """Recompute the guest metrics from independent reference, cold and warm process logs."""
+    references = read_references(folder, settings["cases"])
     for row in rows:
         case, mode = row["name"], row["mode"]
         _, count, length = profile_for(settings, row["host"], case)
         operations = length if settings["profileUnit"] == "operations" else None
-        prefix = f"{row['round']:02d}-{row['host']}-{case}-{mode}"
-        cold = parse((folder / f"{prefix}-cold.log").read_text(), case, 0)
-        warm = parse((folder / f"{prefix}-warm.log").read_text(), case, count, operations)
-        verify_pair(references[case], mode, cold, warm)
-        if any(row[k] != v for k, v in cold.items()) or row["warmNs"] != warm["warmNs"]:
-            raise ValueError(f"{prefix}: recorded metrics differ from process logs")
+        verify_trial_logs(folder, row, references[case], mode, mode, count, operations)
 
 
 def load_results(folder, check_logs=False):
