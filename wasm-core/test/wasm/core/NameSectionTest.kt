@@ -51,6 +51,35 @@ class NameSectionTest {
     }
 
     @Test
+    fun consumesAllTwelveNameSubsectionsFromWasmTools(): Unit = runBlocking {
+        // wasm-tools 1.264.0, with one named entry in each index space.
+        val bytes = (
+            "0061736d01000000010e035f017f0060017f0060017f017f0302010204040170000105030100" +
+            "010d030100010606017f0041000b090501010001000a09010700027f20000b0b0b0401010161" +
+            "0051046e616d650002016d010401000166020601000100016103060100010001620404010001" +
+            "5405040100017406040100014d0704010001670804010001650904010001640a060100010001" +
+            "780b040100017a"
+        ).hexToByteArray()
+        val module = Module.decode(bytes)
+        val names = assertNotNull(module.nameSection)
+        assertEquals("m", names.moduleName)
+        assertEquals(mapOf(0 to "f"), names.functionNames)
+        assertEquals(mapOf(0 to mapOf(0 to "a")), names.localNames)
+        assertEquals(mapOf(0 to mapOf(0 to "b")), names.labelNames)
+        assertEquals(mapOf(0 to "T"), names.typeNames)
+        assertEquals(mapOf(0 to "t"), names.tableNames)
+        assertEquals(mapOf(0 to "M"), names.memoryNames)
+        assertEquals(mapOf(0 to "g"), names.globalNames)
+        assertEquals(mapOf(0 to "e"), names.elementNames)
+        assertEquals(mapOf(0 to "d"), names.dataNames)
+        assertEquals(mapOf(0 to mapOf(0 to "x")), names.fieldNames)
+        assertEquals(mapOf(0 to "z"), names.tagNames)
+        assertFails { (names.fieldNames.getValue(0) as MutableMap).clear() }
+        assertFails { (names.tagNames as MutableMap).clear() }
+        assertEquals(listOf(Value.I32(42)), Instance(module).invokeFunction(0, listOf(Value.I32(42))))
+    }
+
+    @Test
     fun malformedNamesAreIgnoredWithoutChangingModuleSemantics(): Unit = runBlocking {
         val duplicate = byteArrayOf(2, 0) + name("first") + byteArrayOf(0) + name("last")
         val unordered = byteArrayOf(2, 1) + name("first") + byteArrayOf(0) + name("last")
@@ -59,6 +88,13 @@ class NameSectionTest {
             functions + functions,
             functions + moduleName,
             section(0, name("ok") + byteArrayOf(0)),
+            section(3, byteArrayOf(1, 0) + duplicate),
+            section(10, byteArrayOf(1, 0) + unordered),
+            section(10, byteArrayOf(1, 0, 1, 0, 1, -1)),
+            section(11, byteArrayOf(1, 0, 42)),
+            section(11, duplicate),
+            section(9, unordered),
+            section(7, byteArrayOf(0, 0)),
             section(1, duplicate),
             section(1, unordered),
             section(1, byteArrayOf(0, 0)),

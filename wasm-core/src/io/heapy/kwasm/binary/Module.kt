@@ -194,9 +194,7 @@ internal class ModuleBuilder {
 private fun CustomSection.decodeNameSectionOrNull(): NameSection? {
     return try {
         val reader = ByteReader(rawBytes)
-        var moduleName: String? = null
-        var functionNames = emptyMap<Int, String>()
-        var localNames = emptyMap<Int, Map<Int, String>>()
+        var names = NameSection()
         var lastKind = -1
         while (!reader.isEof()) {
             val kind = reader.readByte().toInt() and 0xFF
@@ -204,19 +202,31 @@ private fun CustomSection.decodeNameSectionOrNull(): NameSection? {
             lastKind = kind
             val size = reader.readSize("name subsection size", reader.remaining)
             val subsection = reader.readReader(size)
-            when (kind) {
-                0 -> moduleName = subsection.readName()
-                1 -> functionNames = subsection.readNameMap { readName() }
-                2 -> localNames = subsection.readNameMap { readNameMap { readName() } }
+            names = when (kind) {
+                0 -> names.copy(moduleName = subsection.readName())
+                1 -> names.copy(functionNames = subsection.directNames())
+                2 -> names.copy(localNames = subsection.indirectNames())
+                3 -> names.copy(labelNames = subsection.indirectNames())
+                4 -> names.copy(typeNames = subsection.directNames())
+                5 -> names.copy(tableNames = subsection.directNames())
+                6 -> names.copy(memoryNames = subsection.directNames())
+                7 -> names.copy(globalNames = subsection.directNames())
+                8 -> names.copy(elementNames = subsection.directNames())
+                9 -> names.copy(dataNames = subsection.directNames())
+                10 -> names.copy(fieldNames = subsection.indirectNames())
+                11 -> names.copy(tagNames = subsection.directNames())
                 else -> continue // Future subsections are opaque, but still size-bounded.
             }
             if (!subsection.isEof()) return null
         }
-        NameSection(moduleName, functionNames, localNames)
+        names
     } catch (_: WasmDecodeException) {
         null
     }
 }
+
+private fun ByteReader.directNames(): Map<Int, String> = readNameMap { readName() }
+private fun ByteReader.indirectNames(): Map<Int, Map<Int, String>> = readNameMap { directNames() }
 
 /** Each level of a direct or indirect name map has its own increasing u32 index space. */
 private inline fun <T> ByteReader.readNameMap(readValue: ByteReader.() -> T): Map<Int, T> {
@@ -353,9 +363,22 @@ public class CustomSection private constructor(internal val rawBytes: ByteArray,
     override fun hashCode(): Int = 31 * name.hashCode() + rawBytes.contentHashCode()
 }
 
+/**
+ * Optional names indexed by their module index. Locals and labels are grouped by
+ * function, fields by type. Indices preserve all 32 bits and do not imply a valid target.
+ */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public data class NameSection(
     public val moduleName: String? = null,
     public val functionNames: Map<Int, String> = emptyMap(),
     public val localNames: Map<Int, Map<Int, String>> = emptyMap(),
+    public val labelNames: Map<Int, Map<Int, String>> = emptyMap(),
+    public val typeNames: Map<Int, String> = emptyMap(),
+    public val tableNames: Map<Int, String> = emptyMap(),
+    public val memoryNames: Map<Int, String> = emptyMap(),
+    public val globalNames: Map<Int, String> = emptyMap(),
+    public val elementNames: Map<Int, String> = emptyMap(),
+    public val dataNames: Map<Int, String> = emptyMap(),
+    public val fieldNames: Map<Int, Map<Int, String>> = emptyMap(),
+    public val tagNames: Map<Int, String> = emptyMap(),
 )
