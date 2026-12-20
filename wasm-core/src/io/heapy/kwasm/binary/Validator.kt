@@ -877,70 +877,14 @@ private class Validator(
                 is F32Const -> push(ValType.F32)
                 is F64Const -> push(ValType.F64)
 
-                is RefNull -> {
-                    owner.validateHeapType(instruction.heap, instructionLocation(instructionIndex))
-                    push(RefType(instruction.heap, nullable = true))
-                }
-                is RefFunc -> {
-                    val typeIndex = owner.functionTypeIndex(instruction.funcIndex, instructionLocation(instructionIndex))
-                    owner.requireDeclaredFunctionRef(instruction.funcIndex, instructionLocation(instructionIndex))
-                    push(RefType(HeapType.Index(typeIndex), nullable = false))
-                }
-                RefIsNull -> {
-                    val actual = popAny()
-                    if (actual != null && actual !is RefType) {
-                        invalidInstruction("ref.is_null expected a reference, found $actual", instructionIndex)
-                    }
-                    push(ValType.I32)
-                }
-                RefEq -> {
-                    pop(EqRefType)
-                    pop(EqRefType)
-                    push(ValType.I32)
-                }
-                RefAsNonNull -> {
-                    val actual = popAny()
-                    val ref = actual as? RefType
-                    if (actual != null && ref == null) {
-                        invalidInstruction("ref.as_non_null expected a reference, found $actual", instructionIndex)
-                    }
-                    if (ref != null) push(ref.copy(nullable = false))
-                }
-                is BrOnNull -> validateBrOnNull(instruction.depth, branchOnNull = true, instructionIndex)
-                is BrOnNonNull -> validateBrOnNull(instruction.depth, branchOnNull = false, instructionIndex)
-
-                Unreachable -> markUnreachable()
-                Nop -> Unit
-                Return -> {
-                    popAll(functionType.results)
-                    markUnreachable()
-                }
+                is Reference -> validateReference(instruction, instructionIndex)
+                is Control -> validateControl(instruction, instructionIndex)
                 is Drop -> {
                     if (instruction.n < 1) invalidInstruction("drop count must be positive", instructionIndex)
                     repeat(instruction.n) { popAny() }
                 }
                 Select -> validateUntypedSelect(instructionIndex)
                 is SelectT -> validateTypedSelect(instruction.types, instructionIndex)
-
-                is Block -> validateBlock(instruction.blockType, instruction.body, isLoop = false, instructionIndex)
-                is Loop -> validateBlock(instruction.blockType, instruction.body, isLoop = true, instructionIndex)
-                is If -> validateIf(instruction, instructionIndex)
-                Else -> invalidInstruction("standalone else marker", instructionIndex)
-                End -> invalidInstruction("standalone end marker", instructionIndex)
-                is Br -> {
-                    val target = controlAtDepth(instruction.depth, instructionIndex)
-                    recordBranchExit(target)
-                    popAll(target.labelTypes)
-                    markUnreachable()
-                }
-                is BrIf -> {
-                    pop(ValType.I32)
-                    val target = controlAtDepth(instruction.depth, instructionIndex)
-                    recordBranchExit(target)
-                    popAll(target.labelTypes)
-                    pushAll(target.labelTypes)
-                }
-                is BrTable -> validateBrTable(instruction, instructionIndex)
 
                 is CallSite -> validateCall(instruction, instructionIndex)
 
@@ -989,9 +933,75 @@ private class Validator(
                     }
                     markUnreachable()
                 }
+                is Gc -> validateGc(instruction, instructionIndex)
+            }
+        }
+
+        private fun validateReference(instruction: Reference, instructionIndex: Int) {
+            when (instruction) {
+                is RefNull -> {
+                    owner.validateHeapType(instruction.heap, instructionLocation(instructionIndex))
+                    push(RefType(instruction.heap, nullable = true))
+                }
+                is RefFunc -> {
+                    val typeIndex = owner.functionTypeIndex(instruction.funcIndex, instructionLocation(instructionIndex))
+                    owner.requireDeclaredFunctionRef(instruction.funcIndex, instructionLocation(instructionIndex))
+                    push(RefType(HeapType.Index(typeIndex), nullable = false))
+                }
+                RefIsNull -> {
+                    val actual = popAny()
+                    if (actual != null && actual !is RefType) {
+                        invalidInstruction("ref.is_null expected a reference, found $actual", instructionIndex)
+                    }
+                    push(ValType.I32)
+                }
+                RefEq -> {
+                    pop(EqRefType)
+                    pop(EqRefType)
+                    push(ValType.I32)
+                }
+                RefAsNonNull -> {
+                    val actual = popAny()
+                    val ref = actual as? RefType
+                    if (actual != null && ref == null) {
+                        invalidInstruction("ref.as_non_null expected a reference, found $actual", instructionIndex)
+                    }
+                    if (ref != null) push(ref.copy(nullable = false))
+                }
+                is BrOnNull -> validateBrOnNull(instruction.depth, branchOnNull = true, instructionIndex)
+                is BrOnNonNull -> validateBrOnNull(instruction.depth, branchOnNull = false, instructionIndex)
                 is RefCheck -> validateRefTestOrCast(instruction, instructionIndex)
                 is BrOnCast -> validateBrOnCast(instruction, instructionIndex)
-                is Gc -> validateGc(instruction, instructionIndex)
+            }
+        }
+
+        private fun validateControl(instruction: Control, instructionIndex: Int) {
+            when (instruction) {
+                Unreachable -> markUnreachable()
+                Nop -> Unit
+                Return -> {
+                    popAll(functionType.results)
+                    markUnreachable()
+                }
+                is Block -> validateBlock(instruction.blockType, instruction.body, isLoop = false, instructionIndex)
+                is Loop -> validateBlock(instruction.blockType, instruction.body, isLoop = true, instructionIndex)
+                is If -> validateIf(instruction, instructionIndex)
+                Else -> invalidInstruction("standalone else marker", instructionIndex)
+                End -> invalidInstruction("standalone end marker", instructionIndex)
+                is Br -> {
+                    val target = controlAtDepth(instruction.depth, instructionIndex)
+                    recordBranchExit(target)
+                    popAll(target.labelTypes)
+                    markUnreachable()
+                }
+                is BrIf -> {
+                    pop(ValType.I32)
+                    val target = controlAtDepth(instruction.depth, instructionIndex)
+                    recordBranchExit(target)
+                    popAll(target.labelTypes)
+                    pushAll(target.labelTypes)
+                }
+                is BrTable -> validateBrTable(instruction, instructionIndex)
             }
         }
 

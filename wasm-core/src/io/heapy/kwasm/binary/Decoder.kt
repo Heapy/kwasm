@@ -599,96 +599,91 @@ public class ModuleDecoder(
 
     // ---- instruction sequences ----
 
-    /** Returns null for structural markers consumed internally. */
-    private fun readInstr(r: ByteReader, allowDataIndices: Boolean): Instr? {
-        val op = r.readByte().toInt() and 0xFF
-        return when (op) {
-            0x00 -> Unreachable
-            0x01 -> Nop
-            0x02 -> {
-                r.fail("internal decoder error: block was not handled by the sequence parser")
-            }
-            0x03 -> {
-                r.fail("internal decoder error: loop was not handled by the sequence parser")
-            }
-            0x04 -> {
-                r.fail("internal decoder error: if was not handled by the sequence parser")
-            }
-            0x06 -> r.fail("internal decoder error: try was not handled by the sequence parser")
-            0x07 -> r.fail("misplaced legacy catch opcode")
-            0x08 -> Throw(readIndex(r))
-            0x09 -> Rethrow(readIndex(r))
-            0x0A -> ThrowRef
-            0x0B -> { End } // standalone end (only at top-level); ignore
-            0x0C -> Br(readIndex(r))
-            0x0D -> BrIf(readIndex(r))
-            0x0E -> {
-                val n = r.readSize("br_table target count", r.remaining)
-                val targets = IntArray(n) { readIndex(r) }
-                val def = readIndex(r)
-                BrTable(targets, def)
-            }
-            0x0F -> Return
-            0x10 -> Call(readIndex(r))
-            0x11 -> CallIndirect(readIndex(r), readIndex(r))
-            0x12 -> Call(readIndex(r), tail = true)
-            0x13 -> CallIndirect(readIndex(r), readIndex(r), tail = true)
-            0x14 -> CallRef(readIndex(r))
-            0x15 -> CallRef(readIndex(r), tail = true)
+    private fun readInstr(r: ByteReader, op: Int, allowDataIndices: Boolean): Instr = when (op) {
+        in 0x00..0x1F -> readControlOrParametric(r, op)
+        in 0x20..0x26 -> readIndexed(r, op)
+        in 0x28..0x40 -> readMemoryInstr(r, op)
+        0x41 -> I32Const(r.readS32())
+        0x42 -> I64Const(r.readS64())
+        0x43 -> F32Const(r.readF32())
+        0x44 -> F64Const(r.readF64())
 
-            0x1A -> Drop()
-            0x1B -> Select
-            0x1C -> {
-                val n = r.readSize("typed select result count", r.remaining)
-                val types = ArrayList<ValType>(n)
-                repeat(n) { types.add(readValType(r)) }
-                SelectT(types)
-            }
-            0x1F -> {
-                r.fail("internal decoder error: try_table was not handled by the sequence parser")
-            }
+        in 0x45..0xC4 -> Numeric(op)
+        in 0xD0..0xD6 -> readReferenceInstr(r, op)
+        0xFC -> readFcInstr(r, allowDataIndices)
+        0xFB -> readGcInstr(r, allowDataIndices)
+        0xFD -> readSimdInstr(r)
+        0xFE -> readThreadsInstr(r)
+        else -> r.fail("unknown opcode 0x${op.toString(16)}")
+    }
 
-            0x20 -> LocalGet(readIndex(r))
-            0x21 -> LocalSet(readIndex(r))
-            0x22 -> LocalTee(readIndex(r))
-            0x23 -> GlobalGet(readIndex(r))
-            0x24 -> GlobalSet(readIndex(r))
-            0x25 -> TableGet(readIndex(r))
-            0x26 -> TableSet(readIndex(r))
-
-            in 0x28..0x35 -> {
-                val memarg = readMemArg(r)
-                Load(op, memarg.align, memarg.offset, memarg.memoryIndex)
-            }
-            in 0x36..0x3E -> {
-                val memarg = readMemArg(r)
-                Store(op, memarg.align, memarg.offset, memarg.memoryIndex)
-            }
-            0x3F -> MemorySize(readIndex(r))
-            0x40 -> MemoryGrow(readIndex(r))
-
-            0x41 -> I32Const(r.readS32())
-            0x42 -> I64Const(r.readS64())
-            0x43 -> F32Const(r.readF32())
-            0x44 -> F64Const(r.readF64())
-
-            in 0x45..0xC4 -> Numeric(op)
-
-            0xD0 -> RefNull(readHeapType(r))
-            0xD1 -> RefIsNull
-            0xD2 -> RefFunc(readIndex(r))
-            0xD3 -> RefEq
-            0xD4 -> RefAsNonNull
-            0xD5 -> BrOnNull(readIndex(r))
-            0xD6 -> BrOnNonNull(readIndex(r))
-
-            0xFC -> readFcInstr(r, allowDataIndices)
-            0xFB -> readGcInstr(r, allowDataIndices)
-            0xFD -> readSimdInstr(r)
-            0xFE -> readThreadsInstr(r)
-
-            else -> r.fail("unknown opcode 0x${op.toString(16)}")
+    private fun readControlOrParametric(r: ByteReader, op: Int): Instr = when (op) {
+        0x00 -> Unreachable
+        0x01 -> Nop
+        0x08 -> Throw(readIndex(r))
+        0x09 -> Rethrow(readIndex(r))
+        0x0A -> ThrowRef
+        0x0C -> Br(readIndex(r))
+        0x0D -> BrIf(readIndex(r))
+        0x0E -> {
+            val n = r.readSize("br_table target count", r.remaining)
+            val targets = IntArray(n) { readIndex(r) }
+            val def = readIndex(r)
+            BrTable(targets, def)
         }
+        0x0F -> Return
+        0x10 -> Call(readIndex(r))
+        0x11 -> CallIndirect(readIndex(r), readIndex(r))
+        0x12 -> Call(readIndex(r), tail = true)
+        0x13 -> CallIndirect(readIndex(r), readIndex(r), tail = true)
+        0x14 -> CallRef(readIndex(r))
+        0x15 -> CallRef(readIndex(r), tail = true)
+
+        0x1A -> Drop()
+        0x1B -> Select
+        0x1C -> {
+            val n = r.readSize("typed select result count", r.remaining)
+            val types = ArrayList<ValType>(n)
+            repeat(n) { types.add(readValType(r)) }
+            SelectT(types)
+        }
+        else -> r.fail("unknown opcode 0x${op.toString(16)}")
+    }
+
+    private fun readIndexed(r: ByteReader, op: Int): Instr = when (op) {
+        0x20 -> LocalGet(readIndex(r))
+        0x21 -> LocalSet(readIndex(r))
+        0x22 -> LocalTee(readIndex(r))
+        0x23 -> GlobalGet(readIndex(r))
+        0x24 -> GlobalSet(readIndex(r))
+        0x25 -> TableGet(readIndex(r))
+        0x26 -> TableSet(readIndex(r))
+        else -> error("invalid indexed opcode $op")
+    }
+
+    private fun readMemoryInstr(r: ByteReader, op: Int): Instr = when (op) {
+        in 0x28..0x35 -> {
+            val memarg = readMemArg(r)
+            Load(op, memarg.align, memarg.offset, memarg.memoryIndex)
+        }
+        in 0x36..0x3E -> {
+            val memarg = readMemArg(r)
+            Store(op, memarg.align, memarg.offset, memarg.memoryIndex)
+        }
+        0x3F -> MemorySize(readIndex(r))
+        0x40 -> MemoryGrow(readIndex(r))
+        else -> error("invalid memory opcode $op")
+    }
+
+    private fun readReferenceInstr(r: ByteReader, op: Int): Instr = when (op) {
+        0xD0 -> RefNull(readHeapType(r))
+        0xD1 -> RefIsNull
+        0xD2 -> RefFunc(readIndex(r))
+        0xD3 -> RefEq
+        0xD4 -> RefAsNonNull
+        0xD5 -> BrOnNull(readIndex(r))
+        0xD6 -> BrOnNonNull(readIndex(r))
+        else -> error("invalid reference opcode $op")
     }
 
     private fun readCatchClause(r: ByteReader): CatchClause = when (
@@ -758,35 +753,29 @@ public class ModuleDecoder(
         }
 
         while (true) {
-            when (val opcode = r.peekByte().toInt() and 0xFF) {
+            when (val opcode = r.readByte().toInt() and 0xFF) {
                 0x02, 0x03 -> {
-                    r.readByte()
                     push(BlockInstructionFrame(opcode, readBlockType(r)))
                 }
                 0x04 -> {
-                    r.readByte()
                     push(IfInstructionFrame(readBlockType(r)))
                 }
                 0x06 -> {
-                    r.readByte()
                     push(LegacyTryInstructionFrame(readBlockType(r)))
                 }
                 0x1F -> {
-                    r.readByte()
                     val blockType = readBlockType(r)
                     val catchCount = r.readSize("catch clause count", r.remaining)
                     val catches = List(catchCount) { readCatchClause(r) }
                     push(TryTableInstructionFrame(blockType, catches))
                 }
                 0x05 -> {
-                    r.readByte()
                     val frame = frames.lastOrNull() as? IfInstructionFrame
                         ?: r.fail("misplaced else opcode")
                     if (frame.inElse) r.fail("duplicate else opcode")
                     frame.inElse = true
                 }
                 0x07 -> {
-                    r.readByte()
                     val frame = frames.lastOrNull() as? LegacyTryInstructionFrame
                         ?: r.fail("misplaced legacy catch opcode")
                     if (frame.catchAll != null || frame.delegateDepth != null) {
@@ -797,7 +786,6 @@ public class ModuleDecoder(
                     ).also(frame.catches::add)
                 }
                 0x19 -> {
-                    r.readByte()
                     val frame = frames.lastOrNull() as? LegacyTryInstructionFrame
                         ?: r.fail("misplaced legacy catch_all opcode")
                     if (frame.catchAll != null || frame.delegateDepth != null) {
@@ -807,7 +795,6 @@ public class ModuleDecoder(
                     frame.catchAll = mutableListOf()
                 }
                 0x18 -> {
-                    r.readByte()
                     val frame = frames.lastOrNull() as? LegacyTryInstructionFrame
                         ?: r.fail("misplaced legacy delegate opcode")
                     if (
@@ -822,15 +809,11 @@ public class ModuleDecoder(
                     activeBody().add(complete(frame))
                 }
                 0x0B -> {
-                    r.readByte()
                     if (frames.size == 1) return root.body
                     val frame = frames.removeLast()
                     activeBody().add(complete(frame))
                 }
-                else -> activeBody().add(
-                    readInstr(r, allowDataIndices)
-                        ?: r.fail("opcode 0x${opcode.toString(16)} produced no instruction"),
-                )
+                else -> activeBody().add(readInstr(r, opcode, allowDataIndices))
             }
         }
     }

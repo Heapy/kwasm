@@ -12,16 +12,16 @@ public sealed class Instr {
     public data class F32Const(public val value: Float) : Instr() { override val opcode: Int = 0x43 }
     public data class F64Const(public val value: Double) : Instr() { override val opcode: Int = 0x44 }
 
-    // --- Reference instructions ---
-    public data class RefNull(public val heap: HeapType) : Instr() { override val opcode: Int = 0xD0 }
-    public object RefIsNull : Instr() { override val opcode: Int = 0xD1 }
-    public data class RefFunc(public val funcIndex: Int) : Instr() { override val opcode: Int = 0xD2 }
-    public object RefEq : Instr() { override val opcode: Int = 0xD3 }
-    public object RefAsNonNull : Instr() { override val opcode: Int = 0xD4 }
-    public data class BrOnNull(public val depth: Int) : Instr() { override val opcode: Int = 0xD5 }
-    public data class BrOnNonNull(public val depth: Int) : Instr() { override val opcode: Int = 0xD6 }
+    public sealed class Reference : Instr()
+    public data class RefNull(public val heap: HeapType) : Reference() { override val opcode: Int = 0xD0 }
+    public object RefIsNull : Reference() { override val opcode: Int = 0xD1 }
+    public data class RefFunc(public val funcIndex: Int) : Reference() { override val opcode: Int = 0xD2 }
+    public object RefEq : Reference() { override val opcode: Int = 0xD3 }
+    public object RefAsNonNull : Reference() { override val opcode: Int = 0xD4 }
+    public data class BrOnNull(public val depth: Int) : Reference() { override val opcode: Int = 0xD5 }
+    public data class BrOnNonNull(public val depth: Int) : Reference() { override val opcode: Int = 0xD6 }
 
-    public sealed class RefCheck : Instr() {
+    public sealed class RefCheck : Reference() {
         public abstract val targetType: RefType
     }
     public data class RefTest(override val targetType: RefType) : RefCheck() {
@@ -35,44 +35,44 @@ public sealed class Instr {
         public val sourceType: RefType,
         public val targetType: RefType,
         public val onFailure: Boolean = false,
-    ) : Instr() {
+    ) : Reference() {
         override val opcode: Int get() = if (onFailure) 0x19_FB else 0x18_FB
     }
 
     // --- Parametric ---
-    public object Unreachable : Instr() { override val opcode: Int = 0x00 }
-    public object Nop : Instr() { override val opcode: Int = 0x01 }
-    public object Return : Instr() { override val opcode: Int = 0x0F }
     public data class Drop(public val n: Int = 1) : Instr() { override val opcode: Int = 0x1A }
     public object Select : Instr() { override val opcode: Int = 0x1B }
     public data class SelectT(public val types: List<ValType>) : Instr() { override val opcode: Int = 0x1C }
 
-    // --- Control ---
+    public sealed class Control : Instr()
+    public object Unreachable : Control() { override val opcode: Int = 0x00 }
+    public object Nop : Control() { override val opcode: Int = 0x01 }
+    public object Return : Control() { override val opcode: Int = 0x0F }
     public data class Block(
         public val blockType: BlockType,
         public val body: List<Instr>,
-    ) : Instr() { override val opcode: Int = 0x02 }
+    ) : Control() { override val opcode: Int = 0x02 }
 
     public data class Loop(
         public val blockType: BlockType,
         public val body: List<Instr>,
-    ) : Instr() { override val opcode: Int = 0x03 }
+    ) : Control() { override val opcode: Int = 0x03 }
 
     public data class If(
         public val blockType: BlockType,
         public val thenBody: List<Instr>,
         public val elseBody: List<Instr>,
-    ) : Instr() { override val opcode: Int = 0x04 }
+    ) : Control() { override val opcode: Int = 0x04 }
 
-    public object Else : Instr() { override val opcode: Int = 0x05 }
-    public object End : Instr() { override val opcode: Int = 0x0B }
+    public object Else : Control() { override val opcode: Int = 0x05 }
+    public object End : Control() { override val opcode: Int = 0x0B }
 
-    public data class Br(public val depth: Int) : Instr() { override val opcode: Int = 0x0C }
-    public data class BrIf(public val depth: Int) : Instr() { override val opcode: Int = 0x0D }
+    public data class Br(public val depth: Int) : Control() { override val opcode: Int = 0x0C }
+    public data class BrIf(public val depth: Int) : Control() { override val opcode: Int = 0x0D }
     public class BrTable(
         targets: IntArray,
         public val defaultTarget: Int,
-    ) : Instr() {
+    ) : Control() {
         private val targetValues: IntArray = targets.copyOf()
         public val targets: IntArray get() = targetValues.copyOf()
         internal val rawTargets: IntArray get() = targetValues

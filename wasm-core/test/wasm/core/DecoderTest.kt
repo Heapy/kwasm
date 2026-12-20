@@ -57,6 +57,18 @@ class DecoderTest {
     }
 
     @Test
+    fun reservedOpcodesBetweenFamiliesRemainMalformedInNestedCode() {
+        val reserved = listOf(0x16, 0x17, 0x1d, 0x1e, 0x27, 0xff) + (0xc5..0xcf) + (0xd7..0xfa)
+        for (opcode in reserved) {
+            val instructions = byteArrayOf(0x02, 0x40, 0x01, opcode.toByte(), 0x0b)
+            val failure = assertFailsWith<WasmDecodeException>("opcode 0x${opcode.toString(16)}") {
+                Module.decode(moduleWithFunction(instructions))
+            }
+            assertTrue("unknown opcode 0x${opcode.toString(16)}" in failure.message.orEmpty())
+        }
+    }
+
+    @Test
     fun lebReadersRejectUnusedBitsAndOverlongRepresentations() {
         assertFailsWith<WasmDecodeException> {
             ByteReader(byteArrayOf(0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x10))
