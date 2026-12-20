@@ -2,7 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.functionTypeMatches
-import io.heapy.kwasm.ir.FieldRead
+import io.heapy.kwasm.ir.InlinePlan
 import io.heapy.kwasm.ir.IrInstruction
 
 /** True leaves a frozen pending import for the suspendable dispatcher. */
@@ -66,9 +66,11 @@ private fun Instance.pushGuestCall(
     }
 
     stack.ensureCallCapacity(parameters, declared)
-    val plan = store.code.planFor(function.body)
-    val read = plan.fieldRead
-    if (read != null && arguments == null && !tail && parameters == 1 && results == 1 && tryFieldRead(read)) return
+    val plan = store.code.planFor(function.body, module)
+    if (arguments == null && !tail) {
+        val short = plan.inlinePlan
+        if (short != null && results == short.results && tryInlineCall(short, base, parameters, declared)) return
+    }
 
     val localsBase = stack.locals.size
     if (arguments == null) {
@@ -103,23 +105,74 @@ private fun Instance.pushGuestCall(
 }
 
 /**
- * The call checkpoint and capacity checks have already run. Keep the receiver and
+ * The call checkpoint and capacity checks have already run. Keep the arguments and
  * the countdown intact on any miss so the real frame can pause or fault at its source PC.
  */
-private fun Instance.tryFieldRead(read: FieldRead): Boolean {
+private fun Instance.tryInlineCall(read: InlinePlan, base: Int, parameters: Int, declared: Int): Boolean {
     val config = store.config
     val meter = store.meter
     if (config.listener != null || meter.costs != null) return false
     val checked = config.checkpointMode == CheckpointMode.Enabled
-    if (checked && meter.remaining <= read.cost) return false
+    var cost = read.cost
+    if (checked && meter.remaining <= cost) return false
     val values = store.stack.values
-    val struct = (values.last() as? Value.Ref.Gc)?.value as? StructObject ?: return false
-    if (read.cast != null && !values.lastMatchesReference(module, read.cast)) return false
-
-    values.dropLast(1)
-    struct.pushTo(read.index, values, read.signed)
-    if (config.canonicalizeNaNs) values.canonicalizeTopNaN()
-    if (checked) meter.remaining -= read.cost
+    when (read) {
+        is InlinePlan.Argument -> {
+            if (read.index >= parameters) return false
+            if (read.index != 0) values.copyTo(base + read.index, values, base)
+            if (parameters > 1) values.truncate(base + 1)
+        }
+        is InlinePlan.Field -> {
+            if (parameters != 1) return false
+            val struct = (values.last() as? Value.Ref.Gc)?.value as? StructObject ?: return false
+            if (read.cast != null && !values.lastMatchesReference(module, read.cast)) return false
+            values.dropLast(1)
+            struct.pushTo(read.index, values, read.signed)
+        }
+        is InlinePlan.Global -> {
+            if (base >= config.limits.maxValueStackSlots) return false
+            val value = globals[read.index].value
+            values.truncate(base)
+            values.addLast(value)
+        }
+        is InlinePlan.ReturnIfZero -> {
+            if (base >= config.limits.maxValueStackSlots || (globals[read.index].value as Value.I32).v != 0) return false
+            values.truncate(base)
+        }
+        is InlinePlan.ArraySize -> {
+            if (parameters != 1) return false
+            val struct = (values.last() as? Value.Ref.Gc)?.value as? StructObject ?: return false
+            val array = (struct.reference(read.index) as? Value.Ref.Gc)?.value as? ArrayObject ?: return false
+            values.dropLast(1)
+            values.addLastI32(array.size)
+        }
+        is InlinePlan.FieldIfNull -> {
+            if (parameters != 1) return false
+            val struct = (values.last() as? Value.Ref.Gc)?.value as? StructObject ?: return false
+            val through = read.throughLastCall
+            if (through != 0) {
+                // Both getters reuse one local and one frame, each in addition to this call.
+                if (store.stack.frames.size >= config.limits.maxFrames - 1 ||
+                    store.stack.locals.size + parameters + declared >= config.limits.maxLocalStackSlots ||
+                    checked && store.controller.signals.pending
+                ) return false
+            }
+            if (!struct.reference(read.test).isNullRef()) return false
+            if (through != 0 && checked) {
+                if (store.controller.signals.pending) return false
+                // The entire path fits this slice. Settle both pure calls together and start
+                // the next countdown at the last call, exactly as if it had dispatched.
+                meter.remaining -= through
+                meter.arrive(beforeInstruction = false)
+                meter.renew()
+                cost -= through
+            }
+            values.dropLast(1)
+            struct.pushTo(read.index, values, read.signed)
+        }
+    }
+    if (config.canonicalizeNaNs && read.results != 0) values.canonicalizeTopNaN()
+    if (checked) meter.remaining -= cost
     return true
 }
 

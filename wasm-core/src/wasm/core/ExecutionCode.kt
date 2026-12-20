@@ -3,11 +3,12 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.BodyId
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.ir.ExecutableBody
-import io.heapy.kwasm.ir.FieldRead
 import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.I32Plan
-import io.heapy.kwasm.ir.fieldRead
+import io.heapy.kwasm.ir.InlinePlan
+import io.heapy.kwasm.ir.inlinePlan
 
 /** Counts and primitive array payload sizes. All caches are local to one [Store]. */
 @ExperimentalKwasmApi
@@ -23,8 +24,10 @@ public data class CodeCacheStats(
 )
 
 /** Store-local decisions. Ineligible bodies need no extra cache entries. */
-internal class BodyPlan(val id: BodyId?, val ir: ExecutableBody?, val fieldRead: FieldRead? = null) {
-    val fusions: ByteArray? = ir?.let { Fusion.plan(it, USE_TWO_SLOT_I32_EXPRESSION_PLAN) }
+internal class BodyPlan(val id: BodyId?, val ir: ExecutableBody?, val inlinePlan: InlinePlan? = null) {
+    // A failed early-return guard can still leave a long suffix to interpret.
+    val fusions: ByteArray? = if (ir == null || inlinePlan != null && inlinePlan.cost >= ir.size) null
+    else Fusion.plan(ir, USE_TWO_SLOT_I32_EXPRESSION_PLAN)
     var checkedI32 = false
     var i32: I32Plan? = null
 }
@@ -101,7 +104,7 @@ internal class ExecutionCode(
         i32ScratchBytes = i32.scratchWords * Int.SIZE_BYTES,
     )
 
-    fun planFor(body: List<Instr>): BodyPlan {
+    fun planFor(body: List<Instr>, module: Module? = null): BodyPlan {
         if (body.isEmpty()) return EMPTY_BODY_PLAN
         val id = (body as FrozenInstructions).id
         if (lastCode.id === id) return lastCode
@@ -116,7 +119,7 @@ internal class ExecutionCode(
         if (plannedBodies >= maxBodies || body.size > maxInstructions - plannedInstructions) {
             return EMPTY_BODY_PLAN
         }
-        val built = build(body)
+        val built = build(body, module)
         if (entry == null && page < pages.size) {
             val entries = pages[page] ?: arrayOfNulls<BodyPlan>(PAGE_SIZE).also { pages[page] = it }
             entries[slot] = built
@@ -131,9 +134,9 @@ internal class ExecutionCode(
         return built
     }
 
-    private fun build(body: FrozenInstructions): BodyPlan {
+    private fun build(body: FrozenInstructions, module: Module?): BodyPlan {
         val ir = if (body.size <= MAX_IR_BODY_INSTRUCTIONS && budget.tryReserve(body.size)) ExecutableBody(body) else null
-        return BodyPlan(body.id, ir, ir?.fieldRead(body))
+        return BodyPlan(body.id, ir, ir?.inlinePlan(body, module))
     }
 }
 

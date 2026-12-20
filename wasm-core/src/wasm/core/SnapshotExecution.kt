@@ -12,10 +12,11 @@ internal class PreparedExecution(
     fun install(): ExecutionStack {
         val code = instance.store.code
         for (index in 0 until stack.frames.size) {
-            val controls = stack.frames[index].controls
+            val frame = stack.frames[index]
+            val controls = frame.controls
             for (depth in 0 until controls.size) {
                 val control = controls[depth]
-                control.bodyPlan = code.planFor(control.body)
+                control.bodyPlan = code.planFor(control.body, if (depth == 0) frame.instance.module else null)
             }
         }
         storage.install()

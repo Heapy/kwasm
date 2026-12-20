@@ -17,6 +17,7 @@ internal object Fusion {
     const val LOAD_TEE = 9
     const val TWO_SLOT = 10
     const val EXPRESSION = 11
+    const val FIELD_PATH = 12
     const val MAX_DEPTH = 8
     private const val MIN_LENGTH = 6
     private const val MAX_LENGTH = 127
@@ -26,7 +27,11 @@ internal object Fusion {
 
     fun kind(code: Int): Int = if (code < 0) EXPRESSION else code ushr 3
     fun length(code: Int): Int = if (code < 0) -code else code and 7
-    fun stackGrowth(code: Int): Int = if (code < 0) MAX_DEPTH else 2
+    fun stackGrowth(code: Int): Int = when {
+        code < 0 -> MAX_DEPTH
+        kind(code) == FIELD_PATH -> 1
+        else -> 2
+    }
 
     fun plan(body: ExecutableBody, twoSlot: Boolean): ByteArray? {
         var entries: ByteArray? = null
@@ -54,6 +59,7 @@ internal object Fusion {
                 else -> encode(LOAD, count)
             }
         }
+        if (first == 0x20 && second and 255 == 0xfb) return fieldPath(pc)
         if (!second.producer()) return 0
         val third = opcodeAt(pc + 2)
         if (twoSlot && first == 0x20 && third.binary() && opcodeAt(pc + 3).producer() &&
@@ -87,8 +93,25 @@ internal object Fusion {
         return 0
     }
 
+    /**
+     * Validation guarantees that only references reach intermediate getters and casts.
+     * End at a getter and fit the length in the three bits of a fusion entry.
+     */
+    private fun ExecutableBody.fieldPath(pc: Int): Byte {
+        var length = 0
+        for (next in pc + 1 until minOf(size, pc + 7)) {
+            when (this[next].opcode) {
+                0x02_FB -> length = next - pc + 1
+                0x03_FB, 0x04_FB -> return encode(FIELD_PATH, next - pc + 1)
+                0x16_FB, 0x17_FB -> Unit
+                else -> break
+            }
+        }
+        return if (length == 0) 0 else encode(FIELD_PATH, length)
+    }
+
     private fun ExecutableBody.opcodeAt(pc: Int) = if (pc < size) this[pc].opcode else 0
     private fun Int.producer() = this == 0x20 || this == 0x41
-    private fun Int.binary() = this in 0x46..0x4F || this in 0x6A..0x78
+    private fun Int.binary() = i32Arity() == 2
     private fun Int.load() = this == 0x28 || this in 0x2C..0x2F
 }

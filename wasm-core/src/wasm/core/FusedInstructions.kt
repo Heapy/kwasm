@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.IndexType
+import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.IrInstruction
@@ -86,6 +87,25 @@ internal fun executeFusion(
                 }
                 if (kind != Fusion.LOAD) locals.setI32(base + body[end - 1].immediate, result)
                 if (kind != Fusion.LOAD_SET) stack.addLastI32(result)
+            }
+            Fusion.FIELD_PATH -> {
+                // Read the current object graph on every execution. On any failed guard the
+                // original stack and PC still describe the first local.get.
+                var value = locals[base + body[pc].immediate] as Value.Ref
+                for (i in pc + 1 until end - 1) {
+                    val op = body[i]
+                    if (op.subOpcode == 2) {
+                        val struct = (value as? Value.Ref.Gc)?.value as? StructObject ?: return false
+                        value = struct.reference(op.immediate)
+                    } else {
+                        val cast = control.body[i] as Instr.RefCast
+                        if (!value.matchesReference(cast.targetType, instance.module)) return false
+                    }
+                }
+                val struct = (value as? Value.Ref.Gc)?.value as? StructObject ?: return false
+                val field = body[end - 1]
+                struct.pushTo(field.immediate, stack, signed = field.subOpcode == 3)
+                if (instance.store.config.canonicalizeNaNs) stack.canonicalizeTopNaN()
             }
             Fusion.TWO_SLOT -> {
                 val left = locals.getI32(base + body[pc].immediate)
