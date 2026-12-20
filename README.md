@@ -310,9 +310,10 @@ static selections in admitted programs. The default [schedule C](benchmarks/REGI
 uses superinstructions without an accumulator. Exhausting a cache budget
 falls back to on-demand lowering. Snapshots omit this cache.
 See [execution and code generation](wasm-core/EXECUTION.md) for the common
-IR, interpreter tiers and state at exits. The optional [vector study](benchmarks/vector-study/)
-compares platform intrinsics and generated code. The runtime has no Vector API,
-ASM or Clang dependency.
+IR, interpreter tiers and state at exits. The [Core 3.0 measurements](benchmarks/CORE-3.0.md)
+compare startup, scalar guests and SIMD audio on JVM and Native. The optional
+[vector study](benchmarks/vector-study/) compares platform intrinsics and
+generated code. The runtime has no Vector API, ASM or Clang dependency.
 
 The manual [Performance workflow](.github/workflows/performance.yml) measures
 iOS incremental footprint and runs pinned Chasm/CoreMark comparisons on JVM and

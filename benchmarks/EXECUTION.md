@@ -9,7 +9,8 @@ Use [Kotlin/WASI](#linked-kotlinwasi-guest) to study calls and field reads,
 [CoreMark](#slot-dispatch-and-coremark) for integer loops and
 [alternating stores](#module-reuse) for cache behavior. The
 [register study](REGISTER_STUDY.md) includes compilation, UI host calls
-and snapshot recovery.
+and snapshot recovery. The [Core 3.0 comparison](CORE-3.0.md) repeats the
+scalar checks after SIMD, Memory64 and the snapshot changes.
 
 ## Scalar registers and SSA
 

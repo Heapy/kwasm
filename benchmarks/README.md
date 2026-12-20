@@ -2,6 +2,10 @@
 
 [Execution measurements](EXECUTION.md) compare module reuse, interpreter
 changes and real Kotlin/WASI calls on JVM and Native.
+The [Core 3.0 comparison](CORE-3.0.md) covers scalar guests, startup, peak
+memory and the main regression checks. Separate studies isolate
+[SIMD storage and fusion](SIMD.md), [platform kernels](vector-study/)
+and [Memory64 page storage](MEMORY64.md).
 
 This module supplies the evidence and gates for `TCK-9`, `SUSP-5`, `SNAP-6`,
 and the measurable parts of `NFR-1`. It uses
