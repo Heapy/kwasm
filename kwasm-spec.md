@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | **Status** | Draft 0.1 |
-| **Date** | 2026-07-18 |
+| **Date** | 2026-12-20 |
 | **Audience** | Runtime implementers, toolchain contributors |
 | **Name** | **kwasm** — Maven group `io.heapy.kwasm`, root package `io.heapy.kwasm`, repo `heapy/kwasm` |
-| **License (proposed)** | Apache-2.0 |
+| **License** | Apache-2.0 |
 
 ---
 
@@ -33,12 +33,9 @@ Requirements carry stable identifiers (`[EXEC-3]`, `[SNAP-5]`, …) for traceabi
 
 ### 3.1 Specification baseline
 
-The normative baseline is **WebAssembly 3.0** (the current "live" evergreen standard, released 2025-09-17):
-
-- Core spec (live draft, includes 3.0): <https://webassembly.github.io/spec/core/>
-- W3C Candidate Recommendation (evergreen, updated in place): <https://www.w3.org/TR/wasm-core-2/>
-- Wasm 3.0 announcement (feature summary): <https://webassembly.org/news/2025-09-17-wasm-3.0/>
-- Feature status matrix across engines: <https://webassembly.org/features/>
+Implement the [WebAssembly Core 3.0 rules](https://webassembly.github.io/spec/core/).
+Pin the [test suite and reference interpreter](https://github.com/WebAssembly/spec/tree/9d36019973201a19f9c9ebb0f10828b2fe2374aa) to `wg-3.0`.
+The [conformance report](wasm-tck/CORE-3.0.md) maps rules to implementation and evidence.
 
 ### 3.2 Feature matrix
 
@@ -49,8 +46,8 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 | Garbage collection (struct/array/i31, subtyping) | **MUST** | Required for Kotlin/Wasm guests | <https://github.com/WebAssembly/gc/blob/main/proposals/gc/MVP.md> |
 | Typed function references | **MUST** | Prerequisite of GC | <https://github.com/WebAssembly/function-references> |
 | Exception handling — standardized (`exnref`, `try_table`, `throw_ref`) | **MUST** | | <https://github.com/WebAssembly/exception-handling> |
-| Exception handling — legacy (`try`/`catch`/`delegate`) | **MUST** | Kotlin/Wasm toolchains still emit legacy EH by default in the wild; browsers document the legacy proposal as a baseline (<https://kotlinlang.org/docs/wasm-overview.html>) | same repo, `legacy/` docs |
-| Tail calls | **MUST** | Trivial with heap frames | <https://github.com/WebAssembly/tail-call> |
+| Exception handling — legacy (`try`/`catch`/`delegate`) | **MUST** | Compatibility extension for the [Kotlin/Wasm matrix](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md) | same repo, `legacy/` docs |
+| Tail calls | **MUST** | Replace the current frame and release its locals | <https://github.com/WebAssembly/tail-call> |
 | Extended constant expressions | **MUST** | | <https://github.com/WebAssembly/extended-const> |
 | Multiple memories | **MUST** | | <https://github.com/WebAssembly/multi-memory> |
 | Branch hinting | **MUST (parse & ignore)** | Hints carry no semantics for an interpreter | <https://github.com/WebAssembly/branch-hinting> |
@@ -64,7 +61,7 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 
 `[SPEC-1]` The Runtime MUST reject unsupported features at **validation** time with a diagnostic naming the feature, never by trapping mid-execution.
 
-`[SPEC-2]` The Runtime MUST be able to instantiate and run unmodified output of the Kotlin/Wasm compiler (`wasm-js` module semantics minus JS interop imports, and `wasm-wasi` target), for the Kotlin versions pinned in the compatibility corpus (§8.4). Kotlin/Wasm docs: <https://kotlinlang.org/docs/wasm-overview.html>, <https://kotlinlang.org/docs/wasm-wasi.html>.
+`[SPEC-2]` The Runtime MUST be able to instantiate and run unmodified output of the Kotlin/Wasm compiler (`wasm-js` module semantics minus JS interop imports, and `wasm-wasi` target), for the Kotlin versions pinned in the compatibility corpus (§8.3). Kotlin/Wasm docs: <https://kotlinlang.org/docs/wasm-overview.html>, <https://kotlinlang.org/docs/wasm-wasi.html>.
 
 ### 3.3 Non-goals (v1)
 
@@ -85,11 +82,11 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[ARCH-1]` `:core` MUST have exactly one third-party dependency: `kotlinx-coroutines-core` (<https://github.com/Kotlin/kotlinx.coroutines>). No reflection, no `java.*` beyond what KMP `jvmMain` needs internally.
 
-`[ARCH-2]` The semantics, IR lowering, stack maps and state publication protocol MUST live in common Kotlin. Platform-specific code MAY implement intrinsics or optional code generation. Each backend MUST preserve the observable behavior of the common interpreter.
+`[ARCH-2]` The semantics, IR lowering, stack maps and state publication protocol MUST live in common Kotlin. Eligible bodies follow `ExecutableBody → SSA → RegisterPlan`. Platform-specific code MAY implement intrinsics or optional code generation. Each backend MUST preserve the observable behavior of the common interpreter and rejoin it at an [instruction boundary](wasm-core/EXECUTION.md#state-at-an-execution-boundary).
 
 ### 4.2 Supported Kotlin/platform targets
 
-`[ARCH-3]` v1 targets: `jvm` (JDK 17+), `androidTarget` (API 26+), `iosArm64`, `iosSimulatorArm64`, `macosArm64`, `linuxX64`, `linuxArm64`. `mingwX64` and `js`/`wasmJs` are SHOULD, post-1.0.
+`[ARCH-3]` v1 targets: `jvm` (JDK 17+), `android` (API 26+), `iosArm64`, `iosSimulatorArm64`, `macosArm64`, `linuxX64`, `linuxArm64`. `mingwX64` and `js`/`wasmJs` are SHOULD, post-1.0.
 
 `[ARCH-4]` Use the Kotlin and coroutines versions in the [version catalog](gradle/libs.versions.toml).
 
@@ -117,7 +114,7 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[VAL-1]` Validation MUST implement the type system of the core spec (including GC subtyping and the `exnref` typing rules) and MUST be a separate, pure phase: a `Module` object existing implies validation succeeded.
 
-`[VAL-2]` Configurable structural limits enforced at validation/instantiation (defaults in parentheses): max module size (256 MiB), functions (1 M), function body size (7,654,321 bytes — the spec harness ceiling), locals per function (50,000), memory pages per memory (65,536 for i32), table elements (10 M), globals (1 M), recursion groups/types (1 M). Exceeding a limit is a distinct `LimitExceeded` error, not a generic failure.
+`[VAL-2]` Enforce [structural ceilings](wasm-core/src/io/heapy/kwasm/binary/Validator.kt) independently of [store budgets](wasm-core/src/wasm/core/StoreConfig.kt). The Core bounds are 2¹⁶ and 2⁴⁸ memory pages for i32 and i64. Tables admit 2³² − 1 and 2⁶⁴ − 1 elements respectively. A declaration exceeding a Core bound is invalid. A stricter local validation ceiling raises `LimitExceeded`. See [runtime allocation limits](README.md#store-limits-and-lifecycle).
 
 `[VAL-3]` `assert_invalid` corpus green (see §8.1).
 
@@ -145,7 +142,7 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[EXEC-11]` [Store storage limits](README.md#store-limits-and-lifecycle) apply to the sum of distinct memory pages and live table elements, including imports. A memory or table belongs to at most one store. Refused growth returns `-1` without modifying storage. Restore MUST validate projected usage before committing host state.
 
-`[EXEC-12]` All execution tiers MUST obey the [common IR and state publication contract](wasm-core/EXECUTION.md). Optimizations MUST preserve source PCs, trap ordering, stack limits, fuel and checkpoint semantics. A future JIT MAY specialize selected regions. Execution and recovery MUST remain available without host code generation.
+`[EXEC-12]` All execution tiers MUST obey the [common IR and state publication contract](wasm-core/EXECUTION.md). Optimizations MUST preserve source PCs, trap ordering, stack limits, fuel and checkpoint semantics. An optional compiler MAY specialize [guarded regions](wasm-core/EXECUTION.md#optional-vector-kernels). Execution and recovery MUST remain available without host code generation.
 
 ### 5.4 Suspension, cancellation, fuel `[SUSP]`
 
@@ -165,11 +162,11 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[SNAP-2]` Capture the instance storage, reachable guest heap, frames, value stack, pending import and optional host return protocol. A portable adapter supplies its return state during dispatch and exclusively owns resumption. Reject capture during adapter setup or cleanup. Host objects behind `externref` and open WASI resources require portable keys supplied through snapshot hooks.
 
-`[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 5 records store-wide storage limits and requires identical alias groups for imported memories, tables, globals and tags. It uses little-endian sections and stores numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
+`[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 5 records store-wide storage limits and requires identical alias groups for imported memories, tables, globals and tags. It uses little-endian sections, ordered runs of memory pages when the sparse-memory flag is set, and numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
 
-`[SNAP-4]` Portability: a snapshot taken on any supported target MUST restore on any other supported target with observably identical continued execution, given: `canonicalizeNaNs=true`, identical limits configuration, and deterministic host imports. This is enforced by cross-platform round-trip tests in CI (§8.5).
+`[SNAP-4]` For one runtime revision, preserve observable execution across targets with `canonicalizeNaNs=true`, the deterministic Relaxed SIMD profile, matching limits and deterministic imports. The [transfer tests](wasm-tck/README.md#pinned-scheduled-conformance-gate) require identical bytes at corresponding stops and successful continuation on another architecture. Never serialize host addresses, compiled code or register scratch.
 
-`[SNAP-5]` Integrity/confidentiality of snapshot bytes (signing, encryption) is the embedder's responsibility and out of scope; the format MUST however be safe to *decode* against hostile input (fuzzed, §8.5) — restore of malicious bytes may fail but must not corrupt the host.
+`[SNAP-5]` Integrity/confidentiality of snapshot bytes (signing, encryption) is the embedder's responsibility and out of scope; the format MUST however be safe to *decode* against hostile input (fuzzed, §8.4) — restore of malicious bytes may fail but must not corrupt the host.
 
 `[SNAP-6]` Performance target (SHOULD): snapshot encode throughput ≥ 1 GiB/s of linear memory on desktop-class hardware; memory overhead ≤ 1× captured state (streaming encode).
 
@@ -213,11 +210,11 @@ Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capa
 
 ## 7. Security requirements `[SEC]`
 
-`[SEC-1]` Untrusted-guest model: all guest-reachable state is bounds-checked Kotlin data; no `sun.misc.Unsafe`, no off-heap addressing in v1. A Runtime bug must degrade to a Kotlin exception, never host memory corruption (the "double sandbox" property).
+`[SEC-1]` All guest-reachable state in the portable runtime MUST use bounds-checked Kotlin data. It MUST NOT use `sun.misc.Unsafe` or off-heap guest memory. Experimental code generators are isolated in the optional benchmark project. A Runtime bug must degrade to a Kotlin exception, never host memory corruption (the "double sandbox" property).
 
 `[SEC-2]` No ambient authority: zero imports ⇒ pure compute. WASI grants are explicit, path-confined (preopen escape via `..`/symlinks MUST be blocked and tested).
 
-`[SEC-3]` Decoder/validator/snapshot-decoder MUST hold up under continuous fuzzing (§8.5) with sanitized allocation limits — hostile inputs may fail, never hang unbounded or allocate unbounded.
+`[SEC-3]` Decoder/validator/snapshot-decoder MUST hold up under continuous fuzzing (§8.4) with sanitized allocation limits — hostile inputs may fail, never hang unbounded or allocate unbounded.
 
 `[SEC-4]` Resource ceilings from `[VAL-2]`/`[EXEC-3]` plus wall-clock control via cancellation `[SUSP-2]` are the documented DoS answer; the docs MUST state plainly that hard CPU isolation still requires process isolation.
 
@@ -225,31 +222,19 @@ Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capa
 
 ### 8.1 Core specification test suite (primary TCK)
 
-- Canonical tests (part of the spec repo): <https://github.com/WebAssembly/spec/tree/main/test/core>
-- Aggregated suite incl. proposal snapshots: <https://github.com/WebAssembly/testsuite>
-- Reference interpreter (oracle for differential runs): <https://github.com/WebAssembly/spec/tree/main/interpreter>
+`[TCK-1]` Convert the complete pinned corpus using WABT and wasm-tools. Execute all commands, including registrations, definitions, instantiations and negative assertions. Keep decoder, validation, linking, initialization, exception, trap and exhaustion outcomes distinct.
 
-`[TCK-1]` Harness: `.wast` scripts are converted with `wast2json` from WABT (<https://github.com/WebAssembly/wabt>, tool doc: <https://github.com/WebAssembly/wabt/blob/main/docs/wast2json.md>) into `.json` + `.wasm` at build time; a `commonTest` runner executes all assertion kinds (`assert_return`, `assert_trap`, `assert_malformed`, `assert_invalid`, `assert_unlinkable`, `assert_exhaustion`, registrations/linking).
+`[TCK-2]` Require every script and command in the [pinned manifest](wasm-tck/README.md#pinned-scheduled-conformance-gate) on JVM, Linux x64 and arm64, macOS arm64 and the arm64 iOS simulator. Reject missing reports and exclusions. Track converter limitations separately and run the affected scripts with the alternate converter.
 
-`[TCK-2]` A single checked-in **exclusion list** (file per feature: `simd.txt`, `threads.txt`, …) is the only mechanism for skipping tests; each entry carries an issue link. CI gate: 100% pass of non-excluded tests **on every supported target** (JVM, macosArm64, linuxX64, iosSimulatorArm64 at minimum).
-
-`[TCK-3]` GC / typed references / EH (both encodings) / tail-call / extended-const / multi-memory tests from the current suite are in scope from M3; memory64 tests activate with M5+.
+`[TCK-3]` Run each script in the default VM, with unit costs forcing individual source instructions and with deterministic arithmetic NaNs. Check reached opcode sets on each target. On JVM also replay after composing text modules and compare fixed-width SIMD with Wasmtime.
 
 ### 8.2 WASI TCK
 
-- Official suite: <https://github.com/WebAssembly/wasi-testsuite> (Preview 1 branch/assemblies).
-
-`[TCK-4]` The `:wasi` module MUST pass the wasi-testsuite subsets corresponding to `[WASI-1]`/`[WASI-2]`, run via a Kotlin test adapter on JVM and at least one Native target; skips follow the same exclusion-list mechanism.
+`[TCK-4]` Require the [pinned WASI Preview 1 fixtures](wasm-tck/README.md#official-wasi-preview-1-testsuite) on the same five targets, counted separately from Core.
 
 ### 8.3 Kotlin/Wasm compatibility corpus
 
-`[TCK-5]` A pinned corpus (Kotlin version matrix: current stable + previous stable) compiled from source in CI:
-1. `wasm-wasi` hello-world + stdlib smoke (collections, text, exceptions incl. `finally`, recursion depth);
-2. kotlinx.serialization JSON round-trip inside the guest;
-3. an exception-heavy sample built twice: legacy EH and `-Xwasm-use-new-exception-proposal`;
-4. a `@WasmBoundary` end-to-end sample through the full bindgen pipeline (from M6).
-
-Docs anchoring the target: <https://kotlinlang.org/docs/wasm-overview.html>, <https://kotlinlang.org/docs/wasm-wasi.html>.
+`[TCK-5]` Build the [Kotlin/Wasm compatibility corpus](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md) from source with the two pinned compilers and both exception encodings. Each row MUST run the guest tests and generated bindings on JVM and Native.
 
 ### 8.4 Differential and fuzz testing
 
@@ -270,12 +255,12 @@ Docs anchoring the target: <https://kotlinlang.org/docs/wasm-overview.html>, <ht
 | M | Deliverable | Gate |
 |---|---|---|
 | **M0** | Decoder + validator + wast harness | `assert_malformed`/`assert_invalid` green (non-excluded); limits `[VAL-2]` |
-| **M1** | Interpreter, Wasm 2.0 minus v128 | §8.1 green on JVM+2 Native targets; `[EXEC-1..4]` |
+| **M1** | Core 3.0 interpreter, including SIMD | §8.1 on five targets and `[EXEC-1..4]` |
 | **M2** | Suspension: suspend imports, cancellation, fuel | `[SUSP-*]`, §8.5 suite; overhead ≤ 5% `[SUSP-5]` |
-| **M3** | GC + typed refs + EH×2 + tail calls | proposal tests green; Kotlin/Wasm corpus items 1–3 `[SPEC-2]` |
+| **M3** | GC + typed refs + EH×2 + tail calls | Core tests and compiler matrix `[SPEC-2]` |
 | **M4** | Snapshot/restore + determinism | `[SNAP-*]`; cross-target round-trip in CI; fuzz `[TCK-7]` |
-| **M5** | WASI p1 subset (+ memory64 optionally) | wasi-testsuite subset green `[TCK-4]` |
-| **M6** | KSP bindgen + Gradle plugin | corpus item 4 end-to-end; sample app (server JVM ↔ iOS demo) |
+| **M5** | WASI Preview 1 subset | wasi-testsuite subset green `[TCK-4]` |
+| **M6** | KSP bindgen + Gradle plugin | generated bindings in `[TCK-5]` and sample app (server JVM ↔ iOS demo) |
 | **M7** *(stretch)* | WIT bindgen prototype; Chicory-targeting host glue; `wasmJs` delegation backend | WIT sample world round-trips; bindgen runs on two runtimes |
 
 Flagship demo (post-M6): a durable Kotlin plugin — starts on a JVM server, is snapshotted mid-`suspend`, restored on an iOS device, finishes there.
@@ -291,7 +276,7 @@ Flagship demo (post-M6): a durable Kotlin plugin — starts on a JVM server, is 
 ## 11. References
 
 **Specifications & proposals**
-- Core spec (live): <https://webassembly.github.io/spec/core/> · W3C CR: <https://www.w3.org/TR/wasm-core-2/>
+- [Core 3.0 baseline](#31-specification-baseline)
 - Wasm 3.0: <https://webassembly.org/news/2025-09-17-wasm-3.0/> · Wasm 2.0: <https://webassembly.org/news/2025-03-20-wasm-2.0/> · Features matrix: <https://webassembly.org/features/>
 - GC: <https://github.com/WebAssembly/gc> · Function refs: <https://github.com/WebAssembly/function-references> · EH: <https://github.com/WebAssembly/exception-handling> · Tail call: <https://github.com/WebAssembly/tail-call> · Extended const: <https://github.com/WebAssembly/extended-const> · Multi-memory: <https://github.com/WebAssembly/multi-memory> · Memory64 (archived): <https://github.com/WebAssembly/memory64> · Threads: <https://github.com/WebAssembly/threads> · Relaxed SIMD: <https://github.com/WebAssembly/relaxed-simd> · Branch hinting: <https://github.com/WebAssembly/branch-hinting> · Stack switching: <https://github.com/WebAssembly/stack-switching>
 - WASI: <https://github.com/WebAssembly/WASI> · Preview 1: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md> · Component Model: <https://github.com/WebAssembly/component-model> (WIT, Canonical ABI under `design/mvp/`)

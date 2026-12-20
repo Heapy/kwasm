@@ -1,20 +1,28 @@
 # kwasm TCK harness
 
-The harness consumes JSON and assets from WABT `wast2json` and wasm-tools
-`json-from-wast`.
-The upstream WebAssembly spec corpus is intentionally not vendored.
+See the [Core 3.0 report](CORE-3.0.md) for a verified revision and per-target
+results. Upstream tests are fetched separately.
 
-To reproduce the pinned JVM run, use the spec and WABT revisions listed
-below. Stage the supported scripts in an empty directory. The wasm-tools
-helper verifies the downloaded archive against its SHA-256 checksum.
+## Reproduce the pinned run
 
-```shell
-python3 scripts/pinned_wasm.py /path/to/spec/test/core build/spec-core-wg3
-./gradlew :tck:verifyWast2JsonExclusions :tck:jvmTest \
-  -Pkwasm.tck.wastDir="$PWD/build/spec-core-wg3" \
-  -Pkwasm.tck.converterExclusions=wg-3.0-core \
-  -Pkwasm.tck.wasmTools="$(bash scripts/prepare-wasm-tools.sh)" \
+Check out the [pinned revisions](#pinned-scheduled-conformance-gate) and build
+`wast2json` from that WABT checkout. From the kwasm root, stage an empty output
+directory and run the following in Bash. The helpers verify downloaded archives.
+
+```bash
+set -euo pipefail
+python3 scripts/pinned_wasm.py /path/to/spec/test/core build/spec-core-wg3 --corpus core
+inputs=(
+  -Pkwasm.tck.wastDir="$PWD/build/spec-core-wg3"
+  -Pkwasm.tck.converterExclusions=wg-3.0-core
+  -Pkwasm.tck.wasmTools="$(bash scripts/prepare-wasm-tools.sh)"
   -Pkwasm.wabt.wast2json=/path/to/wast2json
+  -Pkwasm.wasi.testsuiteDir=/path/to/wasi-testsuite
+)
+./gradlew :tck:verifyTckExclusions :tck:verifyWast2JsonExclusions \
+  :tck:verifyWasiTestsuiteExclusions :tck:jvmTest "${inputs[@]}" \
+  -Pkwasm.tck.simdReference="$(bash scripts/prepare-wasmtime-reference.sh)"
+python3 scripts/verify-pinned-results.py :tck:jvmTest
 ```
 
 For a directory containing only the 97 top-level scripts, keep the
@@ -25,34 +33,35 @@ The WABT issue list is specific to the pinned corpus. Without an
 explicit baseline, every discovered script must be accepted by the configured
 converter.
 
-The same generated corpus can run in a standalone Native test executable on
-macOS, the arm64 iOS simulator or Linux.
+Reuse the same inputs for Native. Select the tasks that can run on your host.
 
-```shell
-# Apple silicon host with an installed iOS simulator.
-./gradlew :tck:macosArm64Test :tck:iosSimulatorArm64Test \
-  -Pkwasm.tck.wastDir=/path/to/spec/test/core \
-  -Pkwasm.wabt.wast2json=/path/to/wast2json
-
-# x86-64 Linux host.
-./gradlew :tck:linuxX64Test \
-  -Pkwasm.tck.wastDir=/path/to/spec/test/core \
-  -Pkwasm.wabt.wast2json=/path/to/wast2json
+```bash
+# Apple silicon with an installed iOS simulator
+tasks=(:tck:macosArm64Test :tck:iosSimulatorArm64Test)
+# On Linux x86-64 use tasks=(:tck:linuxX64Test)
+./gradlew "${tasks[@]}" "${inputs[@]}"
+python3 scripts/verify-pinned-results.py "${tasks[@]}"
 ```
 
-To test a checkpoint across hosts, capture the portable fixture from two
-producers, then give their identical bytes to a third target. For example,
-on an Apple silicon Mac with an arm64 iOS simulator, run the following
-from the repository root.
+### Transfer snapshots
 
-```sh
+On Apple silicon with an arm64 iOS simulator, compare six captures from
+two producers and resume each on a third target. Supply both the original
+fixture path and the directory containing the other files. Keep this
+directory separate from Gradle task outputs.
+
+```bash
+set -euo pipefail
+out="$PWD/build/snapshot-transfer"
+mkdir -p "$out"
 ./gradlew :tck:jvmTest :tck:macosArm64Test
-python3 scripts/verify-snapshot-transfer.py --write wasm-tck/build/portable.bin jvmTest macosArm64Test
-./gradlew :tck:iosSimulatorArm64Test -Pkwasm.tck.snapshotInput=wasm-tck/build/portable.bin
-python3 scripts/verify-snapshot-transfer.py --received wasm-tck/build/portable.bin iosSimulatorArm64Test
+python3 scripts/verify-snapshot-transfer.py --write "$out/portable.bin" jvmTest macosArm64Test
+./gradlew :tck:iosSimulatorArm64Test \
+  -Pkwasm.tck.snapshotInput="$out/portable.bin" -Pkwasm.tck.transferInput="$out"
+python3 scripts/verify-snapshot-transfer.py --received "$out/portable.bin" iosSimulatorArm64Test
 ```
 
-The fixture parks at a host call with a live `i64` from a metered register
+The original fixture parks at a host call with a live `i64` from a metered register
 loop. Resuming needs its high word. The receiver starts with an empty
 register cache and rejects a mismatched host constant and a split pair of
 shared globals. It then restores the incoming bytes in the same store,
@@ -60,6 +69,8 @@ compares its own capture and verifies the resumed guest's result,
 shared state and fuel.
 The [Kotlin/WASI command test](../README.md#run-a-kotlin-script-as-a-wasi-command)
 also checks that resuming a parked host call produces the expected output once.
+
+### Corpus discovery
 
 The configured JVM and host-runnable Native tests depend on
 `:tck:generateWastJson`. The generator recursively

@@ -10,19 +10,13 @@ may suspend, cancellation is observed at deterministic checkpoints, fuel can
 trap or park execution, and the guest stack is explicit heap state that can be
 snapshotted.
 
-> **Project status:** experimental, `0.1.0-SNAPSHOT`, and not yet published as
-> a stable release. The repository implements substantial decoder, validator,
-> interpreter, snapshot, WASI, bindgen, and TCK foundations, but it does not
-> yet claim complete WebAssembly 3.0 conformance. GC, typed references, both
-> exception encodings, tail calls, memory64, multiple memories, fixed-width SIMD and
-> deterministic Relaxed SIMD execute on both runtimes. Threads remain deferred. CI contains pinned full-corpus,
-> cross-target, Kotlin/Wasm compiler/EH and nightly differential-fuzz checks.
-> The manual Performance workflow measures the iOS incremental footprint
-> and runs fixed-work, checksum-pinned Chasm/CoreMark comparisons on JVM
-> and Native. Select `compare_with_main` to enforce the self-history gate
-> against a fresh build of `main` on each runner. An
-> independent security review remains open; do
-> not deploy kwasm as a security boundary without that review.
+> **Experimental · 0.1.0-SNAPSHOT**
+> kwasm executes WebAssembly Core 3.0 programs, including GC, typed references,
+> exception handling, tail calls, multiple memories, memory64, fixed-width SIMD
+> and deterministic Relaxed SIMD. The [conformance report](wasm-tck/CORE-3.0.md)
+> lists the tested revision, target coverage, resource limits and extensions.
+> Threads and shared memory remain deferred. An independent security review
+> remains open. Do not rely on kwasm as a security boundary.
 
 The implementation contract and requirement IDs live in
 [kwasm-spec.md](kwasm-spec.md).
@@ -117,15 +111,16 @@ The v1 build declares these targets:
 | Family | Targets | Minimum |
 |---|---|---|
 | JVM | `jvm` | JDK 17 |
-| Android | `androidTarget` | API 26 |
+| Android | `android` | API 26 |
 | iOS | `iosArm64`, `iosSimulatorArm64` | Current Kotlin-supported Apple SDK |
 | macOS | `macosArm64` | Current Kotlin-supported macOS |
 | Linux | `linuxArm64`, `linuxX64` | Current Kotlin/Native toolchain |
 
-CI runs executable tests on JVM, Linux x64, macOS arm64, and the arm64 iOS
-simulator. It also compiles the Android targets and runs their host tests on
-JDK 17. These tests use Android-compiled code without a device or emulator.
-CI compiles the Linux arm64 tests and the physical-device iOS targets.
+The pinned suites execute on JVM, Linux x64 and arm64, macOS arm64 and
+the arm64 iOS simulator. CI also compiles the iOS device target and runs
+Android host tests on JDK 17. Physical devices and Android emulators are
+outside these checks.
+
 `:bindgen-api` and its lightweight `:annotations` dependency additionally
 declare experimental `wasmJs` and `wasmWasi` targets. `:bindgen-runtime`
 declares the same JVM, Android, and Kotlin/Native host targets as `:core`.
@@ -307,7 +302,7 @@ Execution plans belong to the store. Instances of the same decoded module
 in one store reuse plans while reading their own memories and locals.
 `store.codeCacheStats()` reports body counts, specialization decisions and
 primitive payload sizes while idle or parked. `registerCandidates` and
-`registerPrograms` count attempted and admitted scalar plans.
+`registerPrograms` count attempted and admitted register plans.
 `registerCodeBytes`, `registerSiteBytes` and `registerScratchBytes` measure
 encoded words, packed source positions and shared workspace.
 `registerAccumulatorTransfers` and `registerSuperinstructions` count
@@ -315,7 +310,14 @@ static selections in admitted programs. The default [schedule C](benchmarks/REGI
 uses superinstructions without an accumulator. Exhausting a cache budget
 falls back to on-demand lowering. Snapshots omit this cache.
 See [execution and code generation](wasm-core/EXECUTION.md) for the common
-IR, interpreter tiers, state at exits and the proposed JIT boundary.
+IR, interpreter tiers and state at exits. The optional [vector study](benchmarks/vector-study/)
+compares platform intrinsics and generated code. The runtime has no Vector API,
+ASM or Clang dependency.
+
+The manual [Performance workflow](.github/workflows/performance.yml) measures
+iOS incremental footprint and runs pinned Chasm/CoreMark comparisons on JVM and
+Native. Select `compare_with_main` to enforce the self-history gate against
+a fresh build of `main` on each runner.
 
 Use a separate store for each independent request or plugin lifetime.
 A store is confined to one executing coroutine. Use `addFuel` and
@@ -804,50 +806,16 @@ snapshot guidance, and version-support policy.
 
 ## Conformance
 
-The common TCK harness consumes WABT `wast2json` output. Upstream corpora are
-not vendored. To generate a local checkout and execute every converter-readable
-manifest with the JVM and current-host Native adapters:
+The [Core 3.0 report](wasm-tck/CORE-3.0.md) covers the pinned spec scripts,
+WASI Preview 1 fixtures, JVM WAT replay and Wasmtime comparisons, and
+byte-for-byte snapshot transfer across architectures. Each target runs the
+Core scripts with the default VM, unit-cost instruction stepping and
+deterministic arithmetic NaNs.
 
-```shell
-./gradlew :tck:jvmTest :tck:macosArm64Test \
-  -Pkwasm.tck.wastDir=/path/to/WebAssembly/spec/test/core \
-  -Pkwasm.wabt.wast2json=/path/to/wast2json
-```
-
-Use `:tck:linuxX64Test` on Linux x64 or `:tck:iosSimulatorArm64Test` with
-an arm64 iOS simulator. For Linux arm64, the pinned workflow cross-compiles
-the test executable on x64 and runs it on an arm64 runner.
-
-Without `kwasm.tck.wastDir`, the generated-corpus test is a no-op and the
-ordinary repository harness tests still run.
-Every checked-in exclusion must include a public issue URL; the build rejects
-untracked skips. See [wasm-tck/README.md](wasm-tck/README.md) for the harness
-contract, explicit proposal switches, Native adapters, and converter
-limitations.
-
-The scheduled and manual conformance gate pins the WebAssembly spec, WABT,
-wasm-tools and the WASI testsuite. It requires all of the following on JVM,
-Linux x64 and arm64, macOS arm64, and the arm64 iOS simulator.
-
-- The Core 3.0 gate requires all 65,199 commands in 258 `wg-3.0` scripts
-  in both the normal and the single-step interpreter configurations.
-- Each target must run all 72 pinned C, Rust and AssemblyScript
-  `wasm32-wasip1` fixtures, with no exclusions.
-- The JVM repeats the commands after rebuilding 2,134 text modules with
-  kwasm's WAT composer and checks every fixed-width opcode against Wasmtime.
-
-The same module runs configured official WASI Preview 1 fixtures on JVM and
-host-runnable Native targets:
-
-```shell
-./gradlew :tck:jvmTest :tck:macosArm64Test \
-  -Pkwasm.wasi.testsuiteDir=/path/to/wasi-testsuite
-```
-
-Absent corpus properties skip only the external-corpus adapters; the
-repository's common harness and deterministic WASI fixture tests still run.
-Passing those offline tests alone is not a claim that every upstream corpus or
-compiler-matrix row passes.
+Follow the [TCK instructions](wasm-tck/README.md) to reproduce the pinned
+runs. Without corpus paths, Gradle runs the repository fixtures only.
+The [compiler matrix](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md)
+separately tests Kotlin/Wasm programs built with both EH encodings.
 
 ## License
 
