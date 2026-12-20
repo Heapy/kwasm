@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from pinned_wasm import COMMANDS, CORPORA, REQUIRED, inventory, stage
+from pinned_wasm import COMMANDS, CORPORA, REQUIRED, TRUNCATIONS, core_opcodes, inventory, stage
 
 
 VERIFY = Path(__file__).with_name("verify-pinned-results.py").resolve()
@@ -21,6 +21,8 @@ converter-excluded scripts (not executed): 0
 """
 RESULT = "TCK: 258 manifest(s), 65199 command(s), 65199 passed, 0 failed, 0 excluded, 0 manifest error(s)"
 WASI = "kwasm official WASI Preview 1: 72 fixture(s), 72 passed, 0 failed, 0 excluded"
+STEPPED = "kwasm stepped opcodes: " + " ".join(f"{n:x}" for n in sorted(core_opcodes() - TRUNCATIONS))
+EXTRA = "kwasm supplemental opcodes: " + " ".join(f"{n:x}" for n in sorted(TRUNCATIONS))
 COMPOSER = "kwasm WAT composer: 2134 module(s), 65199 commands passed"
 
 
@@ -88,7 +90,7 @@ class PinnedWasmTest(unittest.TestCase):
         summary = self.generated / "_conversion-summary.txt"
         log = self.root / "artifacts/linux-arm64.log"
         log.parent.mkdir()
-        log.write_text(f"kwasm generated Native {RESULT}\nkwasm stepped Native {RESULT}\n{WASI}\n")
+        log.write_text(f"kwasm generated Native {RESULT}\nkwasm stepped Native {RESULT}\nkwasm deterministic Native {RESULT}\n{STEPPED}\n{EXTRA}\n{WASI}\n")
         for malformed in (
             SUMMARY.replace("WABT: 228", "WABT: 229"),
             SUMMARY.replace("wasm-tools: 30", "wasm-tools: 27"),
@@ -102,7 +104,7 @@ class PinnedWasmTest(unittest.TestCase):
         self.verify("linuxArm64", valid=True)
         log.write_text(f"kwasm generated Native {RESULT}\n")
         self.verify("linuxArm64", valid=False)
-        log.write_text(f"kwasm generated Native {RESULT}\nkwasm stepped Native {RESULT}\n{WASI}\n")
+        log.write_text(f"kwasm generated Native {RESULT}\nkwasm stepped Native {RESULT}\nkwasm deterministic Native {RESULT}\n{STEPPED}\n{EXTRA}\n{WASI}\n")
         (self.generated / "gc/array.json").rename(self.generated / "extra.json")
         self.verify("linuxArm64", valid=False)
 
@@ -170,17 +172,20 @@ class PinnedWasmTest(unittest.TestCase):
 
         report("ConfiguredWasiTestsuite", WASI)
         report("SimdDifferential", "kwasm Wasmtime SIMD: 236 opcodes, 10450 cases passed")
-        runtime = (f"kwasm generated {RESULT}\nkwasm stepped {RESULT}\n"
+        report("RelaxedSimd", EXTRA)
+        runtime = (f"{STEPPED}\nkwasm generated {RESULT}\nkwasm stepped {RESULT}\nkwasm deterministic {RESULT}\n"
                    "kwasm alternatives: 32 either command(s)\nkwasm SIMD malformed text: 509 command(s)")
         for incomplete in (runtime, COMPOSER, f"{runtime}\n{runtime}\n{COMPOSER}"):
             report("GeneratedSpecCorpus", incomplete)
             self.verify(":tck:jvmTest", valid=False)
-        for broken in ("stepped", "32 either", "509 command"):
+        for broken in ("stepped", "deterministic", "32 either", "509 command", "113fd"):
             report("GeneratedSpecCorpus", f"{runtime}\n{COMPOSER}".replace(broken, "incomplete"))
             self.verify(":tck:jvmTest", valid=False)
         report("GeneratedSpecCorpus", f"{runtime}\n{COMPOSER}")
         self.verify(":tck:jvmTest", valid=True)
         self.verify(":tck:jvmTest", ":tck:macosArm64Test", valid=False)
+        report("RelaxedSimd", EXTRA.replace("101fd", "100fd"))
+        self.verify(":tck:jvmTest", valid=False)
 
 
 if __name__ == "__main__":

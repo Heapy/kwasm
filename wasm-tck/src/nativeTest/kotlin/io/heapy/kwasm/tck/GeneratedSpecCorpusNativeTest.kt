@@ -61,13 +61,27 @@ class GeneratedSpecCorpusNativeTest {
 
     @Test
     fun steppedSpecCorpus() = runBlocking {
+        val coverage = OpcodeCoverage()
         val summary = executeConfiguredNativeCorpus(
             generatedDirectory = environment(GENERATED_DIRECTORY_ENVIRONMENT),
             exclusionsDirectory = environment(EXCLUSIONS_DIRECTORY_ENVIRONMENT),
-            stepped = true,
+            mode = CorpusMode.Stepped,
+            coverage = coverage,
         ) ?: return@runBlocking
         summary.requireSuccess()
         println(summary.description().replace("kwasm generated", "kwasm stepped"))
+        coverage.report()
+    }
+
+    @Test
+    fun deterministicSpecCorpus() = runBlocking {
+        val summary = executeConfiguredNativeCorpus(
+            generatedDirectory = environment(GENERATED_DIRECTORY_ENVIRONMENT),
+            exclusionsDirectory = environment(EXCLUSIONS_DIRECTORY_ENVIRONMENT),
+            mode = CorpusMode.Deterministic,
+        ) ?: return@runBlocking
+        summary.requireSuccess()
+        println(summary.description().replace("kwasm generated", "kwasm deterministic"))
     }
 
     @Test
@@ -139,7 +153,8 @@ private data class NativeManifestFailure(
 private suspend fun executeConfiguredNativeCorpus(
     generatedDirectory: String?,
     exclusionsDirectory: String?,
-    stepped: Boolean = false,
+    mode: CorpusMode = CorpusMode.Default,
+    coverage: OpcodeCoverage? = null,
 ): NativeCorpusSummary? {
     val configuredDirectory = generatedDirectory?.takeIf(String::isNotBlank) ?: return null
     val configuredExclusions = exclusionsDirectory?.takeIf(String::isNotBlank)
@@ -176,7 +191,7 @@ private suspend fun executeConfiguredNativeCorpus(
                     manifestDirectory = manifestPath.substringBeforeLast('/'),
                 ),
                 exclusions = exclusions,
-                storeFactory = { corpusStore(stepped) },
+                storeFactory = { mode.store(coverage) },
             ).run(script)
         } catch (cancellation: CancellationException) {
             throw cancellation

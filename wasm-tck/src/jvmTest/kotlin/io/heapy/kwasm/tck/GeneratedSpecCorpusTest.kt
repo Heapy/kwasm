@@ -86,9 +86,18 @@ class GeneratedSpecCorpusTest {
 
     @Test
     fun steppedSpecCorpus() = runBlocking {
-        val summary = executeConfiguredCorpus(System.getProperties().stringEntries(), stepped = true) ?: return@runBlocking
+        val coverage = OpcodeCoverage()
+        val summary = executeConfiguredCorpus(System.getProperties().stringEntries(), mode = CorpusMode.Stepped, coverage = coverage) ?: return@runBlocking
         summary.requireSuccess()
         println(summary.description().replace("kwasm generated", "kwasm stepped"))
+        coverage.report()
+    }
+
+    @Test
+    fun deterministicSpecCorpus() = runBlocking {
+        val summary = executeConfiguredCorpus(System.getProperties().stringEntries(), mode = CorpusMode.Deterministic) ?: return@runBlocking
+        summary.requireSuccess()
+        println(summary.description().replace("kwasm generated", "kwasm deterministic"))
     }
 
     @Test
@@ -227,7 +236,8 @@ private data class ManifestFailure(
 private suspend fun executeConfiguredCorpus(
     properties: Map<String, String>,
     sourceRoot: Path? = null,
-    stepped: Boolean = false,
+    mode: CorpusMode = CorpusMode.Default,
+    coverage: OpcodeCoverage? = null,
 ): JvmCorpusSummary? {
     val configuredDirectory = properties[GENERATED_DIRECTORY_PROPERTY]
         ?.takeIf(String::isNotBlank)
@@ -281,7 +291,7 @@ private suspend fun executeConfiguredCorpus(
             reports += WastRunner(
                 assets = TckAssetLoader { replacements[it] ?: assets.load(it) },
                 exclusions = exclusions,
-                storeFactory = { corpusStore(stepped) },
+                storeFactory = { mode.store(coverage) },
             ).run(script)
         } catch (cancellation: CancellationException) {
             throw cancellation

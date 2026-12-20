@@ -214,8 +214,15 @@ each target with `scripts/verify-pinned-results.py`. A missing summary,
 partial run or unexpected exclusion fails the job.
 
 - 65,199 Wasm commands across all 258 generated manifests, first with default
-  execution and again with unit instruction costs forcing source-level steps.
+  execution, then with unit instruction costs forcing source-level steps, then
+  with deterministic arithmetic NaNs for portable snapshots.
 - All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures.
+
+The stepped run records the instructions reached, including trapping operations.
+The pinned scripts reach 493 of 497 execution opcodes. The truncation script
+only defines four exports. `RelaxedSimdTest` executes all 20 Relaxed SIMD
+opcodes in each mode, including those four. The verifier checks the opcode sets
+on every target independently of the official command count.
 
 The JVM additionally replays all 65,199 commands after composing 2,134
 text modules with kwasm's WAT helper, including

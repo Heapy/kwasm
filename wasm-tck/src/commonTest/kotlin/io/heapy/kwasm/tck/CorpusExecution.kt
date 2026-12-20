@@ -4,12 +4,35 @@ import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.InstructionCostTable
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
+import io.heapy.kwasm.binary.Instr
 
-// Recursing exhaustion tests must hit a guest limit before exhausting the host.
-// A custom cost table forces one source instruction at a time, even in hot loops.
-internal fun corpusStore(stepped: Boolean): Store = Store(StoreConfig(
-    limits = ExecutionLimits(maxFrames = 4096),
-    fuelEnabled = stepped,
-    initialFuel = if (stepped) Long.MAX_VALUE else 0L,
-    instructionCosts = if (stepped) InstructionCostTable { 1L } else null,
-))
+internal enum class CorpusMode {
+    Default,
+    Stepped,
+    Deterministic;
+
+    fun store(coverage: OpcodeCoverage? = null): Store = Store(StoreConfig(
+        // Exhaustion tests must reach a guest limit before exhausting the host.
+        limits = ExecutionLimits(maxFrames = 4096),
+        canonicalizeNaNs = this == Deterministic,
+        fuelEnabled = this == Stepped,
+        initialFuel = if (this == Stepped) Long.MAX_VALUE else 0L,
+        // Force one source instruction at a time, even in hot loops.
+        instructionCosts = if (this == Stepped) coverage ?: InstructionCostTable { 1L } else null,
+    ))
+}
+
+/** Record instructions reached by the source interpreter, including ones that trap. */
+internal class OpcodeCoverage : InstructionCostTable {
+    private val seen = BooleanArray(0x11400)
+
+    override fun cost(instruction: Instr): Long {
+        seen[instruction.opcode] = true
+        return 1L
+    }
+
+    fun report(source: String = "stepped") {
+        val codes = seen.indices.filter { seen[it] }
+        println("kwasm $source opcodes: " + codes.joinToString(" ") { it.toString(16) })
+    }
+}

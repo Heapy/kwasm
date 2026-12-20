@@ -3,7 +3,6 @@ package io.heapy.kwasm.tck
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.ResolvedImports
 import io.heapy.kwasm.Store
-import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.SimdOperator
@@ -26,7 +25,12 @@ class RelaxedSimdTest {
 
     @Test
     fun deterministicChoices(): Unit = runBlocking {
-        val store = Store(StoreConfig(canonicalizeNaNs = true))
+        val coverage = OpcodeCoverage()
+        for (mode in CorpusMode.entries) checkChoices(mode.store(coverage))
+        coverage.report("supplemental")
+    }
+
+    private suspend fun checkChoices(store: Store) {
         val checked = mutableSetOf<Int>()
         suspend fun witness(code: Int, expected: String, vararg inputs: String) {
             val op = checkNotNull(SimdOperator.fromCode(code))
@@ -45,6 +49,11 @@ class RelaxedSimdTest {
             witness(0x102, "i32x4 0 -1 0 0", f32)
             witness(0x103, "i32x4 0 0x7fffffff 0 0", f64)
             witness(0x104, "i32x4 0 -1 0 0", f64)
+            val bounds = "f32x4 2147483648 4294967296 -2147483648 -0"
+            witness(0x101, "i32x4 0x7fffffff 0x7fffffff 0x80000000 0", bounds)
+            witness(0x102, "i32x4 0x80000000 -1 0 0", bounds)
+            witness(0x103, "i32x4 0x80000000 -1 0 0", "f64x2 -inf -1.75")
+            witness(0x104, "i32x4 0 -1 0 0", "f64x2 -inf 4294967295.75")
             witness(0x105, zeros, plus32, minus32, "f32x4 -1 -1 -1 -1")
             witness(0x106, zeros, plus32, minus32, "f32x4 1 1 1 1")
             witness(0x107, zeros, plus64, minus64, "f64x2 -1 -1")

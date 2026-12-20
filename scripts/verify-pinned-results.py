@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from pinned_wasm import CORPORA, REQUIRED, inventory, test_output
+from pinned_wasm import CORPORA, REQUIRED, TRUNCATIONS, core_opcodes, inventory, test_output
 
 
 def verify_conversion(corpus):
@@ -23,6 +23,14 @@ def verify_conversion(corpus):
             raise SystemExit(f"unexpected pinned corpus conversion. Expected {expected}")
 
 
+def charged(target, test, source):
+    prefix = f"kwasm {source} opcodes: "
+    lines = [line[len(prefix):] for line in test_output(target, test).splitlines() if line.startswith(prefix)]
+    if len(lines) != 1:
+        raise SystemExit(f"{target}: missing or duplicate {source} opcode evidence")
+    return {int(code, 16) for code in lines[0].split()}
+
+
 def verify(target, corpus):
     size = len(corpus.scripts)
     commands = sum(corpus.scripts.values())
@@ -37,7 +45,8 @@ def verify(target, corpus):
         ),
     }
     checks = list(expected.items())
-    checks.append(("GeneratedSpecCorpus", expected["GeneratedSpecCorpus"].replace("generated", "stepped")))
+    for mode in ("stepped", "deterministic"):
+        checks.append(("GeneratedSpecCorpus", expected["GeneratedSpecCorpus"].replace("generated", mode)))
     if target == "jvmTest":
         checks.append(("GeneratedSpecCorpus", f"kwasm WAT composer: {corpus.composed} module(s), {commands} commands passed"))
         if "simd" not in corpus.omit:
@@ -50,6 +59,15 @@ def verify(target, corpus):
         if lines.count(summary) != 1:
             raise SystemExit(f"{target}: missing or incomplete execution of {test_class}. Expected {summary}")
         print(f"- `{target}` — {summary}")
+    if not corpus.omit:
+        observed = charged(target, "GeneratedSpecCorpus", "stepped")
+        extra = charged(target, "RelaxedSimd", "supplemental")
+        expected = core_opcodes()
+        if observed != expected - TRUNCATIONS or observed | extra != expected:
+            difference = (observed ^ (expected - TRUNCATIONS)) | ((observed | extra) ^ expected)
+            raise SystemExit(f"{target}: unexpected opcode coverage {sorted(map(hex, difference))}")
+        print(f"- `{target}` — reached {len(observed)} opcodes in wg-3.0 and {len(extra - observed)} more in "
+              f"RelaxedSimdTest ({len(expected)} total)")
 
 
 if __name__ == "__main__":

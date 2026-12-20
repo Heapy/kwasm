@@ -32,6 +32,22 @@ CORPORA = {
 REQUIRED = "core"
 
 
+# Execution opcodes in wg-3.0 interpreter/binary/decode.ml. Else and end delimit
+# instruction sequences. A prefixed instruction uses (subopcode << 8) | prefix.
+def core_opcodes():
+    assigned = {*range(5), 8, 10, *range(12, 22), *range(26, 29), *range(31, 39),
+                *range(0x28, 0xc5), *range(0xd0, 0xd7)}
+    holes = {0x9a, 0xa2, 0xa5, 0xa6, 0xaf, 0xb0, 0xb2, 0xb3, 0xb4, 0xbb,
+             0xc2, 0xc5, 0xc6, 0xcf, 0xd0, 0xd2, 0xd3, 0xd4, 0xe2, 0xee}
+    for prefix, subs in ((0xfb, range(31)), (0xfc, range(18)), (0xfd, set(range(0x114)) - holes)):
+        assigned.update(sub << 8 | prefix for sub in subs)
+    return assigned
+
+
+# This script only declares its four exported truncation functions.
+TRUNCATIONS = {sub << 8 | 0xfd for sub in range(0x101, 0x105)}
+
+
 def inventory(root, extension, corpus=CORPORA[REQUIRED]):
     paths = {path.relative_to(root) for path in root.rglob("*." + extension) if path.is_file()}
     expected = {name.with_suffix("." + extension): n for name, n in corpus.scripts.items()}
