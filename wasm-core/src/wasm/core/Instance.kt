@@ -3,7 +3,6 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.DataMode
 import io.heapy.kwasm.binary.DataSegment
 import io.heapy.kwasm.binary.ElementMode
-import io.heapy.kwasm.binary.ElementSegment
 import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
@@ -176,53 +175,34 @@ public class Instance private constructor(
             val initial = evaluator.evalRef(declaration.init)
             table.fillRange(0, initial, table.size)
         }
-        module.elementSegments.forEachIndexed { segmentIndex, seg ->
-            when (val mode = seg.mode) {
+        // Core instantiation evaluates *all* element expressions before applying
+        // any segment. Keep their results rooted across subsequent GC allocations.
+        module.elementSegments.forEachIndexed { index, segment ->
+            if (segment.exprs.isEmpty()) return@forEachIndexed
+            val values = Array<Value.Ref>(segment.exprs.size) { Value.NULL_GC }
+            elementSegments[index] = values
+            for (i in values.indices) values[i] = evaluator.evalRef(segment.exprs[i])
+        }
+        module.elementSegments.forEachIndexed { index, segment ->
+            when (val mode = segment.mode) {
                 is ElementMode.Active -> {
                     val table = tables[mode.tableIndex]
                     val offset = evaluator.evalIndex(mode.offset, table.indexType)
                     val tableSize = table.size.toULong()
-                    val elementCount = seg.exprs.size.toULong()
-                    if (elementCount > tableSize || offset > tableSize - elementCount) {
-                        val firstInvalid = if (offset >= tableSize) offset else tableSize
-                        throw ExecutionTrap.oobTable(
-                            if (firstInvalid > Int.MAX_VALUE.toULong()) {
-                                Int.MAX_VALUE
-                            } else {
-                                firstInvalid.toInt()
-                            },
-                            table.size,
-                        )
+                    val values = elementSegments[index]
+                    val count = values.size.toULong()
+                    if (count > tableSize || offset > tableSize - count) {
+                        val invalid = maxOf(offset, tableSize).coerceAtMost(Int.MAX_VALUE.toULong())
+                        throw ExecutionTrap.oobTable(invalid.toInt(), table.size)
                     }
-                    // Each active segment is atomic. Earlier segments targeting
-                    // an imported table remain visible after instantiation
-                    // fails, but a failing segment must not leave a partial
-                    // prefix behind.
-                    val values = evaluateElementRoots(segmentIndex, seg, evaluator)
-                    elementSegments[segmentIndex] = emptyArray()
-                    values.forEachIndexed { i, refValue ->
-                        table.set((offset + i.toULong()).toInt(), refValue)
-                    }
+                    // Range-check each write as a unit. Earlier segments remain visible on failure.
+                    for (i in values.indices) table.set(offset.toInt() + i, values[i])
                 }
-                is ElementMode.Passive -> {
-                    evaluateElementRoots(segmentIndex, seg, evaluator)
-                }
-                // Active and declarative segments remain empty after instantiation.
+                is ElementMode.Passive -> return@forEachIndexed
                 is ElementMode.Declarative -> Unit
             }
+            elementSegments[index] = emptyArray()
         }
-    }
-
-    // Keep the initialized prefix visible to a pressure trace during the next constant expression.
-    private fun evaluateElementRoots(
-        index: Int,
-        segment: ElementSegment,
-        evaluator: ConstExprEvaluator,
-    ): Array<Value.Ref> {
-        val values = Array<Value.Ref>(segment.exprs.size) { Value.NULL_GC }
-        elementSegments[index] = values
-        for (i in values.indices) values[i] = evaluator.evalRef(segment.exprs[i])
-        return values
     }
 
     private fun initializeDataSegments(evaluator: ConstExprEvaluator) {

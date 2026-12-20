@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.AnyRefType
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.DataMode
@@ -847,6 +848,38 @@ class ExecutionTest {
             TrapKind.OUT_OF_BOUNDS_TABLE_ACCESS,
             assertFailsWith<WasmTrap> { instance.invoke("declarativeElement") }.kind,
         )
+    }
+
+    @Test
+    fun evaluateEveryElementIncludingDeclarationsBeforeAnyImportedTableWrite() {
+        val tableType = TableType(AnyRefType, Limits(1u, null))
+        for (mode in listOf(ElementMode.Declarative(AnyRefType), ElementMode.Passive(AnyRefType))) {
+            val module = validatedModule {
+                types += StructType(emptyList())
+                imports += Import("host", "table", ImportDesc.Table(tableType))
+                val offset = listOf(I32Const(0))
+                elementSegments += ElementSegment(
+                    0, offset, ElementMode.Active(0, offset), listOf(listOf(I32Const(7), RefI31)), AnyRefType,
+                )
+                elementSegments += ElementSegment(0, null, mode, listOf(listOf(StructNew(0))))
+            }
+            val limited = Store(StoreConfig(limits = ExecutionLimits(maxGcHeapBytes = 0)))
+            val table = TableInstance(tableType)
+            val failure = assertFailsWith<InstantiationFailure> {
+                Instance(limited, module, ResolvedImports(tables = listOf(table)))
+            }
+            assertEquals(TrapKind.GC_HEAP_EXHAUSTED, assertIs<WasmTrap>(failure.cause).kind)
+            assertTrue(table.get(0).isNullRef())
+            limited.cancel()
+
+            val store = Store()
+            val guest = Instance(store, module, ResolvedImports(tables = listOf(table)))
+            assertEquals(Value.Ref.I31(7), table.get(0))
+            assertEquals(1L, store.gcHeapStats().allocatedObjects)
+            assertTrue(guest.elementSegments[0].isEmpty())
+            assertEquals(if (mode is ElementMode.Passive) 1 else 0, guest.elementSegments[1].size)
+            store.cancel()
+        }
     }
 
     @Test
