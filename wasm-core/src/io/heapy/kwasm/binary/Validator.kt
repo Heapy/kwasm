@@ -361,20 +361,20 @@ private class Validator(
 
         if (isMemory) {
             val bound = if (value.indexType == IndexType.I32) WASM32_MAX_MEMORY_PAGES else WASM64_MAX_MEMORY_PAGES
-            checkUnsignedLimit("memory pages", min, limits.maxMemoryPages.toULong(), location)
-            if (max != null) checkUnsignedLimit("memory pages", max, limits.maxMemoryPages.toULong(), location)
             if (min > bound || (max ?: 0uL) > bound) {
                 invalid("$location exceeds the WebAssembly ${value.indexType.name.lowercase()} memory maximum of $bound pages")
             }
+            checkUnsignedLimit("memory pages", min, limits.maxMemoryPages.toULong(), location)
+            if (max != null) checkUnsignedLimit("memory pages", max, limits.maxMemoryPages.toULong(), location)
         } else {
-            checkUnsignedLimit("table elements", min, maxTableElements, location)
-            if (max != null) checkUnsignedLimit("table elements", max, maxTableElements, location)
             if (
                 value.indexType == IndexType.I32 &&
                 (min > WASM32_MAX_TABLE_ELEMENTS || (max ?: 0uL) > WASM32_MAX_TABLE_ELEMENTS)
             ) {
                 invalid("$location exceeds the WebAssembly i32 table maximum of $WASM32_MAX_TABLE_ELEMENTS elements")
             }
+            checkUnsignedLimit("table elements", min, maxTableElements, location)
+            if (max != null) checkUnsignedLimit("table elements", max, maxTableElements, location)
         }
     }
 

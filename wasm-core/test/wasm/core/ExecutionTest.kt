@@ -490,7 +490,7 @@ class ExecutionTest {
     }
 
     @Test
-    fun constantExpressionsCanonicalizeFloatsBeforeStoringThemInObjects() {
+    fun constantExpressionsPreserveFloatBitsInHeapObjects() {
         val f32 = 0xffc1_2345u.toInt()
         val f64 = 0xfff8_0000_0000_1234uL.toLong()
         val module = validatedModule {
@@ -519,18 +519,16 @@ class ExecutionTest {
             val globals = Instance(store, module, ResolvedImports()).globals
             val struct = assertIs<StructObject>(assertIs<Value.Ref.Gc>(globals[0].value).value)
             val array = assertIs<ArrayObject>(assertIs<Value.Ref.Gc>(globals[1].value).value)
-            val expected32 = if (deterministic) 0x7fc0_0000 else f32
-            val expected64 = if (deterministic) 0x7ff8_0000_0000_0000L else f64
-            assertEquals(expected32, assertIs<Value.F32>(struct[0]).v.toRawBits())
-            assertEquals(expected64, assertIs<Value.F64>(struct[1]).v.toRawBits())
+            assertEquals(f32, assertIs<Value.F32>(struct[0]).v.toRawBits())
+            assertEquals(f64, assertIs<Value.F64>(struct[1]).v.toRawBits())
             for (element in array.toList()) {
-                assertEquals(expected32, assertIs<Value.F32>(element).v.toRawBits())
+                assertEquals(f32, assertIs<Value.F32>(element).v.toRawBits())
             }
         }
     }
 
     @Test
-    fun canonicalNaNBitsAreVisibleBeforeReinterpretInEachInterpreterLoop(): Unit = runBlocking {
+    fun reinterpretPreservesNaNPayloadsInEachInterpreterLoop(): Unit = runBlocking {
         val f32 = 0xffc1_2345u.toInt()
         val f64 = 0xfff8_0000_0000_1234uL.toLong()
         val module = validatedModule {
@@ -553,11 +551,7 @@ class ExecutionTest {
         )) {
             val instance = Instance(Store(config), module, ResolvedImports())
             val result = instance.invoke("bits")
-            val expected = if (config.canonicalizeNaNs) {
-                listOf(Value.I32(0x7fc0_0000), Value.I64(0x7ff8_0000_0000_0000L))
-            } else {
-                listOf(Value.I32(f32), Value.I64(f64))
-            }
+            val expected = listOf(Value.I32(f32), Value.I64(f64))
             assertEquals(expected, result)
         }
     }
@@ -566,7 +560,7 @@ class ExecutionTest {
     fun deterministicModeCanonicalizesNaNResults(): Unit = runBlocking {
         val module = validatedModule {
             types += FuncType(emptyList(), listOf(ValType.F32))
-            functions += Function(0, emptyList(), listOf(F32Const(Float.fromBits(0x7FA12345))))
+            functions += Function(0, emptyList(), listOf(F32Const(Float.fromBits(0x7FA12345)), Numeric(0x91)))
             exports += Export("nan", ExportDesc.Function(0))
         }
         val store = Store(StoreConfig(canonicalizeNaNs = true))
@@ -577,7 +571,7 @@ class ExecutionTest {
     }
 
     @Test
-    fun deterministicModeCanonicalizesNaNConstantExpressions() {
+    fun deterministicModePreservesNaNConstantExpressions() {
         val module = validatedModule {
             globals += Global(
                 GlobalType(ValType.F32, Mutability.CONST),
@@ -589,7 +583,7 @@ class ExecutionTest {
         val result = Instance(store, module, ResolvedImports()).globals.single().value
 
         assertIs<Value.F32>(result)
-        assertEquals(0x7FC00000, result.v.toRawBits())
+        assertEquals(0x7FA12345, result.v.toRawBits())
     }
 
     @Test

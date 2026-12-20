@@ -452,17 +452,17 @@ class RegisterNumericTest {
     }
 
     @Test
-    fun canonicalNaNsRequireTheOrdinaryPathAtEverySourceBoundary(): Unit = runBlocking {
+    fun deterministicFloatingPointFallbackPreservesConstantBits(): Unit = runBlocking {
         val nan = Float.fromBits(0x7fc01234)
         val module = program(emptyList(), ValType.I32, listOf(F32Const(nan), Numeric(0xbc)))
         val guest = instance(module, StoreConfig(canonicalizeNaNs = true))
-        assertEquals(listOf(Value.I32(0x7fc00000)), guest.invokeFunction(0))
+        assertEquals(listOf(Value.I32(nan.toRawBits())), guest.invokeFunction(0))
         assertEquals(0, guest.store.code.registers.programs)
         assertEquals(listOf(Value.I32(nan.toRawBits())), instance(module).invokeFunction(0))
     }
 
     @Test
-    fun canonicalizationDistinguishesIntegersFromTemporaryFloatingValues(): Unit = runBlocking {
+    fun integerAndFloatingLoadsReturnIdenticalBitsInDeterministicMode(): Unit = runBlocking {
         val config = StoreConfig(canonicalizeNaNs = true, fuelEnabled = true, initialFuel = 1_000)
         val bits = 0x7ff8_0000_0000_1234L
         val payload = ByteArray(8) { (bits ushr (8 * it)).toByte() }
@@ -480,7 +480,7 @@ class RegisterNumericTest {
             assertEquals(reference.invokeFunction(0, args), actual)
             assertEquals(reference.store.fuel, guest.store.fuel)
             val integerOnly = operation.size == 1
-            assertEquals(listOf(Value.I64(if (integerOnly) bits else Double.NaN.toBits())), actual)
+            assertEquals(listOf(Value.I64(bits)), actual)
             assertEquals(if (integerOnly) 1 else 0, guest.store.code.registers.programs)
             guest.store.cancel()
             reference.store.cancel()

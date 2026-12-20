@@ -64,7 +64,7 @@ internal fun execGc(
                 val type = instance.module.types[immediate] as ArrayType
                 checkDataRange(type.field.storage.slotKind(), bytes.size, offset, count)
                 instance.newArray(immediate, count).also {
-                    it.readBytes(bytes, offset, 0, count, canonicalize = false)
+                    it.readBytes(bytes, offset, 0, count)
                 }
             } else {
                 val segment = instance.elementSegments[(body[pc] as Instr.ArrayNewElem).elementSegment]
@@ -116,7 +116,7 @@ internal fun execGc(
             if (sub == 18) {
                 val bytes = instance.dataSegments[immediate].rawInit
                 checkDataRange(destination.kind, bytes.size, sourceOffset, count)
-                destination.readBytes(bytes, sourceOffset, destinationOffset, count, canonicalize = false)
+                destination.readBytes(bytes, sourceOffset, destinationOffset, count)
             } else {
                 val segment = instance.elementSegments[immediate]
                 checkElementRange(segment.size, sourceOffset, count)

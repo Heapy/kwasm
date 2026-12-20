@@ -63,7 +63,7 @@ class FieldPathTest {
             assertEquals(listOf(Value.I32(-1)), guest.invokeFunction(0, args))
             assertEquals(listOf(Value.I32(-1)), guest.invokeFunction(2, args))
             val value = guest.invokeFunction(1, args).single() as Value.F64
-            assertEquals(if (canonical) 0x7ff8_0000_0000_0000L else bits, value.v.toRawBits())
+            assertEquals(bits, value.v.toRawBits())
             root[1] = Value.I32(17)
             root[0] = Value.Ref.Gc(root)
             assertEquals(listOf(Value.I32(17)), guest.invokeFunction(0, args))

@@ -174,7 +174,7 @@ class InlinePlanTest {
             assertEquals(before - 2, store.meter.remaining)
             stack.values.addLastF32(Float.fromBits(0x7fc00123))
             assertFalse(guest.prepareCall(1, tail = false))
-            assertEquals(if (canonical) 0x7fc00000 else 0x7fc00123, stack.values.removeLastF32().toRawBits())
+            assertEquals(0x7fc00123, stack.values.removeLastF32().toRawBits())
             assertEquals(before - 3, store.meter.remaining)
             assertEquals(0, stack.frames.size)
             // A declared local is initialized by the real frame.
@@ -209,7 +209,7 @@ class InlinePlanTest {
             assertEquals(Value.I32(-2), read(0))
             assertEquals(Value.Ref.I31(-33), read(2))
             val result = read(3) as Value.F32
-            assertEquals(if (canonical) 0x7fc00000 else 0x7fc00123, result.v.toRawBits())
+            assertEquals(0x7fc00123, result.v.toRawBits())
             assertEquals(Value.I32(254), read(4))
             assertEquals(42, stack.values.removeLastI32())
             assertNull(store.code.planFor(module.functions[7].body).inlinePlan)

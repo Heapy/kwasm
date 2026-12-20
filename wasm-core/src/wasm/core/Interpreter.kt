@@ -7,6 +7,7 @@ import io.heapy.kwasm.binary.Instr.*
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.Fusion
 import io.heapy.kwasm.ir.IrInstruction
+import io.heapy.kwasm.ir.mayChooseNaN
 import io.heapy.kwasm.ir.operation
 
 /**
@@ -72,7 +73,6 @@ internal object Interpreter {
                 DispatchExit.Redispatch, null -> Unit
                 else -> error("a charged instruction cannot exit before execution")
             }
-            if (store.config.canonicalizeNaNs) store.stack.values.canonicalizeTopNaN()
             store.stack.ensureValueLimit()
         }
     }
@@ -138,7 +138,6 @@ internal object Interpreter {
         checkpoints: Boolean,
         firstPaid: Boolean,
     ): DispatchExit {
-        val canonicalizeNaNs = store.config.canonicalizeNaNs
         val maxSlots = store.config.limits.maxValueStackSlots
         val body = control.body
         val ir = control.bodyPlan.ir
@@ -224,7 +223,6 @@ internal object Interpreter {
                 executeLinear(stack, locals, base, instance, op, body, pc)
                 pc++
             }
-            if (canonicalizeNaNs) stack.canonicalizeTopNaN()
             if (stack.size > maxSlots) {
                 control.pc = pc
                 if (checkpoints) store.meter.remaining = remaining
@@ -275,7 +273,10 @@ internal object Interpreter {
             0x42 -> stack.addLastI64((body[pc] as I64Const).value)
             0x43 -> stack.addLastF32(Float.fromBits(immediate))
             0x44 -> stack.addLastF64((body[pc] as F64Const).value)
-            in 0x45..0xC4 -> execNumeric(opcode, stack)
+            in 0x45..0xC4 -> {
+                execNumeric(opcode, stack)
+                if (mayChooseNaN(opcode) && instance.store.config.canonicalizeNaNs) stack.canonicalizeTopNaN()
+            }
             0xD0 -> stack.addLast(nullValue((body[pc] as RefNull).heap, instance.module))
             0xD1 -> refIsNull(stack)
             0xD2 -> stack.addLast(Value.Ref.Func(immediate, instance))

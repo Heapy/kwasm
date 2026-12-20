@@ -105,7 +105,6 @@ internal fun executeFusion(
                 val struct = (value as? Value.Ref.Gc)?.value as? StructObject ?: return false
                 val field = body[end - 1]
                 struct.pushTo(field.immediate, stack, signed = field.subOpcode == 3)
-                if (instance.store.config.canonicalizeNaNs) stack.canonicalizeTopNaN()
             }
             Fusion.TWO_SLOT -> {
                 val left = locals.getI32(base + body[pc].immediate)

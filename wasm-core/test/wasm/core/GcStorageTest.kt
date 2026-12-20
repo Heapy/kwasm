@@ -25,17 +25,17 @@ class GcStorageTest {
             val width = storage.numericWidth
             val elements = ArrayObject(null, 0, storage, 5)
             val bytes = ByteArray(width * 5 + 2) { (it * 17 + 129).toByte() }
-            elements.readBytes(bytes, 1, 0, 5, canonicalize = false)
+            elements.readBytes(bytes, 1, 0, 5)
             val expected = elements.toList()
             elements.copyInto(elements, 1, 0, 4)
             assertEquals(listOf(expected[0]) + expected.take(4), elements.toList())
             elements.copyInto(elements, 0, 1, 4)
             assertEquals(expected.take(4) + expected[3], elements.toList())
-            elements.readBytes(bytes, 1 + width * 4, 4, 1, canonicalize = false)
+            elements.readBytes(bytes, 1 + width * 4, 4, 1)
             val output = ByteArray(bytes.size) { 0x7f }
             elements.writeSnapshotBytes(output, 1)
             assertContentEquals(bytes.copyOf().apply { this[0] = 0x7f; this[lastIndex] = 0x7f }, output)
-            assertFailsWith<IllegalArgumentException> { elements.readBytes(bytes, 3, 0, 5, canonicalize = false) }
+            assertFailsWith<IllegalArgumentException> { elements.readBytes(bytes, 3, 0, 5) }
             assertEquals(expected, elements.toList())
             elements.fill(expected[0], 1, 4)
             assertEquals(List(4) { expected[0] } + expected.last(), elements.toList())
@@ -43,7 +43,7 @@ class GcStorageTest {
     }
 
     @Test
-    fun rawFloatPayloadsSurviveExecutionAndNormalizeOnlyForPortableSnapshots() {
+    fun rawFloatPayloadsSurviveExecutionAndPortableSnapshots() {
         val f32 = ArrayObject(null, 0, StorageType.Value(ValType.F32), 2)
         val f64 = ArrayObject(null, 0, StorageType.Value(ValType.F64), 2)
         val stack = RuntimeValueStack()
@@ -60,18 +60,12 @@ class GcStorageTest {
         val raw = ByteArray(24)
         f32.writeSnapshotBytes(raw, 0)
         f64.writeSnapshotBytes(raw, 8)
-        f32.readBytes(raw, 0, 0, 2, canonicalize = false)
-        f64.readBytes(raw, 8, 0, 2, canonicalize = false)
-        assertEquals(CANONICAL_NAN_F32, f32[0].asF32().toRawBits())
-        assertEquals(CANONICAL_NAN_F64, f64[0].asF64().toRawBits())
+        f32.readBytes(raw, 0, 0, 2)
+        f64.readBytes(raw, 8, 0, 2)
+        assertEquals(0x7fc0_1234, f32[0].asF32().toRawBits())
+        assertEquals(0x7ff8_1234_5678_9abc, f64[0].asF64().toRawBits())
         assertEquals(Int.MIN_VALUE, f32[1].asF32().toRawBits())
         assertEquals(Long.MIN_VALUE, f64[1].asF64().toRawBits())
-        raw[0] = 1
-        raw[8] = 1
-        f32.readBytes(raw, 0, 0, 2, canonicalize = true)
-        f64.readBytes(raw, 8, 0, 2, canonicalize = true)
-        assertEquals(CANONICAL_NAN_F32, f32[0].asF32().toRawBits())
-        assertEquals(CANONICAL_NAN_F64, f64[0].asF64().toRawBits())
     }
 
     @Test

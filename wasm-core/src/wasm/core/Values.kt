@@ -87,15 +87,6 @@ internal fun Value.copyVector(): Value = if (this is Value.V128) Value.V128(byte
 internal const val CANONICAL_NAN_F32: Int = 0x7fc0_0000
 internal const val CANONICAL_NAN_F64: Long = 0x7ff8_0000_0000_0000L
 
-internal fun Value.canonicalizeNaN(enabled: Boolean): Value {
-    if (!enabled) return this
-    return when (this) {
-        is Value.F32 -> if (v.isNaN()) Value.F32(Float.fromBits(CANONICAL_NAN_F32)) else this
-        is Value.F64 -> if (v.isNaN()) Value.F64(Double.fromBits(CANONICAL_NAN_F64)) else this
-        else -> this
-    }
-}
-
 /** Unique per instance. Both fields are detached from the instance and its execution state. */
 internal class GcOwner(val typeSpace: TypeSpace, val guard: HeapGuard?)
 
@@ -205,10 +196,10 @@ internal fun Value.Ref.internalizeExtern(): Value.Ref = when {
     else -> throw ExecutionTrap.castFailure()
 }
 
-/** Snapshots canonicalize NaNs, preserve signed zero and compare host references by identity. */
+/** Snapshots preserve floating-point bits and compare host references by identity. */
 internal fun Value.sameSnapshotValue(other: Value): Boolean = when (this) {
-    is Value.F32 -> other is Value.F32 && v.toBits() == other.v.toBits()
-    is Value.F64 -> other is Value.F64 && v.toBits() == other.v.toBits()
+    is Value.F32 -> other is Value.F32 && v.toRawBits() == other.v.toRawBits()
+    is Value.F64 -> other is Value.F64 && v.toRawBits() == other.v.toRawBits()
     is Value.Ref -> other is Value.Ref && sameReference(
         (this as? Value.Ref.Host)?.externalizedGuestOrNull() ?: this,
         (other as? Value.Ref.Host)?.externalizedGuestOrNull() ?: other,

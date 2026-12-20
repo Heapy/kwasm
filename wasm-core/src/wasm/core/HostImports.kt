@@ -47,7 +47,7 @@ internal suspend fun invokeHostImport(
     store.stack.ensureResultCapacity(results.size)
     store.gcHeap.checkBoundary(results)
     for (result in results) {
-        store.stack.values.addLast(result.canonicalizeNaN(store.config.canonicalizeNaNs))
+        store.stack.values.addLast(result)
     }
     store.config.listener?.onCallFinished(instance, functionIndex, results.map { it.copyVector() })
 }

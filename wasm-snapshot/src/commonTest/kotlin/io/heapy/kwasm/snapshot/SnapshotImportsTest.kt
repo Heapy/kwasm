@@ -97,7 +97,7 @@ class SnapshotImportsTest {
     }
 
     @Test
-    fun constantFloatsCompareCanonicalBitsWithoutChangingHostValues(): Unit = runBlocking {
+    fun constantFloatsRequireTheSamePayloadAndSignWithoutChangingHostValues(): Unit = runBlocking {
         val module = module("""
             (import "h" "nan" (global f32))
             (import "h" "zero" (global f64))
@@ -117,9 +117,12 @@ class SnapshotImportsTest {
             assertFailsWith<SnapshotStateException> {
                 KwasmSnapshot.restore(bytes, module, store, values(0x7fc00042, 0.0))
             }
-            val compatible = values(0x7fc00001, -0.0)
+            assertFailsWith<SnapshotStateException> {
+                KwasmSnapshot.restore(bytes, module, store, values(0x7fc00001, -0.0))
+            }
+            val compatible = values(0x7fc00042, -0.0)
             KwasmSnapshot.restore(bytes, module, store, compatible).resume()
-            assertEquals(0x7fc00001, (compatible.globals.first().value as Value.F32).v.toRawBits())
+            assertEquals(0x7fc00042, (compatible.globals.first().value as Value.F32).v.toRawBits())
         } finally {
             store.cancel()
         }

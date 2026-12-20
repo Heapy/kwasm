@@ -243,6 +243,23 @@ class DecoderTest {
     }
 
     @Test
+    fun onlyConcreteHeapIndicesCanBePadded() {
+        // ref.null func versus a two-byte signed LEB with the same numeric value.
+        val refNull = 0xd0.toByte()
+        Module.decode(moduleWithFunction(byteArrayOf(refNull, 0x70, 0x1a)))
+        Module.decode(moduleWithFunction(byteArrayOf(refNull, 0x80.toByte(), 0, 0x1a)))
+        for (type in 0x69..0x74) {
+            val padded = byteArrayOf((type or 0x80).toByte(), 0x7f)
+            assertFailsWith<WasmDecodeException> {
+                Module.decode(moduleWithFunction(byteArrayOf(refNull) + padded + byteArrayOf(0x1a)))
+            }
+            assertFailsWith<WasmDecodeException> {
+                Module.decode(WASM_HEADER + section(1, byteArrayOf(1, 0x60, 1, 0x63) + padded + byteArrayOf(0)))
+            }
+        }
+    }
+
+    @Test
     fun recursiveGcTypesAndInstructionsDecodeValidateAndExecute(): Unit = runBlocking {
         val typeSection = section(
             1,

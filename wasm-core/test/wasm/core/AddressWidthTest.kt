@@ -15,6 +15,7 @@ import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleDecoder
 import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.binary.ModuleValidator
+import io.heapy.kwasm.binary.Table
 import io.heapy.kwasm.binary.TableType
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,6 +23,20 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
 
 class AddressWidthTest {
+    @Test
+    fun addressWidthViolationsAreInvalidEvenWithStricterAllocationLimits() {
+        val overflow = UInt.MAX_VALUE.toULong() + 1u
+        fun module(limits: Limits) = ModuleBuilder().apply {
+            tables += Table(TableType(FuncRefType, limits))
+        }.build(ByteArray(0))
+        for (limit in listOf(Limits(overflow, null), Limits(0u, overflow))) {
+            assertFailsWith<InvalidModule> { ModuleValidator.validate(module(limit)) }
+            assertFailsWith<LimitExceeded> {
+                ModuleValidator.validate(module(limit.copy(indexType = IndexType.I64)))
+            }
+        }
+    }
+
     @Test
     fun tableImportsRequireAnExactIndexWidthInBothLinkPaths() {
         for (index in IndexType.entries) {
@@ -74,6 +89,8 @@ class AddressWidthTest {
         validate(maxPages, null)
         validate(0uL, maxPages)
         assertFailsWith<InvalidModule> { validate(maxPages + 1uL, null) }
+        // A normative address-space violation has the same diagnosis under the default host limit.
+        assertFailsWith<InvalidModule> { validate(maxPages + 1uL, null, ceiling = 65_536) }
         assertFailsWith<InvalidModule> { validate(0uL, maxPages + 1uL) }
         assertFailsWith<LimitExceeded> { validate(0uL, maxPages, ceiling = 65_536) }
     }

@@ -245,6 +245,8 @@ public class ModuleDecoder(
             }
             HeapType.Index(signed.toInt())
         } else {
+            // Abstract heap types have a one-byte encoding. Only concrete indices use s33.
+            if (r.absolutePosition != start + 1) throw WasmDecodeException("malformed heap type $signed", start)
             when (signed) {
                 -0x0CL -> HeapType.NoExn
                 -0x0DL -> HeapType.NoFunc

@@ -92,6 +92,27 @@ class SnapshotContinuationTest {
     }
 
     @Test
+    fun liveFloatPayloadsSurviveAHostCallAndResumeBeforeReinterpretation(): Unit = runBlocking {
+        val module = module("""
+            (func (export "run") (param f32 f64) (result i32 i64)
+              local.get 0
+              call 0 drop
+              i32.reinterpret_f32
+              local.get 1 f64.neg i64.reinterpret_f64)
+        """)
+        val low = 0xff81_2345u.toInt()
+        val high = 0x7ff8_0123_4567_89abL
+        val args = listOf(Value.F32(Float.fromBits(low)), Value.F64(Double.fromBits(high)))
+        val expected = listOf(Value.I32(low), Value.I64(high xor Long.MIN_VALUE))
+        val bytes = capture(module, args)
+        val restored = instance(module)
+        KwasmSnapshot.restore(bytes, restored)
+        assertContentEquals(bytes, KwasmSnapshot.capture(restored))
+        assertEquals(expected, restored.resume())
+        assertEquals(expected, instance(module).invoke("run", args))
+    }
+
+    @Test
     fun aLocalAwaitingItsFirstAssignmentCanBeRestored(): Unit = runBlocking {
         val module = module("""
             (func (export "run") (result i32) (local (ref func))

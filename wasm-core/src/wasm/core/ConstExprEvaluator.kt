@@ -10,7 +10,6 @@ internal class ConstExprEvaluator(
     val instance: Instance,
     val parent: ConstExprEvaluator? = null,
 ) {
-    private val canonicalize = instance.store.config.canonicalizeNaNs
     private val limits = instance.store.config.limits
     private var scratch: RuntimeValueStack? = null
 
@@ -30,9 +29,9 @@ internal class ConstExprEvaluator(
         when (val ins = expr.singleOrNull()) {
             is I32Const -> return Value.I32(ins.value)
             is I64Const -> return Value.I64(ins.value)
-            is F32Const -> return Value.F32(ins.value).canonicalizeNaN(canonicalize)
-            is F64Const -> return Value.F64(ins.value).canonicalizeNaN(canonicalize)
-            is RefNull, is RefFunc, is GlobalGet, is Simd.Constant -> return binding(ins).canonicalizeNaN(canonicalize)
+            is F32Const -> return Value.F32(ins.value)
+            is F64Const -> return Value.F64(ins.value)
+            is RefNull, is RefFunc, is GlobalGet, is Simd.Constant -> return binding(ins)
             else -> Unit
         }
         val stack = scratch ?: RuntimeValueStack(initialCapacity = 8).also { scratch = it }
@@ -47,7 +46,6 @@ internal class ConstExprEvaluator(
                 is Gc -> execGc(instance, stack, lower(ins), expr, pc)
                 else -> stack.addLast(binding(ins))
             }
-            if (canonicalize) stack.canonicalizeTopNaN()
             limits.ensureValueLimit(stack.size)
         }
         check(stack.size == 1) { "expected one result from validated constant expression" }

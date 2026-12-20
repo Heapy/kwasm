@@ -94,6 +94,7 @@ public data class StoreConfig(
     public val limits: ExecutionLimits = ExecutionLimits(),
     public val checkpointInterval: Int = 16_384,
     public val checkpointMode: CheckpointMode = CheckpointMode.Enabled,
+    /** Choose canonical arithmetic NaNs while preserving exact guest and host bit patterns on copies. */
     public val canonicalizeNaNs: Boolean = false,
     public val fuelEnabled: Boolean = false,
     public val initialFuel: Long = 0,

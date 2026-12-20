@@ -133,8 +133,7 @@ This mix motivated a shared layout per declared struct type. Numeric fields
 use raw words and reference fields occupy a separate array. Empty sides
 need no backing storage. The layout lists reference indices in declaration
 order so tracing can skip all scalar fields. Packed array elements use their
-declared width. Floating-point elements keep raw bits until a portable
-snapshot canonicalizes NaNs.
+declared width. Floating-point elements keep raw bits through portable snapshots.
 
 ## One million elements on HotSpot
 

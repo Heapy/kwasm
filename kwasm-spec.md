@@ -138,7 +138,7 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[EXEC-8]` The host GC reclaims guest objects. The runtime MUST store numeric arrays in primitive storage and keep `i31ref` unboxed on the operand stack. Guest weak references and finalization are outside the current scope.
 
-`[EXEC-9]` `StoreConfig.canonicalizeNaNs` enables canonical `f32` and `f64` NaN results. It defaults to `false`. The portable snapshot codec requires `true`. Vector arithmetic uses the lane type specified by the opcode. Vector copies, selections, sign changes and storage preserve the other bits, including NaN payloads.
+`[EXEC-9]` `StoreConfig.canonicalizeNaNs` selects canonical NaNs for arithmetic operations that permit a choice. It defaults to `false`. The portable snapshot codec requires `true`. Vector arithmetic uses the lane type specified by the opcode. Scalar and vector constants, copies, selections, reinterpretations, sign operations, host transfers and snapshots preserve payload bits.
 
 `[EXEC-10]` A finite `ExecutionLimits.maxGcHeapBytes` MUST bound the reachable guest arrays, structs and exceptions across the store using the [portable charge model](README.md#wasmgc-memory-and-reference-lifetime). Aliases and cycles count once. Allocation beyond this limit traps with `GC_HEAP_EXHAUSTED`. Embedders can inspect live and cumulative allocations while execution is idle or parked.
 

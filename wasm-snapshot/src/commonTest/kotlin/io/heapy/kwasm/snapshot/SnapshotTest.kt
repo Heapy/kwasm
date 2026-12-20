@@ -230,7 +230,7 @@ class SnapshotTest {
         assertEquals(0xAB, restored.memories.single().loadByte(17))
         assertEquals(Value.Ref.Extern(77), restored.tables.single().get(0))
         assertEquals(Value.Ref.Extern(77), restored.globals[0].value)
-        assertEquals(0x7FC0_0000, (restored.globals[1].value as Value.F32).v.toRawBits())
+        assertEquals(0x7FA1_2345, (restored.globals[1].value as Value.F32).v.toRawBits())
         assertEquals(StoreStatus.Paused, restoredStore.status.value)
         assertTrue(restoredStore.hasRestoredExecution)
         assertEquals(0, restoredStore.pendingImport?.functionIndex)
@@ -1695,7 +1695,7 @@ class SnapshotTest {
 
     private companion object {
         const val GOLDEN_SUSPENDED_SNAPSHOT_SHA256: String =
-            "00e650c8fe9ee6a637d13ff55eb0b8018b950ee5f097607ad06d85203774b430"
+            "7e98f06c122c3ca174eeb22519840db2b5a18d2eedc5096138a4428a986379ca"
     }
 
     /**

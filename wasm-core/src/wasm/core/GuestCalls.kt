@@ -173,7 +173,6 @@ private fun Instance.tryInlineCall(read: InlinePlan, base: Int, parameters: Int,
             struct.pushTo(read.index, values, read.signed)
         }
     }
-    if (config.canonicalizeNaNs && read.results != 0) values.canonicalizeTopNaN()
     if (checked) meter.remaining -= cost
     return true
 }

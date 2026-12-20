@@ -597,8 +597,8 @@ common object on restore, including imported exception tags. The codec
 rejects different alias groups before calling host hooks. Older formats are rejected.
 Restoring into a fresh store links the module and installs the saved state
 without running its global initializers or applying active segments again.
-Imported constants belong to the host. Restore checks numeric bits (canonical NaNs,
-distinct signed zeros) or reference identity and rejects a mismatch before applying state.
+Imported constants belong to the host. Restore checks exact numeric bits (including NaN payloads
+and signed zeros) or reference identity and rejects a mismatch before applying state.
 For an imported host object, rehydrate its key to the same target object.
 
 For repeated captures, `KwasmSnapshot.captureInto(instance, buffer, offset)`

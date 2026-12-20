@@ -188,9 +188,9 @@ public class ArrayObject @InternalKwasmApi constructor(
         }
     }
 
-    /** Read raw guest data or normalize floating-point NaNs when restoring a portable snapshot. */
+    /** Guest data and snapshots both contain raw bits. */
     @InternalKwasmApi
-    public fun readBytes(bytes: ByteArray, offset: Int, start: Int, count: Int, canonicalize: Boolean) {
+    public fun readBytes(bytes: ByteArray, offset: Int, start: Int, count: Int) {
         val width = kind.width
         require(isNumeric && start >= 0 && count >= 0 && start <= size - count)
         require(offset >= 0 && count.toLong() * width <= bytes.size - offset)
@@ -205,18 +205,14 @@ public class ArrayObject @InternalKwasmApi constructor(
             }
             SlotKind.I32, SlotKind.F32 -> {
                 val ints = data as IntArray
-                val floats = canonicalize && kind == SlotKind.F32
                 repeat(count) { i ->
-                    val bits = bytes.readWord(offset + i * 4)
-                    ints[start + i] = if (floats && Float.fromBits(bits).isNaN()) CANONICAL_NAN_F32 else bits
+                    ints[start + i] = bytes.readWord(offset + i * 4)
                 }
             }
             SlotKind.I64, SlotKind.F64 -> {
                 val longs = data as LongArray
-                val doubles = canonicalize && kind == SlotKind.F64
                 repeat(count) { i ->
-                    val bits = bytes.readDoubleWord(offset + i * 8)
-                    longs[start + i] = if (doubles && Double.fromBits(bits).isNaN()) CANONICAL_NAN_F64 else bits
+                    longs[start + i] = bytes.readDoubleWord(offset + i * 8)
                 }
             }
             SlotKind.REF -> error("reference arrays have no byte representation")
@@ -234,15 +230,13 @@ public class ArrayObject @InternalKwasmApi constructor(
                 bytes[offset + i * 2 + 1] = (value.toInt() shr 8).toByte()
             }
             SlotKind.I32, SlotKind.F32 -> {
-                val floats = kind == SlotKind.F32
                 (data as IntArray).forEachIndexed { i, bits ->
-                    bytes.writeWord(offset + i * 4, if (floats && Float.fromBits(bits).isNaN()) CANONICAL_NAN_F32 else bits)
+                    bytes.writeWord(offset + i * 4, bits)
                 }
             }
             SlotKind.I64, SlotKind.F64 -> {
-                val doubles = kind == SlotKind.F64
                 (data as LongArray).forEachIndexed { i, bits ->
-                    bytes.writeDoubleWord(offset + i * 8, if (doubles && Double.fromBits(bits).isNaN()) CANONICAL_NAN_F64 else bits)
+                    bytes.writeDoubleWord(offset + i * 8, bits)
                 }
             }
             SlotKind.REF -> error("reference arrays have no byte representation")

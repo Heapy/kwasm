@@ -7,6 +7,10 @@ import kotlin.math.sqrt
 private inline val Long.f32: Float get() = Float.fromBits(toInt())
 private inline val Long.f64: Double get() = Double.fromBits(this)
 
+/** Rounding, arithmetic, min/max, demotion and promotion can choose a NaN payload. */
+internal fun mayChooseNaN(opcode: Int): Boolean =
+    opcode in 0x8D..0x97 || opcode in 0x9B..0xA5 || opcode == 0xB6 || opcode == 0xBB
+
 /** Pure scalar math shared by constant evaluation, single stepping and register execution. */
 internal fun pureWideNumeric(opcode: Int, a: Long, b: Long): Long = when (opcode) {
     0x50 -> if (a == 0L) 1L else 0L

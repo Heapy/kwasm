@@ -155,7 +155,7 @@ class SnapshotValuePathsTest {
     }
 
     @Test
-    fun numericValuesKeepSignsAndCanonicalizeNaNs() {
+    fun numericValuesKeepSignsAndNaNPayloads() {
         val values = listOf(
             Value.I32(Int.MIN_VALUE), Value.I64(Long.MIN_VALUE), Value.F32(-0.0f), Value.F64(-0.0),
             Value.F32(Float.fromBits(0xffc1_2345u.toInt())), Value.F64(Double.fromBits(0x7ff8_1234_5678_9090L)),
@@ -167,7 +167,7 @@ class SnapshotValuePathsTest {
         assertEquals(values.takeLast(2), decoded.takeLast(2))
         assertEquals(Int.MIN_VALUE, (decoded[2] as Value.F32).v.toRawBits())
         assertEquals(Long.MIN_VALUE, (decoded[3] as Value.F64).v.toRawBits())
-        assertEquals(0x7fc0_0000, (decoded[4] as Value.F32).v.toRawBits())
-        assertEquals(0x7ff8_0000_0000_0000L, (decoded[5] as Value.F64).v.toRawBits())
+        assertEquals(0xffc1_2345u.toInt(), (decoded[4] as Value.F32).v.toRawBits())
+        assertEquals(0x7ff8_1234_5678_9090L, (decoded[5] as Value.F64).v.toRawBits())
     }
 }

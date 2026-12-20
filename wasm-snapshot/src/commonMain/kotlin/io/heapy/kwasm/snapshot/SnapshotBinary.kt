@@ -1361,13 +1361,11 @@ private class SnapshotWriter(
             }
             is Value.F32 -> {
                 u8(2)
-                val bits = if (value.v.isNaN()) 0x7FC0_0000 else value.v.toRawBits()
-                i32(bits)
+                i32(value.v.toRawBits())
             }
             is Value.F64 -> {
                 u8(3)
-                val bits = if (value.v.isNaN()) 0x7FF8_0000_0000_0000L else value.v.toRawBits()
-                i64(bits)
+                i64(value.v.toRawBits())
             }
             is Value.V128 -> {
                 if (value.bytes.size != 16) {
@@ -1521,7 +1519,7 @@ private class SnapshotReader(
     fun numericArray(slots: ArrayObject, label: String) {
         val length = slots.size * slots.storage.numericWidth // bounded by the descriptor pass
         requireBytes(length, label)
-        slots.readBytes(bytes, position, 0, slots.size, canonicalize = true)
+        slots.readBytes(bytes, position, 0, slots.size)
         position += length
     }
 
@@ -1698,11 +1696,11 @@ private class SnapshotReader(
             1 -> return Value.I64(readU64 { "${valuePath(prefix, index)} i64" }.toLong())
             2 -> {
                 val value = Float.fromBits(readU32 { "${valuePath(prefix, index)} f32" }.toInt())
-                return Value.F32(if (value.isNaN()) Float.fromBits(0x7FC0_0000) else value)
+                return Value.F32(value)
             }
             3 -> {
                 val value = Double.fromBits(readU64 { "${valuePath(prefix, index)} f64" }.toLong())
-                return Value.F64(if (value.isNaN()) Double.fromBits(0x7FF8_0000_0000_0000L) else value)
+                return Value.F64(value)
             }
             5 -> {
                 val functionIndex = readU32 { "${valuePath(prefix, index)} funcref" }.toInt()
