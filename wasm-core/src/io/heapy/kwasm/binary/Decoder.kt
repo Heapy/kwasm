@@ -155,7 +155,7 @@ public class ModuleDecoder(
             r.readByte()
             isFinal = marker == 0x4F
             val count = r.readSize("supertype count", r.remaining)
-            supertypes = List(count) { readIndex(r, "supertype") }
+            supertypes = List(count) { readIndex(r) }
         } else {
             isFinal = true
             supertypes = emptyList()
@@ -236,14 +236,6 @@ public class ModuleDecoder(
         val start = r.absolutePosition
         val signed = readS33(r)
         return if (signed >= 0) {
-            if (signed > Int.MAX_VALUE) {
-                throw LimitExceeded(
-                    limit = "runtime index",
-                    actual = signed,
-                    maximum = Int.MAX_VALUE.toLong(),
-                    location = "heap type at binary byte $start",
-                )
-            }
             HeapType.Index(signed.toInt())
         } else {
             // Abstract heap types have a one-byte encoding. Only concrete indices use s33.
@@ -309,24 +301,9 @@ public class ModuleDecoder(
         else -> r.fail("invalid ref type 0x${b.toString(16)}")
     }
 
-    // A signature index is never an allocation count or a sentinel. Preserve all
-    // u32 bits until validation checks it against the module's actual types.
-    // Malformed instructions later in the input must still fail during decode.
-    private fun readSignatureIndex(r: ByteReader): Int = r.readU32().toInt()
-
-    private fun readIndex(r: ByteReader, description: String): Int {
-        val offset = r.absolutePosition
-        val value = r.readU32()
-        if (value > Int.MAX_VALUE.toUInt()) {
-            throw LimitExceeded(
-                limit = "runtime index",
-                actual = value.toLong(),
-                maximum = Int.MAX_VALUE.toLong(),
-                location = "$description at binary byte $offset",
-            )
-        }
-        return value.toInt()
-    }
+    // Indices are opaque u32 bits until validation. A later malformed instruction
+    // must take precedence over a validly encoded but out-of-range index.
+    private fun readIndex(r: ByteReader): Int = r.readU32().toInt()
 
     private fun readU32Int(r: ByteReader, description: String): Int {
         val offset = r.absolutePosition
@@ -358,7 +335,7 @@ public class ModuleDecoder(
             val field = r.readName()
             val kind = r.readByte().toInt() and 0xFF
             val desc = when (kind) {
-                0x00 -> ImportDesc.Function(readSignatureIndex(r))
+                0x00 -> ImportDesc.Function(readIndex(r))
                 0x01 -> ImportDesc.Table(TableType(readRefType(r), readLimits(r)))
                 0x02 -> ImportDesc.Memory(MemoryType(readLimits(r)))
                 0x03 -> ImportDesc.Global(readGlobalType(r))
@@ -371,7 +348,7 @@ public class ModuleDecoder(
                             attributeOffset,
                         )
                     }
-                    ImportDesc.Tag(readSignatureIndex(r), attribute)
+                    ImportDesc.Tag(readIndex(r), attribute)
                 }
                 else -> r.fail("invalid import kind $kind")
             }
@@ -410,7 +387,7 @@ public class ModuleDecoder(
             "function section",
         )
         repeat(count) {
-            module.functions.add(Function(readSignatureIndex(r), emptyList(), emptyList()))
+            module.functions.add(Function(readIndex(r), emptyList(), emptyList()))
         }
     }
 
@@ -462,7 +439,7 @@ public class ModuleDecoder(
         repeat(count) {
             val name = r.readName()
             val kind = r.readByte().toInt() and 0xFF
-            val idx = readIndex(r, "export")
+            val idx = readIndex(r)
             val desc = when (kind) {
                 0x00 -> ExportDesc.Function(idx)
                 0x01 -> ExportDesc.Table(idx)
@@ -476,7 +453,7 @@ public class ModuleDecoder(
     }
 
     private fun decodeStartSection(module: ModuleBuilder, r: ByteReader) {
-        module.startFunction = readIndex(r, "start function")
+        module.startFunction = readIndex(r)
     }
 
     @Suppress("unused")
@@ -491,7 +468,7 @@ public class ModuleDecoder(
             val expressions = (flags and 0b100) != 0
             val modeBits = flags and 0b011
             val tableIndex: Int =
-                if (modeBits == 2) readIndex(r, "element table") else if (modeBits == 0) 0 else -1
+                if (modeBits == 2) readIndex(r) else if (modeBits == 0) 0 else -1
             val offset: List<Instr>? =
                 if (modeBits == 0 || modeBits == 2) readConstantExpression(r) else null
             val activeType: RefType = when {
@@ -504,7 +481,7 @@ public class ModuleDecoder(
             if (expressions) {
                 repeat(elementCount) { exprs.add(readConstantExpression(r)) }
             } else {
-                repeat(elementCount) { exprs.add(listOf(RefFunc(readIndex(r, "element function")))) }
+                repeat(elementCount) { exprs.add(listOf(RefFunc(readIndex(r)))) }
             }
 
             val mode = when (modeBits) {
@@ -588,7 +565,7 @@ public class ModuleDecoder(
             val mode = when (flags) {
                 0 -> DataMode.Active(0, readConstantExpression(r))
                 1 -> DataMode.Passive
-                2 -> DataMode.Active(readIndex(r, "data memory"), readConstantExpression(r))
+                2 -> DataMode.Active(readIndex(r), readConstantExpression(r))
                 else -> r.fail("invalid data flags $flags")
             }
             val len = r.readSize("data segment size", r.remaining)
@@ -607,7 +584,7 @@ public class ModuleDecoder(
                     attributeOffset,
                 )
             }
-            val typeIndex = readSignatureIndex(r)
+            val typeIndex = readIndex(r)
             module.tags.add(Tag(typeIndex, attribute))
         }
     }
@@ -640,25 +617,25 @@ public class ModuleDecoder(
             }
             0x06 -> r.fail("internal decoder error: try was not handled by the sequence parser")
             0x07 -> r.fail("misplaced legacy catch opcode")
-            0x08 -> Throw(readIndex(r, "tag"))
-            0x09 -> Rethrow(readIndex(r, "label"))
+            0x08 -> Throw(readIndex(r))
+            0x09 -> Rethrow(readIndex(r))
             0x0A -> ThrowRef
             0x0B -> { End } // standalone end (only at top-level); ignore
-            0x0C -> Br(readIndex(r, "label"))
-            0x0D -> BrIf(readIndex(r, "label"))
+            0x0C -> Br(readIndex(r))
+            0x0D -> BrIf(readIndex(r))
             0x0E -> {
                 val n = r.readSize("br_table target count", r.remaining)
-                val targets = IntArray(n) { readIndex(r, "br_table label") }
-                val def = readIndex(r, "br_table default label")
+                val targets = IntArray(n) { readIndex(r) }
+                val def = readIndex(r)
                 BrTable(targets, def)
             }
             0x0F -> Return
-            0x10 -> Call(readIndex(r, "function"))
-            0x11 -> CallIndirect(readSignatureIndex(r), readIndex(r, "table"))
-            0x12 -> Call(readIndex(r, "function"), tail = true)
-            0x13 -> CallIndirect(readSignatureIndex(r), readIndex(r, "table"), tail = true)
-            0x14 -> CallRef(readSignatureIndex(r))
-            0x15 -> CallRef(readSignatureIndex(r), tail = true)
+            0x10 -> Call(readIndex(r))
+            0x11 -> CallIndirect(readIndex(r), readIndex(r))
+            0x12 -> Call(readIndex(r), tail = true)
+            0x13 -> CallIndirect(readIndex(r), readIndex(r), tail = true)
+            0x14 -> CallRef(readIndex(r))
+            0x15 -> CallRef(readIndex(r), tail = true)
 
             0x1A -> Drop()
             0x1B -> Select
@@ -672,13 +649,13 @@ public class ModuleDecoder(
                 r.fail("internal decoder error: try_table was not handled by the sequence parser")
             }
 
-            0x20 -> LocalGet(readIndex(r, "local"))
-            0x21 -> LocalSet(readIndex(r, "local"))
-            0x22 -> LocalTee(readIndex(r, "local"))
-            0x23 -> GlobalGet(readIndex(r, "global"))
-            0x24 -> GlobalSet(readIndex(r, "global"))
-            0x25 -> TableGet(readIndex(r, "table"))
-            0x26 -> TableSet(readIndex(r, "table"))
+            0x20 -> LocalGet(readIndex(r))
+            0x21 -> LocalSet(readIndex(r))
+            0x22 -> LocalTee(readIndex(r))
+            0x23 -> GlobalGet(readIndex(r))
+            0x24 -> GlobalSet(readIndex(r))
+            0x25 -> TableGet(readIndex(r))
+            0x26 -> TableSet(readIndex(r))
 
             in 0x28..0x35 -> {
                 val memarg = readMemArg(r)
@@ -688,8 +665,8 @@ public class ModuleDecoder(
                 val memarg = readMemArg(r)
                 Store(op, memarg.align, memarg.offset, memarg.memoryIndex)
             }
-            0x3F -> MemorySize(readIndex(r, "memory"))
-            0x40 -> MemoryGrow(readIndex(r, "memory"))
+            0x3F -> MemorySize(readIndex(r))
+            0x40 -> MemoryGrow(readIndex(r))
 
             0x41 -> I32Const(r.readS32())
             0x42 -> I64Const(r.readS64())
@@ -700,11 +677,11 @@ public class ModuleDecoder(
 
             0xD0 -> RefNull(readHeapType(r))
             0xD1 -> RefIsNull
-            0xD2 -> RefFunc(readIndex(r, "function"))
+            0xD2 -> RefFunc(readIndex(r))
             0xD3 -> RefEq
             0xD4 -> RefAsNonNull
-            0xD5 -> BrOnNull(readIndex(r, "label"))
-            0xD6 -> BrOnNonNull(readIndex(r, "label"))
+            0xD5 -> BrOnNull(readIndex(r))
+            0xD6 -> BrOnNonNull(readIndex(r))
 
             0xFC -> readFcInstr(r, allowDataIndices)
             0xFB -> readGcInstr(r, allowDataIndices)
@@ -719,21 +696,21 @@ public class ModuleDecoder(
         val kind = r.readByte().toInt() and 0xFF
     ) {
         0 -> CatchClause.Tagged(
-            tagIndex = readIndex(r, "tag"),
-            depth = readIndex(r, "label"),
+            tagIndex = readIndex(r),
+            depth = readIndex(r),
             withReference = false,
         )
         1 -> CatchClause.Tagged(
-            tagIndex = readIndex(r, "tag"),
-            depth = readIndex(r, "label"),
+            tagIndex = readIndex(r),
+            depth = readIndex(r),
             withReference = true,
         )
         2 -> CatchClause.All(
-            depth = readIndex(r, "label"),
+            depth = readIndex(r),
             withReference = false,
         )
         3 -> CatchClause.All(
-            depth = readIndex(r, "label"),
+            depth = readIndex(r),
             withReference = true,
         )
         else -> r.fail("malformed catch clause kind $kind")
@@ -817,7 +794,7 @@ public class ModuleDecoder(
                         r.fail("legacy catch after terminal handler")
                     }
                     frame.currentCatch = LegacyCatchInstructionFrame(
-                        readIndex(r, "tag"),
+                        readIndex(r),
                     ).also(frame.catches::add)
                 }
                 0x19 -> {
@@ -841,7 +818,7 @@ public class ModuleDecoder(
                     ) {
                         r.fail("legacy delegate cannot follow catch clauses")
                     }
-                    frame.delegateDepth = readIndex(r, "label")
+                    frame.delegateDepth = readIndex(r)
                     frames.removeLast()
                     activeBody().add(complete(frame))
                 }
@@ -918,17 +895,8 @@ public class ModuleDecoder(
             b == 0x40 -> { r.readByte(); BlockType.Empty }
             b in VALUE_TYPE_PREFIXES -> BlockType.Single(readValType(r))
             else -> {
-                val offset = r.absolutePosition
                 val idx = readS33(r)
-                if (idx < 0 || idx > Int.MAX_VALUE) {
-                    if (idx < 0) r.fail("malformed block type index $idx")
-                    throw LimitExceeded(
-                        limit = "runtime index",
-                        actual = idx,
-                        maximum = Int.MAX_VALUE.toLong(),
-                        location = "block type at binary byte $offset",
-                    )
-                }
+                if (idx < 0) r.fail("malformed block type index $idx")
                 BlockType.TypeIndex(idx.toInt())
             }
         }
@@ -949,7 +917,7 @@ public class ModuleDecoder(
     private fun readGcInstr(r: ByteReader, allowDataIndices: Boolean): Instr {
         val subOpcodeOffset = r.absolutePosition
         val sub = readU32Int(r, "GC opcode")
-        fun index(): Int = readIndex(r, "GC")
+        fun index(): Int = readIndex(r)
         return when (sub) {
             0, 1 -> StructNew(index(), defaults = sub == 1)
             2 -> StructGet(index(), index())
@@ -957,7 +925,7 @@ public class ModuleDecoder(
             4 -> StructGet(index(), index(), PackedExtension.Unsigned)
             5 -> StructSet(index(), index())
             6, 7 -> ArrayNew(index(), defaults = sub == 7)
-            8 -> ArrayNewFixed(index(), index())
+            8 -> ArrayNewFixed(index(), r.readU32())
             9 -> ArrayNewData(index(), readDataIndex(r, allowDataIndices))
             10 -> ArrayNewElem(index(), index())
             11 -> ArrayGet(index())
@@ -980,7 +948,7 @@ public class ModuleDecoder(
                         flagsOffset,
                     )
                 }
-                val depth = readIndex(r, "label")
+                val depth = readIndex(r)
                 val source = RefType(readHeapType(r), nullable = (flags and 1) != 0)
                 val target = RefType(readHeapType(r), nullable = (flags and 2) != 0)
                 BrOnCast(depth, source, target, onFailure = sub == 25)
@@ -1000,29 +968,29 @@ public class ModuleDecoder(
             in 0..7 -> Numeric(sub shl 8 or 0xFC)
             8 -> {
                 val dataIndex = readDataIndex(r, allowDataIndices)
-                val memoryIndex = readIndex(r, "memory")
+                val memoryIndex = readIndex(r)
                 MemoryInit(dataIndex, memoryIndex)
             }
             9 -> DataDrop(readDataIndex(r, allowDataIndices))
             10 -> {
-                val destination = readIndex(r, "destination memory")
-                val source = readIndex(r, "source memory")
+                val destination = readIndex(r)
+                val source = readIndex(r)
                 MemoryCopy(destination, source)
             }
-            11 -> MemoryFill(readIndex(r, "memory"))
+            11 -> MemoryFill(readIndex(r))
             12 -> {
-                val elementIndex = readIndex(r, "element")
-                val tableIndex = readIndex(r, "table")
+                val elementIndex = readIndex(r)
+                val tableIndex = readIndex(r)
                 TableInit(elementIndex, tableIndex)
             }
-            13 -> ElementDrop(readIndex(r, "element"))
+            13 -> ElementDrop(readIndex(r))
             14 -> TableCopy(
-                readIndex(r, "destination table"),
-                readIndex(r, "source table"),
+                readIndex(r),
+                readIndex(r),
             )
-            15 -> TableGrow(readIndex(r, "table"))
-            16 -> TableSize(readIndex(r, "table"))
-            17 -> TableFill(readIndex(r, "table"))
+            15 -> TableGrow(readIndex(r))
+            16 -> TableSize(readIndex(r))
+            17 -> TableFill(readIndex(r))
             else -> WideArithmetic.fromCode(sub) ?: r.fail("invalid FC opcode $sub")
         }
     }
@@ -1040,7 +1008,7 @@ public class ModuleDecoder(
             throw WasmDecodeException("malformed memory argument flags $flags", flagsOffset)
         }
         val memoryIndex =
-            if ((flags and 0x40u) != 0u) readIndex(r, "memory") else 0
+            if ((flags and 0x40u) != 0u) readIndex(r) else 0
         return DecodedMemArg(
             align = (flags and 0x3Fu).toInt(),
             offset = r.readU64(),

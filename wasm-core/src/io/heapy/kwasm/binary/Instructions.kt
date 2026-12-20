@@ -278,7 +278,7 @@ public sealed class Instr {
     public data class ArrayNew(override val typeIndex: Int, public val defaults: Boolean = false) : GcInitializer() {
         override val opcode: Int get() = if (defaults) 0x07_FB else 0x06_FB
     }
-    public data class ArrayNewFixed(override val typeIndex: Int, public val count: Int) : GcInitializer() {
+    public data class ArrayNewFixed(override val typeIndex: Int, public val count: UInt) : GcInitializer() {
         override val opcode: Int get() = 0x08_FB
     }
     public data class ArrayNewData(public val typeIndex: Int, public val dataSegment: Int) : Gc() {

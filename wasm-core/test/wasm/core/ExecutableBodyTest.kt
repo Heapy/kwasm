@@ -86,7 +86,7 @@ class ExecutableBodyTest {
             Instr.StructNew(5), Instr.StructNew(5, defaults = true),
             Instr.StructGet(5, 3), Instr.StructGet(5, 3, Instr.PackedExtension.Signed),
             Instr.StructGet(5, 3, Instr.PackedExtension.Unsigned), Instr.StructSet(5, 3),
-            Instr.ArrayNew(5), Instr.ArrayNew(5, defaults = true), Instr.ArrayNewFixed(5, 2),
+            Instr.ArrayNew(5), Instr.ArrayNew(5, defaults = true), Instr.ArrayNewFixed(5, 2u),
             Instr.ArrayNewData(5, 8), Instr.ArrayNewElem(5, 8),
             Instr.ArrayGet(5), Instr.ArrayGet(5, Instr.PackedExtension.Signed),
             Instr.ArrayGet(5, Instr.PackedExtension.Unsigned), Instr.ArraySet(5), Instr.ArrayLen,

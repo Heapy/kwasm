@@ -535,7 +535,7 @@ class ValidatorTest {
                 listOf(
                     I32Const(1),
                     I32Const(2),
-                    ArrayNewFixed(2, 2),
+                    ArrayNewFixed(2, 2u),
                 ),
             )
         }

@@ -48,7 +48,7 @@ internal fun execGc(
             stack.dropLast(1)
         }
         6, 7, 8 -> {
-            val length = if (sub == 8) (body[pc] as Instr.ArrayNewFixed).count else stack.removeLastI32()
+            val length = if (sub == 8) (body[pc] as Instr.ArrayNewFixed).count.toInt() else stack.removeLastI32()
             val array = instance.newArray(immediate, length, defaults = sub == 7)
             when (sub) {
                 6 -> array.fill(stack.removeLast(), origin = origin)

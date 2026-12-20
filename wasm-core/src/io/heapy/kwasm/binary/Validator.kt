@@ -532,7 +532,7 @@ private class Validator(
     private inline fun validateInitializer(
         instruction: GcInitializer,
         location: String,
-        popValues: (ValType, Int) -> Unit,
+        popValues: (ValType, UInt) -> Unit,
     ): RefType {
         val index = instruction.typeIndex
         when (instruction) {
@@ -540,17 +540,16 @@ private class Validator(
                 val fields = structType(index, location).fields
                 for (i in fields.indices.reversed()) {
                     if (instruction.defaults) requireDefaultable(fields[i], location)
-                    else popValues(fieldValue(fields[i]), 1)
+                    else popValues(fieldValue(fields[i]), 1u)
                 }
             }
             is ArrayNew -> {
                 val field = arrayType(index, location).field
-                popValues(ValType.I32, 1)
+                popValues(ValType.I32, 1u)
                 if (instruction.defaults) requireDefaultable(field, location)
-                else popValues(fieldValue(field), 1)
+                else popValues(fieldValue(field), 1u)
             }
             is ArrayNewFixed -> {
-                if (instruction.count < 0) invalid("$location array.new_fixed has a negative element count")
                 popValues(fieldValue(arrayType(index, location).field), instruction.count)
             }
         }
@@ -617,8 +616,8 @@ private class Validator(
                     stack.add(instruction.result)
                 }
                 is GcInitializer -> stack.add(validateInitializer(instruction, location) { type, count ->
-                    if (count > stack.size) invalid("$location has an operand stack underflow")
-                    repeat(count) { pop(type) }
+                    if (count > stack.size.toUInt()) invalid("$location has an operand stack underflow")
+                    repeat(count.toInt()) { pop(type) }
                 })
                 AnyConvertExtern -> stack.add(RefType(HeapType.Any, popReference(HeapType.Extern).nullable))
                 ExternConvertAny -> stack.add(RefType(HeapType.Extern, popReference(HeapType.Any).nullable))
@@ -1084,8 +1083,8 @@ private class Validator(
                     // Beyond the concrete stack, an unreachable frame supplies any number of bottom values.
                     val frame = currentControl()
                     val available = operands.size - frame.height
-                    if (count > available && !frame.unreachable) invalidInstruction("operand stack underflow")
-                    repeat(minOf(count, available)) { pop(type) }
+                    if (count > available.toUInt() && !frame.unreachable) invalidInstruction("operand stack underflow")
+                    repeat(minOf(count, available.toUInt()).toInt()) { pop(type) }
                 })
                 is StructGet -> {
                     val field = structField(instruction.typeIndex, instruction.fieldIndex)
@@ -1714,7 +1713,7 @@ private class Validator(
 
         private fun controlAtDepth(depth: Int, instructionIndex: Int): ValidatorControlFrame {
             if (depth < 0 || depth >= controls.size) {
-                invalidInstruction("unknown label depth $depth", instructionIndex)
+                invalidInstruction("unknown label depth ${depth.toUInt()}", instructionIndex)
             }
             return controls[controls.lastIndex - depth]
         }
@@ -1783,7 +1782,7 @@ private class Validator(
 
         private fun localType(index: Int, instructionIndex: Int, requireInitialized: Boolean): ValType {
             if (index < 0 || index >= locals.size) {
-                invalidInstruction("unknown local index $index (size ${locals.size})", instructionIndex)
+                invalidInstruction("unknown local index ${index.toUInt()} (size ${locals.size})", instructionIndex)
             }
             // Stack polymorphism in dead code only affects operands. A local
             // still needs a prior assignment in the current lexical scope.

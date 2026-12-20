@@ -567,17 +567,50 @@ class DecoderTest {
     }
 
     @Test
-    fun syntacticallyValidIndicesBeyondTheRuntimeCarrierAreValidationLimits() {
-        val failure = assertFailsWith<LimitExceeded> {
-            Module.decode(
-                moduleWithFunction(
-                    byteArrayOf(0x10) + u32(UInt.MAX_VALUE),
-                ),
-            )
+    fun fullWidthOperandsAreValidatedOnlyAfterDecodingTheEntireModule() {
+        for (index in listOf(0x8000_0000u, UInt.MAX_VALUE)) {
+            val encoded = u32(index) // also the positive s33 encoding of these two indices
+            for (op in listOf(
+                byteArrayOf(0x10), byteArrayOf(0x20), byteArrayOf(0x0c), byteArrayOf(0x23),
+                byteArrayOf(0x25), byteArrayOf(0x3f), byteArrayOf(0x08), byteArrayOf(0xd0.toByte()),
+                byteArrayOf(0xfb.toByte(), 0x01), byteArrayOf(0xfc.toByte(), 13),
+            )) {
+                val body = op + encoded
+                assertFailsWith<InvalidModule> { Module.decode(moduleWithFunction(body)) }
+                assertFailsWith<WasmDecodeException> {
+                    Module.decode(moduleWithFunction(body + byteArrayOf(0xff.toByte())))
+                }
+            }
+            val block = byteArrayOf(0x02) + encoded + byteArrayOf(0x0b)
+            assertFailsWith<InvalidModule> { Module.decode(moduleWithFunction(block)) }
+            assertFailsWith<WasmDecodeException> { Module.decode(moduleWithFunction(block + byteArrayOf(-1))) }
+            for (section in listOf(
+                section(7, byteArrayOf(1, 0, 0) + encoded),
+                section(8, encoded),
+                section(9, byteArrayOf(1, 2) + encoded + byteArrayOf(0x41, 0, 0x0b, 0, 0)),
+                section(11, byteArrayOf(1, 2) + encoded + byteArrayOf(0x41, 0, 0x0b, 0)),
+            )) {
+                assertFailsWith<InvalidModule> { Module.decode(WASM_HEADER + section) }
+                assertFailsWith<WasmDecodeException> { Module.decode(WASM_HEADER + section + byteArrayOf(14, 0)) }
+            }
         }
+    }
 
-        assertEquals("runtime index", failure.limit)
-        assertTrue(failure.location.orEmpty().contains("binary byte"))
+    @Test
+    fun fullWidthFixedArrayCountsConsumeOnlyConcreteOperandsInUnreachableCode() {
+        val declarations = WASM_HEADER + section(1, byteArrayOf(2, 0x5e, 0x7f, 0, 0x60, 0, 0)) +
+            section(3, byteArrayOf(1, 1))
+        for (count in listOf(0x8000_0000u, UInt.MAX_VALUE)) {
+            val body = byteArrayOf(0xfb.toByte(), 8, 0) + u32(count) + byteArrayOf(0x1a)
+            val valid = Module.decode(declarations + codeSection(byteArrayOf(0, 0x41, 0) + body))
+            assertEquals(count, assertIs<io.heapy.kwasm.binary.Instr.ArrayNewFixed>(
+                valid.functions.single().body[2],
+            ).count)
+            assertFailsWith<InvalidModule> { Module.decode(declarations + codeSection(body)) }
+            assertFailsWith<InvalidModule> {
+                Module.decode(declarations + codeSection(byteArrayOf(0, 0x42, 0) + body))
+            }
+        }
     }
 
     private fun wasm(unknownSection: Boolean = false): ByteArray =

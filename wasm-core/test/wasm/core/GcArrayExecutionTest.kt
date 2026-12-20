@@ -14,7 +14,7 @@ class GcArrayExecutionTest {
         fun validate(count: Int, vararg prefix: Instr) = build {
             types += ArrayType(FieldType(StorageType.I8, Mutability.VAR))
             types += FuncType(emptyList(), emptyList())
-            functions += Function(1, emptyList(), prefix.toList() + ArrayNewFixed(0, count) + Drop())
+            functions += Function(1, emptyList(), prefix.toList() + ArrayNewFixed(0, count.toUInt()) + Drop())
         }
         validate(2, I32Const(1), I32Const(2))
         validate(Int.MAX_VALUE, Unreachable, I32Const(1))
