@@ -1,0 +1,15 @@
+// Reuse the JMH runtime from the checkout being measured.
+allprojects {
+    if (path == ':benchmarks') {
+        gradle.projectsEvaluated {
+            def runner = tasks.named('jvmExternalBenchmark').get()
+            def output = layout.buildDirectory.file('benchmarks/jvm-classpath.txt')
+            tasks.register('saveRegressionClasspath') {
+                dependsOn runner.taskDependencies.getDependencies(runner)
+                doLast {
+                    output.get().asFile.text = runner.classpath.asPath
+                }
+            }
+        }
+    }
+}
