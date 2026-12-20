@@ -48,6 +48,7 @@ public fun main(args: Array<String>): Unit = runBlocking {
         "coremark", "fuel" -> PlatformBinary.read(checkNotNull(PlatformBinary.environment("KWASM_COREMARK_WASM")))
         "kotlin" -> PlatformBinary.read(checkNotNull(PlatformBinary.environment("KWASM_KOTLIN_GUEST")))
         "compile", "layout", "scroll" -> PlatformBinary.read(checkNotNull(PlatformBinary.environment("KWASM_STUDY_GUEST")))
+        "audio", "audio-simd" -> WatComposer.compose(audioModule(name == "audio-simd"))
         "mixed" -> WatComposer.compose(TypedNumericStackBenchmark.MIXED_NUMERIC_WAT)
         "suspend" -> WatComposer.compose(SUSPENDING_LOOP)
         "state" -> WatComposer.compose(STATEFUL_LOOP)
@@ -60,6 +61,7 @@ public fun main(args: Array<String>): Unit = runBlocking {
     try {
         val link = create + measureTimedValue { guest.prepare() }.duration
         val (expected, first) = measureTimedValue { guest.run() }
+        guest.verifyOutput()
         val stats = guest.store.codeCacheStats()
         val heap = guest.store.gcHeapStats()
         println(
@@ -68,6 +70,7 @@ public fun main(args: Array<String>): Unit = runBlocking {
                 "ir=${stats.irBytes} fusion=${stats.fusionBytes} plans=${stats.registerPrograms} " +
                 "code=${stats.registerCodeBytes} sites=${stats.registerSiteBytes} scratch=${stats.registerScratchBytes} " +
                 "fused=${stats.registerSuperinstructions} acc=${stats.registerAccumulatorTransfers} " +
+                "entries=${guest.store.registerEntries} exits=${guest.store.registerExits} " +
                 "live=${heap.liveBytes} allocated=${heap.allocatedBytes} " +
                 "snapshot=${guest.snapshot.size} snapshotHex=${guest.snapshot.toHexString()}",
         )
@@ -81,6 +84,7 @@ public fun main(args: Array<String>): Unit = runBlocking {
             val elapsed = start.elapsedNow().inWholeNanoseconds
             if (index >= warmups) println("SAMPLE count=$count elapsedNs=$elapsed")
         }
+        guest.verifyOutput()
     } finally {
         guest.close()
     }
@@ -143,6 +147,22 @@ private class StudyGuest(private val name: String, private val module: Module, r
             "kotlin", "compile", "layout", "scroll" -> linkKotlin()
             else -> Instance.instantiate(store, module)
         }
+        if (name == "audio" || name == "audio-simd") {
+            val memory = guest.memories.single()
+            for (p in 0 until AUDIO_BYTES step 4) {
+                memory.storeI32(p.toLong(), sample(p, 0))
+                memory.storeI32(p.toLong() + AUDIO_BYTES, sample(p, 1))
+            }
+        }
+    }
+
+    /** Check every output sample outside the timed interval. */
+    fun verifyOutput() {
+        if (name != "audio" && name != "audio-simd") return
+        val memory = guest.memories.single()
+        for (p in 0 until AUDIO_BYTES step 4) {
+            check(memory.loadI32(2L * AUDIO_BYTES + p) == sample(p, 0) + sample(p, 1)) { "mix at byte $p" }
+        }
     }
 
     private suspend fun linkKotlin(): Instance {
@@ -174,6 +194,7 @@ private class StudyGuest(private val name: String, private val module: Module, r
             val result = guest.invoke("run").single() as Value.F32
             CoreMarkFixture.requireValidScore(result.v).toRawBits().toLong()
         }
+        "audio", "audio-simd" -> (guest.invoke("mix").single() as Value.I32).v.toLong()
         "mixed" -> {
             val rounds = TypedNumericStackBenchmark.ROUNDS
             val result = guest.invoke("mixed_numeric", listOf(Value.I32(rounds))).single() as Value.I64
@@ -236,4 +257,28 @@ private class StudyGuest(private val name: String, private val module: Module, r
         store.cancel()
         wasi?.close()
     }
+}
+
+// Two 4,096-frame stereo streams. Halve the amplitude so addition cannot clip.
+private const val AUDIO_BYTES = 32_768
+private fun sample(position: Int, stream: Int): Int =
+    ((position * 1_103_515_245 + 12_345 + 97 * stream).rotateLeft(5 + stream)) shr 1
+
+private fun audioModule(vector: Boolean): String {
+    val type = if (vector) "v128" else "i32"
+    val add = if (vector) "i32x4.add" else "i32.add"
+    val step = if (vector) 16 else 4
+    return """
+        (module (memory 2)
+          (func (export "mix") (result i32) (local i32)
+            (loop
+              local.get 0
+              local.get 0 $type.load
+              local.get 0 $type.load offset=$AUDIO_BYTES
+              $add
+              $type.store offset=${2 * AUDIO_BYTES}
+              local.get 0 i32.const $step i32.add local.tee 0
+              i32.const $AUDIO_BYTES i32.lt_u br_if 0)
+            i32.const ${3 * AUDIO_BYTES - 4} i32.load))
+    """
 }

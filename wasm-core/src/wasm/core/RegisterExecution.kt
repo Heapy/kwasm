@@ -53,6 +53,7 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
     val initial = interval - store.meter.remaining
     // Bound the instructions in the chain of returns after the last call checkpoint.
     val depth = if (enabled && recursive) minOf(depthLimit, (interval - 1) / frameCost) else depthLimit
+    workspace.entries++
     val exit = when {
         store.config.fuelEnabled && !mixed && !recursive ->
             runMeteredLeaf(slots, workspace.callers, signals, initial, memory, store.meter)
@@ -72,6 +73,7 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
     }
     if (globalCount != 0) writeGlobals(slots, frame.instance)
     if (exit.pc >= 0) {
+        workspace.exits++
         publish(store, frame, exit.depth, exit.pc)
         return false
     }
@@ -101,6 +103,7 @@ internal fun RegisterPlan.tryDirectCall(instance: Instance, base: Int): Boolean 
     val signals = store.controller.signals
     if (globalCount != 0 && !readGlobals(slots, instance)) return false
     readLocals(slots, values, base, parameters)
+    workspace.entries++
     val exit = if (mixed) {
         for (i in parameters until locals) slots.setWide(i, stride, 0)
         runMixed(slots, workspace.callers, signals, 0, null, 1, enabled)
@@ -108,7 +111,10 @@ internal fun RegisterPlan.tryDirectCall(instance: Instance, base: Int): Boolean 
         for (i in parameters until locals) slots[i] = 0
         runLeaf(slots, workspace.callers, signals, 0, null, enabled)
     }
-    if (exit.pc >= 0) return false
+    if (exit.pc >= 0) {
+        workspace.exits++
+        return false
+    }
     if (enabled) meter.remaining -= exit.charge
     values.truncate(base)
     pushResults(values, slots, loop = false)

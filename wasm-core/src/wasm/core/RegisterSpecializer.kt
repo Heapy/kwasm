@@ -24,6 +24,8 @@ internal class RegisterSpecializer {
         private set
     val scratchWords: Int get() = slots.size + callers.size
     val usedWords: Int get() = codeWords + siteWords + scratchWords
+    var entries: Long = 0
+    var exits: Long = 0
     var attempts: Int = 0
         private set
     var programs: Int = 0

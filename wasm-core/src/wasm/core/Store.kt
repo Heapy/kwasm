@@ -165,6 +165,14 @@ public class Store(
     /** Dispatch plans and primitive payload sizes in this store, excluding object headers and maps. */
     public fun codeCacheStats(): CodeCacheStats = inspectParked { code.stats() }
 
+    /** Entries after the resource guards, including direct calls, since store creation. */
+    @InternalKwasmApi
+    public val registerEntries: Long get() = inspectParked { code.registers.entries }
+
+    /** Entries returning to a source instruction before completion. */
+    @InternalKwasmApi
+    public val registerExits: Long get() = inspectParked { code.registers.exits }
+
     private inline fun <T> inspectParked(block: () -> T): T {
         check(executionGate.tryAcquireCapture()) { "guest execution must be parked before inspection" }
         try {

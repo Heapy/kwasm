@@ -459,7 +459,7 @@ def main():
     interval.add_argument("--operations", type=int, help="Fix invocations per interval to compare memory at equal work")
     interval.add_argument("--operations-from", type=Path, metavar="RESULTS",
                           help="Fix calls per host and guest using one second at the recorded C median")
-    timed.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
+    timed.add_argument("--cases", nargs="+", choices=CASES + ("audio", "audio-simd"), default=CASES)
     table = commands.add_parser("report")
     table.add_argument("output", type=Path)
     table.add_argument("--match-selection", type=Path, metavar="RESULTS",
