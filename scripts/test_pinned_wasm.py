@@ -12,16 +12,16 @@ from pinned_wasm import COMMANDS, CORPORA, REQUIRED, inventory, stage
 
 VERIFY = Path(__file__).with_name("verify-pinned-results.py").resolve()
 TRANSFER = VERIFY.with_name("verify-snapshot-transfer.py")
-SUMMARY = """source scripts: 251
-converted scripts: 251
-converted by WABT: 221
+SUMMARY = """source scripts: 258
+converted scripts: 258
+converted by WABT: 228
 converted by wasm-tools: 30
 Zero data count scripts: 2
 converter-excluded scripts (not executed): 0
 """
-RESULT = "TCK: 251 manifest(s), 65122 command(s), 65122 passed, 0 failed, 0 excluded, 0 manifest error(s)"
+RESULT = "TCK: 258 manifest(s), 65199 command(s), 65199 passed, 0 failed, 0 excluded, 0 manifest error(s)"
 WASI = "kwasm official WASI Preview 1: 72 fixture(s), 72 passed, 0 failed, 0 excluded"
-COMPOSER = "kwasm WAT composer: 2126 module(s), 65122 commands passed"
+COMPOSER = "kwasm WAT composer: 2134 module(s), 65199 commands passed"
 
 
 class PinnedWasmTest(unittest.TestCase):
@@ -36,7 +36,7 @@ class PinnedWasmTest(unittest.TestCase):
         for script, count in corpus.scripts.items():
             file = root / script.with_suffix("." + extension)
             file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(json.dumps({"commands": [None] * count}) if extension == "json" else "")
+            file.write_text(json.dumps({"source_filename": str(script), "commands": [None] * count}) if extension == "json" else "")
 
     def verify(self, *targets, valid):
         process = subprocess.run(
@@ -69,6 +69,13 @@ class PinnedWasmTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             inventory(self.generated, "json")
         new.rename(old)
+        manifest = json.loads(old.read_bytes())
+        manifest["source_filename"] = "rename.wast"
+        old.write_text(json.dumps(manifest))
+        with self.assertRaises(SystemExit):
+            inventory(self.generated, "json")
+        manifest["source_filename"] = "address.wast"
+        old.write_text(json.dumps(manifest))
         other = self.generated / "align.json"
         old_data, other_data = old.read_bytes(), other.read_bytes()
         old.write_bytes(other_data)
@@ -81,9 +88,9 @@ class PinnedWasmTest(unittest.TestCase):
         summary = self.generated / "_conversion-summary.txt"
         log = self.root / "artifacts/linux-arm64.log"
         log.parent.mkdir()
-        log.write_text(f"kwasm generated Native {RESULT}\n{WASI}\n")
+        log.write_text(f"kwasm generated Native {RESULT}\nkwasm stepped Native {RESULT}\n{WASI}\n")
         for malformed in (
-            SUMMARY.replace("WABT: 221", "WABT: 222"),
+            SUMMARY.replace("WABT: 228", "WABT: 229"),
             SUMMARY.replace("wasm-tools: 30", "wasm-tools: 27"),
             SUMMARY.replace("Zero data count scripts: 2", "Zero data count scripts: 1"),
             SUMMARY.replace("executed): 0", "executed): 1"),
@@ -95,7 +102,7 @@ class PinnedWasmTest(unittest.TestCase):
         self.verify("linuxArm64", valid=True)
         log.write_text(f"kwasm generated Native {RESULT}\n")
         self.verify("linuxArm64", valid=False)
-        log.write_text(f"kwasm generated Native {RESULT}\n{WASI}\n")
+        log.write_text(f"kwasm generated Native {RESULT}\nkwasm stepped Native {RESULT}\n{WASI}\n")
         (self.generated / "gc/array.json").rename(self.generated / "extra.json")
         self.verify("linuxArm64", valid=False)
 
@@ -118,6 +125,8 @@ class PinnedWasmTest(unittest.TestCase):
             directory = self.tck / "transfer" / target
             directory.mkdir(parents=True)
             (directory / "vector.bin").write_bytes(bytes(65887))
+            for stop in ("pause", "fuel", "import"):
+                (directory / f"{stop}.bin").write_bytes(stop.encode())
         report("a", line)
         verify("--write", "snapshot", "a", "a", valid=False)
         for invalid in ("", line + "\n" + line, line + "00", line + "z"):
@@ -130,12 +139,21 @@ class PinnedWasmTest(unittest.TestCase):
         report("b", "kwasm portable snapshot: restored external bytes\n" + line)
         verify("--received", "snapshot", "b", valid=False)
         report("b", "kwasm portable snapshot: restored external bytes\n"
-                    "kwasm vector snapshot: restored external bytes\n" + line)
+                    "kwasm vector snapshot: restored external bytes\n" +
+                    "".join(f"kwasm {stop}.bin snapshot: restored external bytes\n"
+                            for stop in ("pause", "fuel", "import")) + line)
         vector = self.tck / "transfer/b/vector.bin"
         vector.write_bytes(bytes(65886) + b"x")
         verify("--received", "snapshot", "b", valid=False)
         vector.write_bytes(bytes(65887))
         verify("--received", "snapshot", "b", valid=True)
+        verify("--received", "snapshot", "--reply-dir", "return", "b", valid=True)
+        for name in ("portable.bin", "vector.bin", "pause.bin", "import.bin", "fuel.bin"):
+            expected = self.root / ("snapshot" if name == "portable.bin" else name)
+            self.assertEqual(expected.read_bytes(), (self.root / "return" / name).read_bytes())
+        (self.tck / "transfer/b/import.bin").write_bytes(b"other")
+        verify("--received", "snapshot", "b", valid=False)
+        (self.tck / "transfer/b/import.bin").write_bytes(b"import")
         (self.root / "snapshot").write_bytes(b"changed")
         verify("--received", "snapshot", "b", valid=False)
 
@@ -152,9 +170,13 @@ class PinnedWasmTest(unittest.TestCase):
 
         report("ConfiguredWasiTestsuite", WASI)
         report("SimdDifferential", "kwasm Wasmtime SIMD: 236 opcodes, 10450 cases passed")
-        runtime = f"kwasm generated {RESULT}\nkwasm SIMD malformed text: 509 command(s)"
+        runtime = (f"kwasm generated {RESULT}\nkwasm stepped {RESULT}\n"
+                   "kwasm alternatives: 32 either command(s)\nkwasm SIMD malformed text: 509 command(s)")
         for incomplete in (runtime, COMPOSER, f"{runtime}\n{runtime}\n{COMPOSER}"):
             report("GeneratedSpecCorpus", incomplete)
+            self.verify(":tck:jvmTest", valid=False)
+        for broken in ("stepped", "32 either", "509 command"):
+            report("GeneratedSpecCorpus", f"{runtime}\n{COMPOSER}".replace(broken, "incomplete"))
             self.verify(":tck:jvmTest", valid=False)
         report("GeneratedSpecCorpus", f"{runtime}\n{COMPOSER}")
         self.verify(":tck:jvmTest", valid=True)

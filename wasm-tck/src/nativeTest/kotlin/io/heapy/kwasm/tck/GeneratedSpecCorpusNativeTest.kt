@@ -2,9 +2,6 @@
 
 package io.heapy.kwasm.tck
 
-import io.heapy.kwasm.ExecutionLimits
-import io.heapy.kwasm.Store
-import io.heapy.kwasm.StoreConfig
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.toKString
@@ -45,8 +42,10 @@ class GeneratedSpecCorpusNativeTest {
         verifyPortableSnapshot(incoming)
         val input = environment("KWASM_TCK_TRANSFER_INPUT")
         val output = environment("KWASM_TCK_TRANSFER_OUTPUT")
-        val vectors = verifyVectorSnapshot(input?.let { readNativeBytes("$it/vector.bin") })
-        if (output != null) writeNativeBytes("$output/vector.bin", vectors)
+        verifyVectorTransfers(
+            input = { file -> input?.let { readNativeBytes("$it/$file") } },
+            output = { file, bytes -> if (output != null) writeNativeBytes("$output/$file", bytes) },
+        )
     }
 
     @Test
@@ -58,6 +57,17 @@ class GeneratedSpecCorpusNativeTest {
 
         println(summary.description())
         summary.requireSuccess()
+    }
+
+    @Test
+    fun steppedSpecCorpus() = runBlocking {
+        val summary = executeConfiguredNativeCorpus(
+            generatedDirectory = environment(GENERATED_DIRECTORY_ENVIRONMENT),
+            exclusionsDirectory = environment(EXCLUSIONS_DIRECTORY_ENVIRONMENT),
+            stepped = true,
+        ) ?: return@runBlocking
+        summary.requireSuccess()
+        println(summary.description().replace("kwasm generated", "kwasm stepped"))
     }
 
     @Test
@@ -129,6 +139,7 @@ private data class NativeManifestFailure(
 private suspend fun executeConfiguredNativeCorpus(
     generatedDirectory: String?,
     exclusionsDirectory: String?,
+    stepped: Boolean = false,
 ): NativeCorpusSummary? {
     val configuredDirectory = generatedDirectory?.takeIf(String::isNotBlank) ?: return null
     val configuredExclusions = exclusionsDirectory?.takeIf(String::isNotBlank)
@@ -165,9 +176,7 @@ private suspend fun executeConfiguredNativeCorpus(
                     manifestDirectory = manifestPath.substringBeforeLast('/'),
                 ),
                 exclusions = exclusions,
-                storeFactory = {
-                    Store(StoreConfig(limits = ExecutionLimits(maxFrames = TCK_MAX_FRAMES)))
-                },
+                storeFactory = { corpusStore(stepped) },
             ).run(script)
         } catch (cancellation: CancellationException) {
             throw cancellation
@@ -349,4 +358,3 @@ private fun joinPath(
 private val WINDOWS_ABSOLUTE_PATH: Regex = Regex("^[A-Za-z]:/")
 private const val GENERATED_DIRECTORY_ENVIRONMENT: String = "KWASM_TCK_GENERATED_DIR"
 private const val EXCLUSIONS_DIRECTORY_ENVIRONMENT: String = "KWASM_TCK_EXCLUSIONS_DIR"
-private const val TCK_MAX_FRAMES: Int = 4_096

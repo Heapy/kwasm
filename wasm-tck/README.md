@@ -203,8 +203,8 @@ checkout:
 - wasi-testsuite at `caf3b66fa3457cc17156864d971387a7e9f5933b`
 
 Each build stages the 97 top-level scripts plus 8 bulk-memory, 4 exception,
-17 GC, 25 memory64, 41 multi-memory and 59 SIMD scripts. Relaxed SIMD is
-staged separately. WABT converts 221 scripts and wasm-tools converts 30. The workflow
+17 GC, 25 memory64, 41 multi-memory, 59 SIMD and 7 Relaxed SIMD scripts.
+WABT converts 228 scripts and wasm-tools converts 30. The workflow
 rechecks all 28 WABT parser exclusions, verifies the two zero-count conversions
 separately, and checks the manifest count for each directory.
 
@@ -213,13 +213,14 @@ and the arm64 iOS simulator. It checks the following counts separately for
 each target with `scripts/verify-pinned-results.py`. A missing summary,
 partial run or unexpected exclusion fails the job.
 
-- 65,122 Wasm commands across all 251 generated manifests.
+- 65,199 Wasm commands across all 258 generated manifests, first with default
+  execution and again with unit instruction costs forcing source-level steps.
 - All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures.
 
-For the pinned corpus, the JVM also runs the 65,122 commands a second time.
-The test composes 2,126 text modules with kwasm's WAT helper, including
+The JVM additionally replays all 65,199 commands after composing 2,134
+text modules with kwasm's WAT helper, including
 the implicit module in `inline-module.wast`. Binary modules and assets for
-negative assertions still come from the reference converters. The second pass uses the same
+negative assertions still come from the reference converters. The WAT pass uses the same
 assertions and exclusions, with a separate count check.
 
 The JVM gate passes `-Pkwasm.tck.simdReference="$(bash scripts/prepare-wasmtime-reference.sh)"`.
@@ -244,6 +245,14 @@ JVM and Linux x64 bytes. A separate `vector.bin` keeps two live vectors
 and a 64 KiB memory page at a fuel stop. Supply the containing directory
 with `-Pkwasm.tck.transferInput` on a receiving host. CI compares the actual
 bytes in `wasm-tck/build/transfer/<task>` and checks for a successful restore.
+Three more files exercise a Relaxed SIMD calculation across a requested pause,
+fuel exhaustion and a suspended import. A final Linux x64 job restores all
+five files captured on arm64.
+
+For local diagnosis, `scripts/pinned_wasm.py` and `scripts/verify-pinned-results.py`
+accept `--corpus scalar`, `--corpus simd` and the default `--corpus core`.
+The first two select historical subsets. CI requires the full corpus and all 32
+`either` assertions. Each alternative describes an entire result vector.
 
 Each job uploads execution logs and the converter summary. Gradle jobs also
 upload per-target XML and HTML reports. The arm64 job checks the test

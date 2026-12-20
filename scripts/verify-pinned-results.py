@@ -37,6 +37,7 @@ def verify(target, corpus):
         ),
     }
     checks = list(expected.items())
+    checks.append(("GeneratedSpecCorpus", expected["GeneratedSpecCorpus"].replace("generated", "stepped")))
     if target == "jvmTest":
         checks.append(("GeneratedSpecCorpus", f"kwasm WAT composer: {corpus.composed} module(s), {commands} commands passed"))
         if "simd" not in corpus.omit:

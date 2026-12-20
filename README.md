@@ -806,11 +806,11 @@ The scheduled and manual conformance gate pins the WebAssembly spec, WABT,
 wasm-tools and the WASI testsuite. It requires all of the following on JVM,
 Linux x64 and arm64, macOS arm64, and the arm64 iOS simulator.
 
-- The fixed-width gate requires all 65,122 commands in 251 Wasm 3.0
-  `wg-3.0` scripts, including 59 SIMD scripts.
+- The Core 3.0 gate requires all 65,199 commands in 258 `wg-3.0` scripts
+  in both the normal and the single-step interpreter configurations.
 - Each target must run all 72 pinned C, Rust and AssemblyScript
   `wasm32-wasip1` fixtures, with no exclusions.
-- The JVM repeats the commands after rebuilding 2,126 text modules with
+- The JVM repeats the commands after rebuilding 2,134 text modules with
   kwasm's WAT composer and checks every fixed-width opcode against Wasmtime.
 
 The same module runs configured official WASI Preview 1 fixtures on JVM and

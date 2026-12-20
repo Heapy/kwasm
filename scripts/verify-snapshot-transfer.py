@@ -21,7 +21,16 @@ def snapshots(target, received):
         raise SystemExit(f"{target}: invalid vector snapshot size")
     if received and lines.count("kwasm vector snapshot: restored external bytes") != 1:
         raise SystemExit(f"{target}: did not restore the incoming vector snapshot")
-    return {"portable.bin": bytes.fromhex(encoded[0]), "vector.bin": vector}
+    results = {"portable.bin": bytes.fromhex(encoded[0]), "vector.bin": vector}
+    for stop in ("pause", "fuel", "import"):
+        name = f"{stop}.bin"
+        payload = Path("wasm-tck/build/transfer", target, name).read_bytes()
+        if not 0 < len(payload) <= 4096:
+            raise SystemExit(f"{target}: invalid {name} snapshot size")
+        if received and lines.count(f"kwasm {name} snapshot: restored external bytes") != 1:
+            raise SystemExit(f"{target}: did not restore {name}")
+        results[name] = payload
+    return results
 
 
 def main():
@@ -29,9 +38,12 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", type=Path, help="save the matching bytes from both producers")
     mode.add_argument("--received", type=Path, help="check the incoming bytes against the receiving test")
+    parser.add_argument("--reply-dir", type=Path, help="export bytes captured by one receiving host for the return trip")
     parser.add_argument("targets", nargs="+", help="Gradle TCK tasks or linuxArm64")
     args = parser.parse_args()
     targets = [name.removeprefix(":tck:") for name in args.targets]
+    if args.reply_dir and (not args.received or len(targets) != 1):
+        parser.error("a reply requires one receiving host")
     if args.write and len(set(targets)) < 2:
         parser.error("two different producers are required")
     expected = None
@@ -46,6 +58,10 @@ def main():
             if payload != expected[name]:
                 raise SystemExit(f"{target}: {name} bytes differ")
             print(f"- `{target}` {name} ({len(payload)} bytes) SHA-256 `{hashlib.sha256(payload).hexdigest()}`")
+    if args.reply_dir:
+        args.reply_dir.mkdir(parents=True, exist_ok=True)
+        for name, payload in actual.items():
+            (args.reply_dir / name).write_bytes(payload)
     if args.write:
         for name, payload in expected.items():
             path = args.write if name == "portable.bin" else args.write.with_name(name)

@@ -151,8 +151,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           tar -czf "$RUNNER_TEMP/arm64.tar.gz" \
-            artifacts/portable.bin artifacts/vector.bin \
+            artifacts/{portable,vector,pause,fuel,import}.bin \
             wasm-tck/build/bin/linuxArm64/debugTest/test.kexe \
+            wasm-tck/build/bin/linuxX64/debugTest/test.kexe \
             wasm-tck/build/generated/tck
 
       - name: Transfer Linux arm64 inputs
@@ -173,10 +174,11 @@ jobs:
             echo "## Pinned Wasm 3.0 and WASI — ${{ matrix.name }}"
             echo
             echo "- Result: **${{ steps.conformance.outcome }}**"
+            echo "- kwasm commit: \`$GITHUB_SHA\`"
             echo "- WebAssembly spec: \`$SPEC_TAG\` at \`$SPEC_COMMIT\`"
             echo "- WABT: \`$WABT_COMMIT\`"
             echo "- wasi-testsuite: \`$WASI_TESTSUITE_COMMIT\`"
-            echo "- Scope: 251 core scripts across seven directories and 72 Preview 1 fixtures"
+            echo "- Scope: 258 core scripts across eight directories and 72 Preview 1 fixtures"
             if test -s artifacts/wasm-tools.txt; then
               echo "- $(cat artifacts/wasm-tools.txt) converts 28 scripts unsupported by WABT and two requiring a zero data count."
             fi
@@ -248,11 +250,13 @@ jobs:
           test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
           tar -xzf "$RUNNER_TEMP/arm64.tar.gz"
           mkdir -p "$KWASM_TCK_TRANSFER_OUTPUT"
-          cmp "$RUNNER_TEMP/apple-evidence/artifacts/portable.bin" "$KWASM_TCK_SNAPSHOT_INPUT"
-          cmp "$RUNNER_TEMP/apple-evidence/artifacts/vector.bin" artifacts/vector.bin
+          for kind in portable vector pause fuel import; do
+            cmp "$RUNNER_TEMP/apple-evidence/artifacts/$kind.bin" "artifacts/$kind.bin"
+          done
           wasm-tck/build/bin/linuxArm64/debugTest/test.kexe 2>&1 | tee artifacts/linux-arm64.log
           python3 scripts/verify-pinned-results.py linuxArm64 | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 scripts/verify-snapshot-transfer.py --received "$KWASM_TCK_SNAPSHOT_INPUT" linuxArm64 |
+          python3 scripts/verify-snapshot-transfer.py --received "$KWASM_TCK_SNAPSHOT_INPUT" \
+            --reply-dir artifacts/return linuxArm64 |
             tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Linux arm64 conformance evidence
@@ -265,3 +269,38 @@ jobs:
           path: |
             artifacts/
             wasm-tck/build/generated/tck/_conversion-summary.txt
+
+  return-linux-x64:
+    name: Resume Linux arm64 snapshots on Linux x64
+    needs: linux-arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-arm64-inputs
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: pinned-linux-arm64
+          path: ${{ runner.temp }}/receiver
+      - name: Restore fresh bytes from the arm64 test
+        env:
+          KWASM_TCK_TRANSFER_INPUT: ${{ runner.temp }}/receiver/artifacts/return
+          KWASM_TCK_TRANSFER_OUTPUT: ${{ github.workspace }}/wasm-tck/build/transfer/linuxX64
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts "$KWASM_TCK_TRANSFER_OUTPUT"
+          tar -xzf "$RUNNER_TEMP/arm64.tar.gz" wasm-tck/build/bin/linuxX64/debugTest/test.kexe
+          export KWASM_TCK_SNAPSHOT_INPUT="$KWASM_TCK_TRANSFER_INPUT/portable.bin"
+          wasm-tck/build/bin/linuxX64/debugTest/test.kexe --ktest_filter='*portableSnapshot' 2>&1 |
+            tee artifacts/linux-x64.log
+          python3 scripts/verify-snapshot-transfer.py --received "$KWASM_TCK_SNAPSHOT_INPUT" linuxX64 |
+            tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pinned-linux-return
+          path: artifacts/linux-x64.log
+          if-no-files-found: error
+          retention-days: 14

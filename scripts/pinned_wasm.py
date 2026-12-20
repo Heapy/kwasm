@@ -29,7 +29,7 @@ CORPORA = {
     "simd": Corpus(("relaxed-simd",), 2126),
     "core": Corpus((), 2134),
 }
-REQUIRED = "simd"
+REQUIRED = "core"
 
 
 def inventory(root, extension, corpus=CORPORA[REQUIRED]):
@@ -41,7 +41,11 @@ def inventory(root, extension, corpus=CORPORA[REQUIRED]):
         raise SystemExit(f"unexpected {extension} coverage under {root}. Missing {missing}, extra {extra}")
     if extension == "json":
         for path, count in expected.items():
-            commands = json.loads((root / path).read_bytes()).get("commands")
+            manifest = json.loads((root / path).read_bytes())
+            source = manifest.get("source_filename")
+            if not isinstance(source, str) or Path(source).parts[-len(path.parts):] != path.with_suffix(".wast").parts:
+                raise SystemExit(f"{path}: wrong source {source}")
+            commands = manifest.get("commands")
             if not isinstance(commands, list) or len(commands) != count:
                 raise SystemExit(f"{path}: expected {count} commands")
     return sorted(paths)
