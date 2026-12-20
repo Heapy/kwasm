@@ -165,11 +165,20 @@ Each entry compares warm mixer time with that job's portable VM.
 |---|---:|---:|---:|---:|
 | `2ff628d` | [−65.4%](https://github.com/Heapy/kwasm/actions/runs/50657969384/job/156314128139) [−66.3, −64.5] | −23.6% [−25.0, −22.1] | [−67.7%](https://github.com/Heapy/kwasm/actions/runs/50657969384/job/156314128190) [−71.2, −63.8] | −26.9% [−34.0, −18.9] |
 | `3cfa35c` | [−64.0%](https://github.com/Heapy/kwasm/actions/runs/50659595391/job/156319182682) [−64.2, −63.9] | −19.9% [−20.6, −19.2] | [−67.5%](https://github.com/Heapy/kwasm/actions/runs/50659595391/job/156319182678) [−73.3, −60.3] | −26.1% [−34.6, −16.5] |
+| `9c91a44` | [−65.9%](https://github.com/Heapy/kwasm/actions/runs/50662946193/job/156329591885) [−66.4, −65.3] | −16.7% [−17.0, −16.5] | [−64.5%](https://github.com/Heapy/kwasm/actions/runs/50662946193/job/156329591959) [−69.9, −58.2] | −22.3% [−34.1, −8.4] |
 
-These two Apple jobs reproduced the local NEON benefit. The first two
-Apple jobs had intervals spanning zero. Across the four jobs, the median
-macOS Native VM time ranged from 83.46 to 106.02 µs per call. Keep
-platform selection explicit and measure on the deployment hardware.
+The last three Apple jobs reproduced the local NEON benefit. The first two
+had intervals spanning zero. Across the five jobs, the median macOS Native
+VM time ranged from 83.46 to 106.02 µs per call. Keep platform selection
+explicit and measure on the deployment hardware.
+
+At `9c91a44` generated JVM code changed warm time by −0.3% [−2.1, +1.4]
+on Linux and −8.9% [−22.4, +7.0] on macOS versus the Vector API method.
+On Native, compilation took 56.9 ms on Linux and 109.9 ms on macOS.
+The resulting code took 6.8% longer [5.9, 7.7] than SSE2 on Linux and
+changed time by −11.0% [−21.9, +1.3] relative to NEON on macOS. Across
+the five revisions all 720 trials reported 11,265 plan entries and zero
+side exits. All 70 managed allocation probes reported 0 / 0 / 0.
 
 ### Evidence and limits
 
