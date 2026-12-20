@@ -105,8 +105,15 @@ public class Module internal constructor(
     public val importedFunctionCount: Int = this.imports.count { it.desc is ImportDesc.Function }
     public val importedTableCount: Int = this.imports.count { it.desc is ImportDesc.Table }
     public val importedMemoryCount: Int = this.imports.count { it.desc is ImportDesc.Memory }
-    public val importedGlobalCount: Int = this.imports.count { it.desc is ImportDesc.Global }
+    private val importedGlobalTypes = this.imports.mapNotNull { (it.desc as? ImportDesc.Global)?.type }
+    public val importedGlobalCount: Int = importedGlobalTypes.size
     public val importedTagCount: Int = this.imports.count { it.desc is ImportDesc.Tag }
+
+    // Validation and lowering share the absolute index space. Local globals already
+    // have a dense table and need no second copy of their type references.
+    internal fun globalType(index: Int): GlobalType = if (index < importedGlobalCount) {
+        importedGlobalTypes[index]
+    } else globals[index - importedGlobalCount].type
 
     // Imports of other kinds do not occupy slots in the function index space.
     private val importedFunctionTypes = IntArray(importedFunctionCount).also { indices ->

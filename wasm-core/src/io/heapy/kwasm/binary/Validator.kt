@@ -136,13 +136,7 @@ private class Validator(
         module.memories.forEach { add(it.type) }
     }
 
-    private val globalTypes: List<GlobalType> = buildList {
-        module.imports.forEach { import ->
-            val desc = import.desc
-            if (desc is ImportDesc.Global) add(desc.type)
-        }
-        module.globals.forEach { add(it.type) }
-    }
+    private val globalCount = module.importedGlobalCount + module.globals.size
 
     /** Function references declared by module initializers, elements, or exports. */
     private val declaredFunctionRefs: Set<Int> = buildSet {
@@ -171,7 +165,7 @@ private class Validator(
         validateLimitConfiguration()
         checkLimit("module size", module.encodedSizeBytes.toLong(), limits.maxModuleSizeBytes)
         checkLimit("functions", functionCount.toLong(), limits.maxFunctions)
-        checkLimit("globals", globalTypes.size.toLong(), limits.maxGlobals)
+        checkLimit("globals", globalCount.toLong(), limits.maxGlobals)
         checkLimit("types", module.types.size.toLong(), limits.maxTypes)
         checkLimit(
             "recursion groups",
@@ -403,7 +397,7 @@ private class Validator(
                 is ExportDesc.Function -> requireIndex(desc.index, functionCount, "function export '${export.name}'")
                 is ExportDesc.Table -> requireIndex(desc.index, tableTypes.size, "table export '${export.name}'")
                 is ExportDesc.Memory -> requireIndex(desc.index, memoryTypes.size, "memory export '${export.name}'")
-                is ExportDesc.Global -> requireIndex(desc.index, globalTypes.size, "global export '${export.name}'")
+                is ExportDesc.Global -> requireIndex(desc.index, globalCount, "global export '${export.name}'")
                 is ExportDesc.Tag -> requireIndex(desc.index, tagTypeIndices.size, "tag export '${export.name}'")
             }
         }
@@ -568,7 +562,7 @@ private class Validator(
         expr: List<Instr>,
         expected: ValType,
         location: String,
-        availableGlobalCount: Int = globalTypes.size,
+        availableGlobalCount: Int = globalCount,
     ) {
         validateValueType(expected, "$location expected type")
         val stack = mutableListOf<ValType>()
@@ -609,7 +603,7 @@ private class Validator(
                     if (instruction.index < 0 || instruction.index >= availableGlobalCount) {
                         invalid("$location global.get index ${instruction.index} is not an available preceding global")
                     }
-                    val global = globalTypes[instruction.index]
+                    val global = module.globalType(instruction.index)
                     if (global.mutability != Mutability.CONST) {
                         invalid("$location global.get index ${instruction.index} is mutable")
                     }
@@ -693,8 +687,8 @@ private class Validator(
     }
 
     private fun globalType(index: Int, location: String): GlobalType {
-        requireIndex(index, globalTypes.size, "$location global")
-        return globalTypes[index]
+        requireIndex(index, globalCount, "$location global")
+        return module.globalType(index)
     }
 
     private fun tagType(index: Int, location: String): FuncType {
@@ -1486,40 +1480,23 @@ private class Validator(
         }
 
         private fun validateLoad(instruction: Load, instructionIndex: Int) {
-            val (result, naturalAlignment) = when (instruction.opcode) {
-                0x28 -> ValType.I32 to 2
-                0x29 -> ValType.I64 to 3
-                0x2A -> ValType.F32 to 2
-                0x2B -> ValType.F64 to 3
-                in 0x2C..0x2F -> ValType.I32 to if (instruction.opcode <= 0x2D) 0 else 1
-                in 0x30..0x35 -> ValType.I64 to when (instruction.opcode) {
-                    0x30, 0x31 -> 0
-                    0x32, 0x33 -> 1
-                    else -> 2
-                }
-                else -> invalidInstruction("unknown load opcode 0x${instruction.opcode.toString(16)}", instructionIndex)
+            val access = scalarAccess(instruction.opcode)
+            if (access == null || instruction.opcode !in 0x28..0x35) {
+                invalidInstruction("unknown load opcode 0x${instruction.opcode.toString(16)}", instructionIndex)
             }
-            validateAlignment(instruction.align, naturalAlignment, instructionIndex)
+            validateAlignment(instruction.align, access.alignment, instructionIndex)
             validateMemoryOffset(instruction.memoryIndex, instruction.offset, instructionIndex)
-            applySignature(listOf(memoryIndexType(instruction.memoryIndex, instructionIndex)), listOf(result))
+            applySignature(listOf(memoryIndexType(instruction.memoryIndex, instructionIndex)), listOf(access.type))
         }
 
         private fun validateStore(instruction: StoreInstruction, instructionIndex: Int) {
-            val (value, naturalAlignment) = when (instruction.opcode) {
-                0x36 -> ValType.I32 to 2
-                0x37 -> ValType.I64 to 3
-                0x38 -> ValType.F32 to 2
-                0x39 -> ValType.F64 to 3
-                0x3A -> ValType.I32 to 0
-                0x3B -> ValType.I32 to 1
-                0x3C -> ValType.I64 to 0
-                0x3D -> ValType.I64 to 1
-                0x3E -> ValType.I64 to 2
-                else -> invalidInstruction("unknown store opcode 0x${instruction.opcode.toString(16)}", instructionIndex)
+            val access = scalarAccess(instruction.opcode)
+            if (access == null || instruction.opcode !in 0x36..0x3E) {
+                invalidInstruction("unknown store opcode 0x${instruction.opcode.toString(16)}", instructionIndex)
             }
-            validateAlignment(instruction.align, naturalAlignment, instructionIndex)
+            validateAlignment(instruction.align, access.alignment, instructionIndex)
             validateMemoryOffset(instruction.memoryIndex, instruction.offset, instructionIndex)
-            applySignature(listOf(memoryIndexType(instruction.memoryIndex, instructionIndex), value), emptyList())
+            applySignature(listOf(memoryIndexType(instruction.memoryIndex, instructionIndex), access.type), emptyList())
         }
 
         private fun validateAlignment(actual: Int, maximum: Int, instructionIndex: Int) {

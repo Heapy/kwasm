@@ -1,5 +1,16 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.ir.copysign
+import io.heapy.kwasm.ir.fmax
+import io.heapy.kwasm.ir.fmin
+import io.heapy.kwasm.ir.roundNearest
+import io.heapy.kwasm.ir.roundNearestDouble
+import io.heapy.kwasm.ir.truncF
+import io.heapy.kwasm.ir.truncSatF64ToI32S
+import io.heapy.kwasm.ir.truncSatF64ToI32U
+import io.heapy.kwasm.ir.truncSatF64ToI64S
+import io.heapy.kwasm.ir.truncSatF64ToI64U
+import io.heapy.kwasm.ir.unsignedLongBitsToFloat
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

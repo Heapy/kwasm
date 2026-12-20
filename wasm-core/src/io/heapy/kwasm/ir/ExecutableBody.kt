@@ -2,6 +2,7 @@ package io.heapy.kwasm.ir
 
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.numericOperator
 import kotlin.jvm.JvmInline
 
@@ -41,6 +42,9 @@ internal value class IrInstruction(val bits: Long) {
     val changesControl: Boolean get() = bits.toInt() and CONTROL != 0
     val callCheckpoint: Boolean get() = bits.toInt() and CALL != 0
     val mayTrap: Boolean get() = bits.toInt() and TRAP != 0
+    val numeric: Instr.Numeric? get() = if (needsRuntime) null else numericOperator(opcode)
+    /** A nontrapping instruction can still read or mutate guest state. */
+    val pureI32Arity: Int get() = if (mayTrap) 0 else numeric?.i32Arity ?: 0
     val immediate: Int get() = (bits shr 32).toInt()
     val memoryIndex: Int get() = bits.toInt() ushr INDEX_SHIFT
     val tableIndex: Int get() = bits.toInt() ushr INDEX_SHIFT
@@ -50,6 +54,23 @@ internal value class IrInstruction(val bits: Long) {
         /** Stops lookahead at the end of a block or at an unencodable operand. */
         val Exit = IrInstruction((RUNTIME or TRAP).toLong())
     }
+}
+
+/** The same tag identifies a scalar in a stack slot and in a register recovery map. */
+internal object Scalar {
+    const val NONE: Byte = 0
+    const val I32: Byte = 1
+    const val I64: Byte = 2
+    const val F32: Byte = 3
+    const val F64: Byte = 4
+}
+
+internal val ValType.scalarTag: Byte get() = when (this) {
+    ValType.I32 -> Scalar.I32
+    ValType.I64 -> Scalar.I64
+    ValType.F32 -> Scalar.F32
+    ValType.F64 -> Scalar.F64
+    else -> Scalar.NONE
 }
 
 private val scalarEffects = IntArray(256) { opcode ->

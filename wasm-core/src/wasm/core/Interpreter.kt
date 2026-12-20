@@ -260,7 +260,7 @@ internal object Interpreter {
             0xD3 -> stack.addLastI32(if (stack.removeLastRefsEqual()) 1 else 0)
             0xD4 -> if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
             0xFB -> execGc(instance, stack, op, body, pc)
-            0xFC -> if (op.subOpcode < 8) execTruncSat(op.opcode, stack) else execBulk(instance, body[pc] as Bulk, stack)
+            0xFC -> if (op.subOpcode < 8) execWideNumeric(op.opcode, stack) else execBulk(instance, body[pc] as Bulk, stack)
             else -> error("invalid linear operation")
         }
     }

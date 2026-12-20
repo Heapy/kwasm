@@ -7,6 +7,7 @@ import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.numericOperator
+import io.heapy.kwasm.ir.lower
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -26,7 +27,18 @@ class ScalarOperatorTest {
             for (opcode in 0x45..0xC4) add(Instr.Numeric(opcode))
             repeat(8) { add(Instr.Numeric((it shl 8) or 0xFC)) }
         }
-        for (op in operators) assertSame(op, Instr.Numeric(op.opcode))
+        for (op in operators) {
+            val word = lower(op)
+            assertSame(op, Instr.Numeric(op.opcode))
+            assertSame(op, word.numeric)
+            assertEquals(op.mayTrap, word.mayTrap)
+            val pure = op.input == ValType.I32 && op.result == ValType.I32 && !op.mayTrap
+            assertEquals(if (pure) op.arity else 0, word.pureI32Arity)
+        }
+        for (other in listOf(Instr.LocalGet(0), Instr.LocalSet(0), Instr.Nop, Instr.Call(0), Instr.Load(0x28, 0, 0u))) {
+            assertNull(lower(other).numeric)
+            assertEquals(0, lower(other).pureI32Arity)
+        }
         val module = ModuleBuilder().apply {
             for (op in operators) {
                 val parameters = List(op.arity) { op.input }

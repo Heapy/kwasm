@@ -6,6 +6,12 @@ import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.heapTypeSubtypeAcross
+import io.heapy.kwasm.ir.Scalar
+import io.heapy.kwasm.ir.Scalar.F32
+import io.heapy.kwasm.ir.Scalar.F64
+import io.heapy.kwasm.ir.Scalar.I32
+import io.heapy.kwasm.ir.Scalar.I64
+import io.heapy.kwasm.ir.scalarTag
 
 /**
  * Interpreter value stack with unboxed numeric and i31 reference slots.
@@ -85,16 +91,11 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         if (locals.size > MAX_TEMPLATE_BYTES - templateBytes) return null
         val template = ByteArray(locals.size)
         for (index in locals.indices) {
-            template[index] = when (locals[index]) {
-                ValType.I32 -> I32
-                ValType.I64 -> I64
-                ValType.F32 -> F32
-                ValType.F64 -> F64
-                else -> {
-                    entries[slot] = LocalTemplate(locals, null)
-                    templateBytes += template.size
-                    return null
-                }
+            template[index] = locals[index].scalarTag
+            if (template[index] == Scalar.NONE) {
+                entries[slot] = LocalTemplate(locals, null)
+                templateBytes += template.size
+                return null
             }
         }
         entries[slot] = LocalTemplate(locals, template)
@@ -145,6 +146,15 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         ensureCapacity(size + 1)
         tags[size] = F64
         bits[size] = value.toRawBits()
+        objects?.set(size, null)
+        size++
+    }
+
+    fun addLastNumericBits(tag: Byte, value: Long) {
+        if (CHECK_VALIDATED_TYPED_STACK_TAGS) check(tag in I32..F64)
+        ensureCapacity(size + 1)
+        tags[size] = tag
+        bits[size] = if (tag == I32 || tag == F32) value.toInt().toLong() else value
         objects?.set(size, null)
         size++
     }
@@ -245,11 +255,12 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
      * and i64, and [Float.toRawBits]/[Double.toRawBits] for f32 and f64. The
      * NaN payload therefore survives unchanged.
      */
-    fun removeLastNumericBits(): Long {
+    fun removeLastNumericBits(expected: Byte = Scalar.NONE): Long {
         val index = size - 1
         if (CHECK_VALIDATED_TYPED_STACK_TAGS) {
             check(index >= 0) { "value stack is empty" }
             check(tags[index] != OBJECT && tags[index] != I31) { "value stack top is not a numeric value" }
+            check(expected == Scalar.NONE || expected == tags[index]) { "incorrect numeric operand type" }
         }
         size = index
         return bits[index]
@@ -309,6 +320,25 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
             check(tags[index] == I32) { "value stack slot $index is not i32" }
         }
         return bits[index].toInt()
+    }
+
+    fun numericTag(index: Int): Byte {
+        if (CHECK_VALIDATED_TYPED_STACK_TAGS) {
+            checkIndex(index)
+            check(tags[index] in I32..F64)
+        }
+        return tags[index]
+    }
+
+    fun numericBits(index: Int): Long {
+        if (CHECK_VALIDATED_TYPED_STACK_TAGS) numericTag(index)
+        return bits[index]
+    }
+
+    /** A local's tag is fixed by its declaration. */
+    fun setNumericBits(index: Int, value: Long) {
+        val tag = numericTag(index)
+        bits[index] = if (tag == I32 || tag == F32) value.toInt().toLong() else value
     }
 
     fun setI32(index: Int, value: Int) {
@@ -495,10 +525,6 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         const val MIN_TEMPLATE_SLOTS = 8
         const val TEMPLATE_COUNT = 128
         const val MAX_TEMPLATE_BYTES = 64 * 1024
-        const val I32: Byte = 1
-        const val I64: Byte = 2
-        const val F32: Byte = 3
-        const val F64: Byte = 4
         const val OBJECT: Byte = 5
         const val I31: Byte = 6
     }
