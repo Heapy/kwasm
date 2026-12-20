@@ -56,6 +56,33 @@ public class ByteReader private constructor(
         return ByteReader(storage, take(n), n, childOffset)
     }
 
+    /** A nested module must not retain an enclosing buffer through a custom section. */
+    internal val ownsRemainingBytes: Boolean get() = remaining == storage.size
+
+    internal fun readRemainingSlice(share: Boolean): Slice {
+        val length = remaining
+        return if (share) Slice(storage, take(length), length) else Slice(readBytes(length), 0, length)
+    }
+
+    /** An immutable range of owned bytes. Each read gets an independent cursor. */
+    internal class Slice(private val data: ByteArray, private val first: Int, private val length: Int) {
+        fun reader(): ByteReader = ByteReader(data, first, length, 0)
+        fun bytes(): ByteArray = data.copyOfRange(first, first + length)
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Slice || length != other.length) return false
+            for (i in 0 until length) if (data[first + i] != other.data[other.first + i]) return false
+            return true
+        }
+
+        override fun hashCode(): Int {
+            var hash = 1
+            for (i in first until first + length) hash = 31 * hash + data[i]
+            return hash
+        }
+    }
+
     /** Supply only the consumed module to the builder, even inside a larger envelope. */
     internal fun buildModule(builder: ModuleBuilder, moduleStart: Int): Module {
         val first = start + moduleStart

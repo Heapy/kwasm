@@ -23,6 +23,7 @@ public class ModuleDecoder(
     /** Override the signed host ceiling for table64 declarations spanning the full u64 range. */
     public fun decodeWithTableLimit(maxTableElements: ULong): Module {
         val moduleStart = reader.pos
+        val shareCustomBytes = reader.ownsRemainingBytes
         val moduleOffset = reader.absolutePosition
         checkModuleSize(reader.remaining, validationLimits)
         val magic = reader.readBytes(4)
@@ -53,7 +54,10 @@ public class ModuleDecoder(
 
             val sectionReader = reader.readReader(size)
             when (sectionId) {
-                0 -> decodeCustomSection(module, sectionReader)
+                0 -> {
+                    val name = sectionReader.readName()
+                    module.customSections.add(CustomSection(sectionReader.readRemainingSlice(shareCustomBytes), name))
+                }
                 1 -> decodeTypeSection(module, sectionReader)
                 2 -> decodeImportSection(module, sectionReader)
                 3 -> decodeFunctionSection(module, sectionReader)
@@ -113,11 +117,6 @@ public class ModuleDecoder(
         10 -> 12
         11 -> 13
         else -> null
-    }
-
-    private fun decodeCustomSection(module: ModuleBuilder, r: ByteReader) {
-        val name = r.readName()
-        module.customSections.add(CustomSection(name, r))
     }
 
     private fun decodeTypeSection(module: ModuleBuilder, r: ByteReader) {

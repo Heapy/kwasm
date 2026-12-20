@@ -194,7 +194,7 @@ internal class ModuleBuilder {
 
 private fun CustomSection.decodeNameSectionOrNull(): NameSection? {
     return try {
-        val reader = ByteReader(rawBytes)
+        val reader = payload.reader()
         var names = NameSection()
         var lastKind = -1
         while (!reader.isEof()) {
@@ -351,17 +351,17 @@ public sealed class DataMode {
     public object Passive : DataMode()
 }
 
+/** Decoded payloads can share the module's private storage. Use [bytes] for a detached copy. */
 @io.heapy.kwasm.ExperimentalKwasmApi
-public class CustomSection private constructor(internal val rawBytes: ByteArray, public val name: String) {
-    public constructor(name: String, bytes: ByteArray) : this(bytes.copyOf(), name)
-    internal constructor(name: String, reader: ByteReader) : this(reader.readBytes(reader.remaining), name)
+public class CustomSection internal constructor(internal val payload: ByteReader.Slice, public val name: String) {
+    public constructor(name: String, bytes: ByteArray) : this(ByteReader.Slice(bytes.copyOf(), 0, bytes.size), name)
 
-    public val bytes: ByteArray get() = rawBytes.copyOf()
+    public val bytes: ByteArray get() = payload.bytes()
 
     override fun equals(other: Any?): Boolean =
-        other is CustomSection && name == other.name && rawBytes.contentEquals(other.rawBytes)
+        other is CustomSection && name == other.name && payload == other.payload
 
-    override fun hashCode(): Int = 31 * name.hashCode() + rawBytes.contentHashCode()
+    override fun hashCode(): Int = 31 * name.hashCode() + payload.hashCode()
 }
 
 /**

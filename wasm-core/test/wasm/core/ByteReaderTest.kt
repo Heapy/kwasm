@@ -1,6 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ByteReader
+import io.heapy.kwasm.binary.CustomSection
 import io.heapy.kwasm.binary.LimitExceeded
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleDecoder
@@ -10,6 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class ByteReaderTest {
@@ -34,6 +36,46 @@ class ByteReaderTest {
         assertEquals(8L, assertFailsWith<LimitExceeded> {
             Module.decode(header, exact.copy(maxModuleSizeBytes = 7))
         }.actual)
+    }
+
+    @Test
+    fun customPayloadsInFullAndNestedModulesHaveBoundedIndependentCursors() {
+        val sections = byteArrayOf(
+            0, 4, 1, 120, -1, -128,
+            0, 9, 4, 110, 97, 109, 101, 0, 2, 1, 65,
+            0, 2, 1, 120,
+        )
+        val bytes = header + sections
+        val envelope = ByteReader(byteArrayOf(123, 124) + bytes + byteArrayOf(125), baseOffset = 100)
+        envelope.readByte()
+        val inner = envelope.readReader(bytes.size + 1)
+        inner.readByte()
+        val direct = Module.decode(bytes)
+        val nested = ModuleDecoder(inner).decode()
+        val equivalent = listOf(
+            CustomSection("x", byteArrayOf(-1, -128)),
+            CustomSection("name", byteArrayOf(0, 2, 1, 65)),
+            CustomSection("x", byteArrayOf()),
+        )
+        bytes.fill(0)
+        for (module in listOf(direct, nested)) {
+            assertContentEquals(header + sections, module.encodedBytes())
+            assertEquals(equivalent, module.customSections)
+            assertEquals(equivalent.hashCode(), module.customSections.hashCode())
+            val (first, names, empty) = module.customSections
+            assertNotEquals(first, empty)
+            assertNotEquals(first, CustomSection("x", byteArrayOf(-1, 127)))
+            assertNotEquals(first, CustomSection("y", first.bytes))
+            assertTrue(empty.payload.reader().isEof())
+            val cursor = names.payload.reader()
+            assertEquals(0, cursor.readByte())
+            names.bytes.fill(0)
+            assertEquals("A", module.nameSection?.moduleName)
+            assertContentEquals(byteArrayOf(2, 1, 65), cursor.readBytes(3))
+            assertFailsWith<WasmDecodeException> { cursor.readByte() }
+            assertEquals(equivalent, module.customSections)
+        }
+        assertEquals(125, envelope.readByte())
     }
 
     @Test
