@@ -1,8 +1,8 @@
 # WebAssembly Core 3.0 verification
 
-Tested revision [`51b30ae`](https://github.com/Heapy/kwasm/commit/51b30aed4ef95d84e87b97a3f93712b5b4f7e16a)
-passed [pinned conformance](https://github.com/Heapy/kwasm/actions/runs/50651818996)
-and [CI](https://github.com/Heapy/kwasm/actions/runs/50651822668).
+Tested revision [`9c91a44`](https://github.com/Heapy/kwasm/commit/9c91a44f11de20cbad50bcb572d9910209cacaef)
+passed [pinned conformance](https://github.com/Heapy/kwasm/actions/runs/50662942309)
+and [CI](https://github.com/Heapy/kwasm/actions/runs/50662946193).
 The tables below preserve the counts and file digests after CI artifacts expire.
 They describe this revision and corpus. Passing them cannot prove correctness
 for every valid program.
@@ -18,11 +18,11 @@ The additional WAT replay and supplemental checks below have separate counts.
 
 | Target and job | Default | Stepped | Deterministic | WASI |
 |---|---:|---:|---:|---:|
-| [JVM 17 on Linux x64](https://github.com/Heapy/kwasm/actions/runs/50651818996/job/156297060429) | 65,199 | 65,199 | 65,199 | 72 |
-| [Linux x64](https://github.com/Heapy/kwasm/actions/runs/50651818996/job/156297060429) | 65,199 | 65,199 | 65,199 | 72 |
-| [Linux arm64](https://github.com/Heapy/kwasm/actions/runs/50651818996/job/156300899349) | 65,199 | 65,199 | 65,199 | 72 |
-| [macOS arm64](https://github.com/Heapy/kwasm/actions/runs/50651818996/job/156297060670) | 65,199 | 65,199 | 65,199 | 72 |
-| [iOS arm64 simulator](https://github.com/Heapy/kwasm/actions/runs/50651818996/job/156297060670) | 65,199 | 65,199 | 65,199 | 72 |
+| [JVM 17 on Linux x64](https://github.com/Heapy/kwasm/actions/runs/50662942309/job/156332720581) | 65,199 | 65,199 | 65,199 | 72 |
+| [Linux x64](https://github.com/Heapy/kwasm/actions/runs/50662942309/job/156332720581) | 65,199 | 65,199 | 65,199 | 72 |
+| [Linux arm64](https://github.com/Heapy/kwasm/actions/runs/50662942309/job/156337990848) | 65,199 | 65,199 | 65,199 | 72 |
+| [macOS arm64](https://github.com/Heapy/kwasm/actions/runs/50662942309/job/156332720322) | 65,199 | 65,199 | 65,199 | 72 |
+| [iOS arm64 simulator](https://github.com/Heapy/kwasm/actions/runs/50662942309/job/156332720322) | 65,199 | 65,199 | 65,199 | 72 |
 
 Kotlin 2.5.0, Gradle 9.9.4 and Temurin JDK 17. See the [tool revisions,
 checksums and directory inventory](README.md#pinned-scheduled-conformance-gate)
@@ -47,7 +47,7 @@ WABT converted 228 scripts, wasm-tools 1.264.0 converted 30. The
 
 All six byte sequences matched on the five targets. CI restored Apple
 captures on JVM, Linux x64 captures on arm64 and the [arm64 captures back
-on x64](https://github.com/Heapy/kwasm/actions/runs/50651818996/job/156304621018).
+on x64](https://github.com/Heapy/kwasm/actions/runs/50662942309/job/156341580002).
 Receivers resume real guest calls and check results, storage and fuel.
 The store starts with an empty code cache. The [local transfer check](README.md#transfer-snapshots)
 also restored the matching JVM and macOS files in the iOS simulator.
@@ -77,6 +77,51 @@ fix the comparison inputs. The following checks complement the corpus.
 | [Execution and traps](https://webassembly.github.io/spec/core/exec/instructions.html) · [Interpreter](../wasm-core/src/wasm/core/Interpreter.kt) | [Branches and loops](../wasm-core/test/wasm/core/I32ControlDifferentialTest.kt), [calls and tail transfers](../wasm-core/test/wasm/core/CallTransferTest.kt), [GC, casts and EH](../wasm-core/test/wasm/core/GcEhExecutionTest.kt), [table operations](../wasm-core/test/wasm/core/TableOperationsTest.kt), [bulk and large memory](../wasm-core/test/wasm/core/LargeMemoryTest.kt), [fault PCs](../wasm-core/test/wasm/core/PlannedTrapAttributionTest.kt). |
 | [Register execution](../wasm-core/EXECUTION.md) | [Live scalars and vectors across a successful access](../wasm-core/test/wasm/core/VectorRegisterTest.kt), [replay after a failed guard](../wasm-core/test/wasm/core/VectorFusionTest.kt) and [immediate reentry after restoration](../wasm-core/test/wasm/core/VectorKernelTest.kt). |
 
+For `i32x4.relaxed_dot_i8x16_i7x16_add_s`, the [intermediate width](https://webassembly.github.io/spec/core/exec/numerics.html#op-vextternop)
+and [signed dot product](https://webassembly.github.io/spec/core/exec/numerics.html#op-ivrelaxed-dot)
+both use choice zero. Each pair wraps at 16 bits before sign extension.
+For four products of −128 by −128 and an accumulator of −1, the result is
+−65,537. The [pinned OCaml interpreter](https://github.com/WebAssembly/spec/blob/9d36019973201a19f9c9ebb0f10828b2fe2374aa/interpreter/exec/v128.ml#L428-L440)
+accumulates directly in 32 bits and returns +65,535. The supplemental
+[profile tests](src/commonTest/kotlin/io/heapy/kwasm/tck/RelaxedSimdTest.kt)
+cover this case and overflow in either pair separately.
+
+## Local IR checks
+
+At the same runtime revision on Apple silicon, the [IR scan](../benchmarks/tools/ir-check/Check.kt)
+matched cached and on-demand SSA fingerprints and verified the register
+maps for schedules A–D. JVM and macOS arm64 produced identical output.
+The totals below count each eligible body once. The scan covers binary
+`module` commands in both SIMD directories and excludes negative assertions.
+Running the JVM gate with `-Pkwasm.vectorFusion=false` also passed all
+three modes, WAT replay and the Wasmtime comparison.
+
+After the [pinned run](README.md#reproduce-the-pinned-run), use the
+[Kotlin 2.5.0 compilers](../benchmarks/REGISTER_STUDY.md) and JDK 17 from
+the project root. Set `KOTLINC_NATIVE` to the Native compiler path if needed.
+
+```bash
+python3 - <<'PY'
+import json, subprocess
+from pathlib import Path
+
+root = Path("wasm-tck/build/generated/tck")
+modules = [
+    path.parent / cmd["filename"]
+    for folder in ("relaxed-simd", "simd")
+    for path in sorted((root / folder).glob("*.json"))
+    for cmd in json.loads(path.read_bytes())["commands"]
+    if cmd["type"] == "module" and cmd["filename"].endswith(".wasm")
+]
+assert len(modules) == 482
+out = subprocess.check_output(["bash", "benchmarks/tools/ir-check/run.sh", *modules], text=True)
+rows = [dict(field.split("=", 1) for field in line.split()[1:]) for line in out.splitlines()]
+assert len(rows) == len(modules)
+assert sum(int(row["graphs"]) for row in rows) == 1724
+assert sum(int(row["plans"]) for row in rows) == 1654
+PY
+```
+
 ## Scope and limits
 
 - Use the [address-width rules](https://webassembly.github.io/spec/core/valid/types.html#valid-memtype)
@@ -87,12 +132,12 @@ fix the comparison inputs. The following checks complement the corpus.
   defaults to ten million table elements. Runtime storage has a signed
   `Int` table size and a [store-wide memory ceiling](../README.md#store-limits-and-lifecycle)
   of 2⁴⁷ − 1 pages. Host resources and configured budgets can impose lower limits.
-- [Android](https://github.com/Heapy/kwasm/actions/runs/50651822668/job/156295882155)
-  passed 809 host tests on JDK 17. [iOS devices](https://github.com/Heapy/kwasm/actions/runs/50651822668/job/156295882075)
+- [Android](https://github.com/Heapy/kwasm/actions/runs/50662946193/job/156330619152)
+  passed 810 host tests on JDK 17. [iOS devices](https://github.com/Heapy/kwasm/actions/runs/50662946193/job/156330619197)
   have compile coverage. The results above cover neither Android devices nor physical iPhones.
 - [Kotlin/Wasm interoperability](../wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md)
   covers Kotlin 2.5.0 and 2.4.21 with both exception encodings on JVM and
-  Linux x64. The [four CI rows](https://github.com/Heapy/kwasm/actions/runs/50651822668/job/156294887729)
+  Linux x64. The [four CI rows](https://github.com/Heapy/kwasm/actions/runs/50662946193/job/156329591717)
   include legacy EH separately from Core. [Wide Arithmetic](../kwasm-spec.md#32-feature-matrix)
   is opt-in. Shared memory, threads, guest stack switching and the Component Model
   are outside this result. WASI has its own fixture set.
