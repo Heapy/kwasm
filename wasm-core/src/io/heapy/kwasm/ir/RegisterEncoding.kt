@@ -24,11 +24,10 @@ internal fun Module.planRegisterBody(
     // helpers can still repay lowering when they contain a chain or a guarded return.
     val short = kind == ControlKind.Function && body.size < MIN_STRAIGHT_LINE_LENGTH
     val smallHelper = short && !body.hasMultiplePureOperators()
-    if (smallHelper && body.none { it.mayContainLoopOrCall() }) return null
+    if (smallHelper && body.none { it.mayJustifyShortPlan() }) return null
     val graph = lowerScalarBody(functionIndex, body, kind, code, foldExtraction, loopType) ?: return null
-    if (graph.domain.vectors) return null
     if (canonicalizeNaNs && graph.domain.floating) return null
-    if (smallHelper && graph.instructions < MIN_STRAIGHT_LINE_LENGTH && !graph.hasLoop && !graph.recursive &&
+    if (smallHelper && !graph.domain.vectors && graph.instructions < MIN_STRAIGHT_LINE_LENGTH && !graph.hasLoop && !graph.recursive &&
         graph.rows.none { it.opcode == ScalarOp.RESUME }
     ) return null
     if (!graph.recursive) graph.joinArithmetic()
@@ -36,9 +35,9 @@ internal fun Module.planRegisterBody(
     graph.compact()
     if (graph.mixed) graph.recordOperandTypes(this, functionIndex)
     val globals = graph.allocateGlobals() ?: return null
-    val direct = !graph.hasLoop && !graph.recursive && !graph.usesMemory &&
+    val direct = !graph.domain.vectors && !graph.hasLoop && !graph.recursive && !graph.usesMemory &&
         globals.none { RegisterGlobal(it).written }
-    return graph.encode(direct, globals)
+    return graph.encode(direct, globals, canonicalizeNaNs)
 }
 
 private val NO_GLOBALS = IntArray(0)
@@ -75,8 +74,8 @@ private fun ScalarGraph.allocateGlobals(): IntArray? {
     return indices.copyOf(size)
 }
 
-private fun Instr.mayContainLoopOrCall(): Boolean =
-    this is Instr.Block || this is Instr.Loop || this is Instr.If || this is Instr.Call && !tail
+private fun Instr.mayJustifyShortPlan(): Boolean =
+    this is Instr.Block || this is Instr.Loop || this is Instr.If || this is Instr.Simd || this is Instr.Call && !tail
 
 private fun List<Instr>.hasMultiplePureOperators(): Boolean {
     var first = false
@@ -109,7 +108,7 @@ private fun ScalarGraph.compact() {
 }
 
 /** Allocate only the words that survive SSA lowering. All costs remain in source units. */
-private fun ScalarGraph.encode(directCall: Boolean, globals: IntArray): RegisterPlan {
+private fun ScalarGraph.encode(directCall: Boolean, globals: IntArray, canonicalizeNaNs: Boolean): RegisterPlan {
     val exits = rows.count { it.target === outer }
     // Put side exits after the normal end. The fast path keeps ordinary
     // branches, and only a taken exit restores the original instruction.
@@ -144,6 +143,19 @@ private fun ScalarGraph.encode(directCall: Boolean, globals: IntArray): Register
                 else -> row.destination + 1
             }
             stride = maxOf(stride, required)
+        }
+        if (op == ScalarOp.SIMD || op == ScalarOp.SIMD_MEMORY) {
+            val ins = row.simd
+            val sub = ins.operation.subOpcode
+            val handler = when (sub) {
+                0 -> RegisterOp.V128_LOAD
+                11 -> RegisterOp.V128_STORE
+                else -> op
+            }
+            code[pos] = handler or (row.destination shl RegisterOp.PAYLOAD_SHIFT)
+            code[pos + 1] = row.left or (row.right shl 8) or (row.third shl 16)
+            code[pos + 2] = if (ins is Instr.Simd.Memory) ins.offset.toInt() else sub
+            continue
         }
         val flags = row.operation
         val branch = op == RegisterOp.STEP || op == RegisterOp.COPY_BACK || row.operation and ScalarOp.BRANCH != 0
@@ -218,8 +230,8 @@ private fun ScalarGraph.encode(directCall: Boolean, globals: IntArray): Register
         stride = locals + peak + constants.size + globals.size
     }
     return RegisterPlan(
-        code, sites, scopes, root.signature, locals, retained, stride, peak, instructions, usesMemory, recursive, mixed, directCall,
-        accumulatorTransfers, superinstructions, globals.size,
+        code, sites, scopes, root.signature, locals, retained, stride, peak, instructions, usesMemory, recursive, mixed,
+        domain.vectors, canonicalizeNaNs, directCall, accumulatorTransfers, superinstructions, globals.size,
     )
 }
 

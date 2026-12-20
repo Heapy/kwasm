@@ -1,16 +1,21 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ControlKind
+import io.heapy.kwasm.binary.Instr.Simd
+import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.RegisterOp
 import io.heapy.kwasm.ir.RegisterPlan
 import io.heapy.kwasm.ir.RegisterTarget
+import io.heapy.kwasm.ir.Scalar
 import io.heapy.kwasm.ir.ScalarOp
 import io.heapy.kwasm.ir.ScalarScope
 import io.heapy.kwasm.ir.ScalarTransfer
 import io.heapy.kwasm.ir.pureI32Binary
 import io.heapy.kwasm.ir.pureI32Unary
 import io.heapy.kwasm.ir.pureWideNumeric
-import io.heapy.kwasm.ir.scalarTag
+import io.heapy.kwasm.ir.registerTag
+import io.heapy.kwasm.ir.simdHalf
+import io.heapy.kwasm.ir.simdScalar
 import kotlin.jvm.JvmInline
 
 /** A slow exit publishes ordinary guest frames before the dispatcher reuses the workspace. */
@@ -42,7 +47,7 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
         val stack = store.stack.values
         for (i in 0 until control.parameterCount) {
             val source = control.stackBase + i
-            if (mixed) slots.setWide(locals + i, stride, stack.numericBits(source))
+            if (mixed) slots.readRegister(locals + i, stride, stack, source, vectors)
             else slots[locals + i] = stack.getI32(source)
         }
         stack.truncate(control.stackBase)
@@ -55,16 +60,18 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
     val depth = if (enabled && recursive) minOf(depthLimit, (interval - 1) / frameCost) else depthLimit
     workspace.entries++
     val exit = when {
+        vectors -> runVectors(slots, workspace.callers, signals, initial, memory, depth, enabled,
+            if (store.config.fuelEnabled) store.meter else null)
         store.config.fuelEnabled && !mixed && !recursive ->
             runMeteredLeaf(slots, workspace.callers, signals, initial, memory, store.meter)
         store.config.fuelEnabled -> runMetered(slots, workspace.callers, signals, initial, memory, depth, store.meter)
         mixed -> runMixed(slots, workspace.callers, signals, initial, memory, depth, enabled)
         !recursive -> runLeaf(slots, workspace.callers, signals, initial, memory, enabled)
         enabled -> run(
-            slots, workspace.callers, signals, initial, memory, depth, checkpoints = true, calls = true, wide = false, meter = null,
+            slots, workspace.callers, signals, initial, memory, depth, checkpoints = true, calls = true, wide = false, vectorSlots = false, meter = null,
         )
         else -> run(
-            slots, workspace.callers, signals, initial, memory, depth, checkpoints = false, calls = true, wide = false, meter = null,
+            slots, workspace.callers, signals, initial, memory, depth, checkpoints = false, calls = true, wide = false, vectorSlots = false, meter = null,
         )
     }
     if (enabled) {
@@ -125,7 +132,7 @@ private fun RegisterPlan.pushResults(values: RuntimeValueStack, slots: IntArray,
     val results = signature.results
     val start = if (!loop && results.size == 1) 0 else locals
     if (mixed) {
-        for (i in results.indices) values.addLastNumericBits(results[i].scalarTag, slots.wide(start + i, stride))
+        for (i in results.indices) values.pushRegister(results[i].registerTag, slots, start + i, stride)
     } else {
         for (i in results.indices) values.addLastI32(slots[start + i])
     }
@@ -144,7 +151,11 @@ private fun RegisterPlan.readGlobals(slots: IntArray, instance: Instance): Boole
             is Value.I64 -> slots.setWide(slot, stride, value.v)
             is Value.F32 -> slots[slot] = value.v.toRawBits()
             is Value.F64 -> slots.setWide(slot, stride, value.v.toRawBits())
-            else -> error("invalid scalar global")
+            is Value.V128 -> {
+                slots.setWide(slot, stride, value.word(0))
+                slots.setWide(slot + 2 * stride, stride, value.word(8))
+            }
+            else -> error("invalid numeric global")
         }
     }
     return true
@@ -167,7 +178,12 @@ private fun RegisterPlan.writeGlobals(slots: IntArray, instance: Instance) {
                 val bits = slots.wide(slot, stride)
                 if (old.v.toRawBits() != bits) global.set(Value.F64(Double.fromBits(bits)))
             }
-            else -> error("invalid scalar global")
+            is Value.V128 -> {
+                val low = slots.wide(slot, stride)
+                val high = slots.wide(slot + 2 * stride, stride)
+                if (old.word(0) != low || old.word(8) != high) global.set(vector(low, high))
+            }
+            else -> error("invalid numeric global")
         }
     }
 }
@@ -229,22 +245,44 @@ private fun IntArray.chainWide(base: Int, stride: Int, word: Int, a: Int, b: Int
     )
 }
 
+private fun IntArray.readRegister(slot: Int, stride: Int, values: RuntimeValueStack, src: Int, vectors: Boolean) {
+    if (vectors && values.isVector(src)) {
+        setWide(slot, stride, values.vectorLow(src))
+        setWide(slot + 2 * stride, stride, values.vectorHigh(src))
+    } else setWide(slot, stride, values.numericBits(src))
+}
+
+private fun RuntimeValueStack.pushRegister(tag: Byte, slots: IntArray, slot: Int, stride: Int) {
+    val low = slots.wide(slot, stride)
+    if (tag == Scalar.V128) addLastV128(low, slots.wide(slot + 2 * stride, stride))
+    else addLastNumericBits(tag, low)
+}
+
 private fun RegisterPlan.readLocals(slots: IntArray, values: RuntimeValueStack, base: Int, count: Int) {
     if (retained != null) {
         for (i in 0 until count) {
             if (i in retained) continue
-            if (mixed) slots.setWide(i, stride, values.numericBits(base + i))
+            if (mixed) slots.readRegister(i, stride, values, base + i, vectors)
             else slots[i] = values.getI32(base + i)
         }
     } else if (mixed) {
-        for (i in 0 until count) slots.setWide(i, stride, values.numericBits(base + i))
+        for (i in 0 until count) slots.readRegister(i, stride, values, base + i, vectors)
     } else {
         for (i in 0 until count) slots[i] = values.getI32(base + i)
     }
 }
 
 private fun RegisterPlan.writeLocals(store: Store, frame: GuestCallFrame, slots: IntArray) {
-    if (retained != null) {
+    if (vectors) {
+        val stack = store.stack.locals
+        for (i in 0 until locals) {
+            if (retained != null && i in retained) continue
+            val index = frame.localsBase + i
+            val low = slots.wide(i, stride)
+            if (stack.isVector(index)) stack.setV128(index, low, slots.wide(i + 2 * stride, stride))
+            else stack.setNumericBits(index, low)
+        }
+    } else if (retained != null) {
         for (i in 0 until locals) {
             if (i in retained) continue
             val bits = if (mixed) slots.wide(i, stride) else slots[i].toLong()
@@ -296,7 +334,7 @@ private fun RegisterPlan.runLeaf(
     memory: MemoryInstance?,
     enabled: Boolean,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, 1, checkpoints = enabled, calls = false, wide = false, meter = null)
+    run(slots, callers, signals, initial, memory, 1, checkpoints = enabled, calls = false, wide = false, vectorSlots = false, meter = null)
 
 private fun RegisterPlan.runMeteredLeaf(
     slots: IntArray,
@@ -306,7 +344,7 @@ private fun RegisterPlan.runMeteredLeaf(
     memory: MemoryInstance?,
     meter: ExecutionMeter,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, 1, checkpoints = true, calls = false, wide = false, meter = meter)
+    run(slots, callers, signals, initial, memory, 1, checkpoints = true, calls = false, wide = false, vectorSlots = false, meter = meter)
 
 private fun RegisterPlan.runMixed(
     slots: IntArray,
@@ -317,7 +355,7 @@ private fun RegisterPlan.runMixed(
     depth: Int,
     enabled: Boolean,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, depth, checkpoints = enabled, calls = recursive, wide = true, meter = null)
+    run(slots, callers, signals, initial, memory, depth, checkpoints = enabled, calls = recursive, wide = true, vectorSlots = false, meter = null)
 
 private fun RegisterPlan.runMetered(
     slots: IntArray,
@@ -328,7 +366,19 @@ private fun RegisterPlan.runMetered(
     depth: Int,
     meter: ExecutionMeter,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, depth, checkpoints = true, calls = recursive, wide = mixed, meter = meter)
+    run(slots, callers, signals, initial, memory, depth, checkpoints = true, calls = recursive, wide = mixed, vectorSlots = false, meter = meter)
+
+private fun RegisterPlan.runVectors(
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
+    memory: MemoryInstance?,
+    depth: Int,
+    enabled: Boolean,
+    meter: ExecutionMeter?,
+): RegisterExit =
+    run(slots, callers, signals, initial, memory, depth, enabled, recursive, wide = true, vectorSlots = true, meter = meter)
 
 /** Leave before the transfer on a pending signal or a short fuel slice. */
 @Suppress("NOTHING_TO_INLINE")
@@ -356,12 +406,13 @@ private inline fun RegisterPlan.run(
     checkpoints: Boolean,
     calls: Boolean,
     wide: Boolean,
+    vectorSlots: Boolean,
     meter: ExecutionMeter?,
 ): RegisterExit {
     val code = code
     // Frame dimensions are invariant across all self-calls and signal polls.
     val stride = stride
-    val frameWords = if (wide) 2 * stride else stride
+    val frameWords = if (vectorSlots) 4 * stride else if (wide) 2 * stride else stride
     val parameters = parameters
     val locals = locals
     var charged = initial
@@ -381,6 +432,7 @@ private inline fun RegisterPlan.run(
             ScalarOp.MOVE -> {
                 slots[base + dest] = slots[base + a]
                 if (wide) slots[base + dest + stride] = slots[base + a + stride]
+                if (vectorSlots) slots.copyUpper(base + a, base + dest, stride)
             }
             ScalarOp.CONST -> {
                 slots[base + dest] = a
@@ -476,11 +528,13 @@ private inline fun RegisterPlan.run(
                     for (i in 0 until parameters) {
                         slots[next + i] = slots[base + dest + i]
                         if (wide) slots[next + stride + i] = slots[base + dest + stride + i]
+                        if (vectorSlots) slots.copyUpper(base + dest + i, next + i, stride)
                     }
                 }
                 for (i in parameters until locals) {
                     slots[next + i] = 0
                     if (wide) slots[next + stride + i] = 0
+                    if (vectorSlots) slots.setWide(next + i + 2 * stride, stride, 0)
                 }
                 base = next
                 pc = 0
@@ -505,20 +559,20 @@ private inline fun RegisterPlan.run(
                     val right = if (word and ScalarOp.IMMEDIATE != 0) b else slots[base + b]
                     pureI32Binary(a ushr 8, slots[base + (a and 255)], right)
                 } else slots[base + a]
-                val high = if (wide) {
-                    val slot = if (word and ScalarOp.BRANCH != 0) a ushr 16 else a and 255
-                    slots[base + stride + slot]
-                } else 0
+                val slot = if (word and ScalarOp.BRANCH != 0) a ushr 16 else a and 255
+                val high = if (wide) slots[base + stride + slot] else 0
                 if (checkpoints) charged += dest
                 if (!calls || depth == 0) {
                     slots[0] = result
                     if (wide) slots[stride] = high
+                    if (vectorSlots) slots.copyUpper(base + slot, 0, stride)
                     return RegisterExit.completed(charged)
                 }
                 val caller = RegisterCaller(callers[--depth])
                 base -= frameWords
                 slots[base + caller.register] = result
                 if (wide) slots[base + stride + caller.register] = high
+                if (vectorSlots) slots.copyUpper(base + frameWords + slot, base + caller.register, stride)
                 pc = caller.pc + 1
                 continue
             }
@@ -529,6 +583,7 @@ private inline fun RegisterPlan.run(
                     val to = b ushr 8
                     slots[to] = slots[from]
                     if (wide) slots[to + stride] = slots[from + stride]
+                    if (vectorSlots) slots.copyUpper(from, to, stride)
                 } else {
                     slots[slot] += b
                 }
@@ -557,6 +612,7 @@ private inline fun RegisterPlan.run(
                 val source = if (slots[base + b] == 0) a ushr 8 else a and 255
                 slots[base + dest] = slots[base + source]
                 if (wide) slots[base + dest + stride] = slots[base + source + stride]
+                if (vectorSlots) slots.copyUpper(base + source, base + dest, stride)
             }
             ScalarOp.JUMP, ScalarOp.IF_TRUE, ScalarOp.IF_FALSE, ScalarOp.TABLE -> {
                 if (op == ScalarOp.JUMP || op == ScalarOp.TABLE || (slots[base + (a and 255)] != 0) == (op == ScalarOp.IF_TRUE)) {
@@ -587,6 +643,10 @@ private inline fun RegisterPlan.run(
                         } else a ushr 8
                         moveArguments(slots, base, ScalarTransfer(transfer))
                         if (wide) moveArguments(slots, base + stride, ScalarTransfer(transfer))
+                        if (vectorSlots) {
+                            moveArguments(slots, base + 2 * stride, ScalarTransfer(transfer))
+                            moveArguments(slots, base + 3 * stride, ScalarTransfer(transfer))
+                        }
                     }
                     pc = target
                     continue
@@ -600,6 +660,13 @@ private inline fun RegisterPlan.run(
                 }
             }
             else -> {
+                if (vectorSlots && op in ScalarOp.SIMD..RegisterOp.V128_STORE) {
+                    if (!tryVector(pc, slots, base, memory, op, base + dest, a, b)) {
+                        return RegisterExit.atRow(depth, pc, charged)
+                    }
+                    pc++
+                    continue
+                }
                 val left = slots[base + (a and 255)]
                 val right = when {
                     word and ScalarOp.IMMEDIATE == 0 -> slots[base + b]
@@ -627,6 +694,82 @@ private inline fun RegisterPlan.run(
         }
         pc++
     }
+}
+
+private fun IntArray.copyUpper(from: Int, to: Int, stride: Int) {
+    this[to + 2 * stride] = this[from + 2 * stride]
+    this[to + 3 * stride] = this[from + 3 * stride]
+}
+
+/** Keep vector dispatch out of the scalar loop. Only the bounded 32-bit memory is planned. */
+private fun RegisterPlan.tryVector(
+    pc: Int,
+    slots: IntArray,
+    base: Int,
+    memory: MemoryInstance?,
+    op: Int,
+    dest: Int,
+    a: Int,
+    b: Int,
+): Boolean {
+    val stride = stride
+    val x = base + (a and 255)
+    val y = base + ((a ushr 8) and 255)
+    if (op == ScalarOp.SIMD) {
+        if (b == 0xae) {
+            // i32x4.add operates directly on the four independent register banks.
+            for (lane in 0..3) {
+                val offset = lane * stride
+                slots[dest + offset] = slots[x + offset] + slots[y + offset]
+            }
+        } else {
+            val ins = scopes[pc].body[sites[pc].pc] as Simd
+            if (ins is Simd.Constant) {
+                slots.setWide(dest, stride, ins.low)
+                slots.setWide(dest + 2 * stride, stride, ins.high)
+            } else {
+                val z = base + (a ushr 16)
+                val a0 = slots.wide(x, stride)
+                val a1 = slots.wide(x + 2 * stride, stride)
+                if (ins.operation.result === ValType.V128) {
+                    slots.vectorResult(dest, stride, ins, a0, a1, slots.wide(y, stride), slots.wide(y + 2 * stride, stride),
+                        slots.wide(z, stride), slots.wide(z + 2 * stride, stride), canonicalizeNaNs)
+                } else slots.setWide(dest, stride, simdScalar(ins, a0, a1))
+            }
+        }
+        return true
+    }
+    val mem = checkNotNull(memory)
+    val address = slots[x].toUInt().toLong() + b
+    if (op == ScalarOp.SIMD_MEMORY) {
+        val ins = scopes[pc].body[sites[pc].pc] as Simd.Memory
+        if (address + ins.operation.memoryBytes > mem.byteSize) return false
+        simdMemory(mem, address, ins, slots.wide(y, stride), slots.wide(y + 2 * stride, stride)) { low, high ->
+            slots.setWide(dest, stride, low)
+            slots.setWide(dest + 2 * stride, stride, high)
+        }
+    } else {
+        // Check the entire range before either writing memory or clobbering the address.
+        if (address + 16 > mem.byteSize) return false
+        val bytes = mem.buffer
+        val start = address.toInt()
+        if (op == RegisterOp.V128_LOAD) {
+            for (lane in 0..3) slots[dest + lane * stride] = bytes.readWord(start + lane * 4)
+        } else {
+            for (lane in 0..3) bytes.writeWord(start + lane * 4, slots[y + lane * stride])
+        }
+    }
+    return true
+}
+
+private fun IntArray.vectorResult(
+    dest: Int, stride: Int, ins: Simd,
+    a0: Long, a1: Long, b0: Long, b1: Long, c0: Long, c1: Long,
+    canonicalize: Boolean,
+) {
+    // All inputs are captured before either half overwrites a possibly aliased register.
+    setWide(dest, stride, simdHalf(ins, false, a0, a1, b0, b1, c0, c1, canonicalize))
+    setWide(dest + 2 * stride, stride, simdHalf(ins, true, a0, a1, b0, b1, c0, c1, canonicalize))
 }
 
 /** Publish a result only on success. A failure is replayed with the source PC and original inputs. */
@@ -810,8 +953,10 @@ private fun RegisterPlan.publish(
             val stackBase = store.stack.values.size
             if (mixed) {
                 for (i in 0 until locals) {
-                    val tag = store.stack.locals.numericTag(root.localsBase + i)
-                    store.stack.locals.addLastNumericBits(tag, slots.wide(base + i, stride))
+                    val stack = store.stack.locals
+                    val index = root.localsBase + i
+                    val tag = if (vectors && stack.isVector(index)) Scalar.V128 else stack.numericTag(index)
+                    stack.pushRegister(tag, slots, base + i, stride)
                 }
             } else {
                 for (i in 0 until locals) store.stack.locals.addLastI32(slots[base + i])
@@ -829,7 +974,7 @@ private fun RegisterPlan.publish(
         val height = if (active) site.height else site.height - parameters
         if (mixed) {
             for (i in 0 until height) {
-                store.stack.values.addLastNumericBits(operandTag(site, i), slots.wide(base + operand(site, i), stride))
+                store.stack.values.pushRegister(operandTag(site, i), slots, base + operand(site, i), stride)
             }
         } else {
             for (i in 0 until height) store.stack.values.addLastI32(slots[base + operand(site, i)])

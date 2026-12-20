@@ -28,6 +28,9 @@ internal class RegisterPlan(
     val recursive: Boolean,
     /** Mixed programs keep the upper halves of their registers in a second bank. */
     val mixed: Boolean,
+    /** Vector plans use two more banks for bits 64..127 of every register. */
+    val vectors: Boolean,
+    val canonicalizeNaNs: Boolean,
     /** Acyclic functions without memory accesses or global writes can retry from entry. */
     val directCall: Boolean,
     /** Static counts in this plan. No counters are updated during guest execution. */
@@ -40,7 +43,7 @@ internal class RegisterPlan(
     fun global(position: Int): RegisterGlobal = RegisterGlobal(code[code.size - globalCount + position])
 
     val parameters: Int = signature.params.size
-    val frameWords: Int get() = if (mixed) 2 * stride else stride
+    val frameWords: Int get() = stride * (if (vectors) 4 else if (mixed) 2 else 1)
     fun mapBytes(height: Int): Int = if (mixed) 2 * height else height
 
     /** The default operand register is its position above the locals. */
@@ -132,6 +135,8 @@ internal value class RegisterGlobal(val bits: Int) {
  * COPY_BACK packs source and destination in the last word. As with STEP the
  * local update precedes the poll, so the exit site belongs to the branch.
  * ACC_I32 and ACC_WIDE store the original numeric opcode above the left input.
+ * SIMD packs up to three 8-bit inputs in A. B is a subopcode or a memory displacement.
+ * The source PC identifies immutable literals, shuffle masks and lane immediates.
  * RETURN packs its arithmetic opcode above the input and an optional taken-edge result above it.
  * END's first input is zero on completion or the one-based index of an escaping branch.
  */
@@ -147,6 +152,8 @@ internal object RegisterOp {
     const val LOAD_TREE = 27
     const val ACC_I32 = 28
     const val ACC_WIDE = 29
+    const val V128_LOAD = 32
+    const val V128_STORE = 33
     const val REVERSE = 0x100 // on pairs, the inner result is the right input
     const val REVERSE_LAST = 1 shl 24 // in the optional final word of CHAIN_WIDE
     const val TREE_REVERSE_SECOND = 1 shl 22

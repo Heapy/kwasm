@@ -21,22 +21,23 @@ internal fun ScalarGraph.recordOperandTypes(module: Module, functionIndex: Int) 
         val start = map.operands.size - row.height
         for (i in 0 until row.height) {
             val type = checkNotNull(map.operands[start + i])
-            bytes[row.height + i] = type.scalarTag
+            bytes[row.height + i] = type.registerTag
         }
     }
 }
 
 /** Cross-check slot lowering against the validator before a checked build admits this plan. */
 internal fun RegisterPlan.verifyStackMaps(module: Module, functionIndex: Int) {
+    check(!vectors || mixed && !directCall)
     if (globalCount != 0) verifyGlobals(module)
     if (accumulatorTransfers != 0 || superinstructions != 0) verifyChains()
     val positions = sites.indices.map { row -> sourcePosition(functionIndex, scopes[row].body, sites[row].pc) }
     module.visitStackMaps(positions) { row, map ->
         if (row == 0) {
             check(map.locals.size == locals && map.locals.indices.all {
-                val tag = map.locals[it].scalarTag
+                val tag = map.locals[it].registerTag
                 if (retained != null && it in retained) !recursive && tag == Scalar.NONE
-                else tag != Scalar.NONE && (mixed || tag == Scalar.I32) && map.isInitialized(it)
+                else supports(tag) && map.isInitialized(it)
             }) { "invalid local slots for function $functionIndex" }
         }
         // A synthetic end row after an unconditional transfer can have a polymorphic stack.
@@ -55,7 +56,7 @@ internal fun RegisterPlan.verifyStackMaps(module: Module, functionIndex: Int) {
                 control.height == base + scope.base && control.isLoop == (scope.kind == ControlKind.Loop) &&
                 control.parameterCount == scope.parameters && control.resultCount == scope.results &&
                 control.labelTypes == (if (control.isLoop) scope.signature.params else scope.signature.results) &&
-                control.labelTypes.all { it.scalarTag != Scalar.NONE }
+                control.labelTypes.all { supports(it.registerTag) }
             ) { "invalid control at row $row of function $functionIndex" }
             pc = scope.enteredAt + 1
             scope = scope.parent ?: break
@@ -67,10 +68,11 @@ internal fun RegisterPlan.verifyStackMaps(module: Module, functionIndex: Int) {
         check(base >= 0 && site.height in 0..peak &&
             map.operands.size == base + site.height &&
             (base until map.operands.size).all {
-                val tag = map.operands[it]?.scalarTag ?: Scalar.NONE
-                tag != Scalar.NONE && (mixed || tag == Scalar.I32)
+                val tag = map.operands[it]?.registerTag ?: Scalar.NONE
+                supports(tag)
             }
         ) { "invalid operands at row $row of function $functionIndex" }
+        if (vectors) verifyVector(row, map)
         verifyTransfers(row, map, index, base)
         if (site.recovery < 0) {
             if (site.height != 0 && canPublish(row)) {
@@ -85,12 +87,54 @@ internal fun RegisterPlan.verifyStackMaps(module: Module, functionIndex: Int) {
                     "invalid recovery register at row $row, operand $i"
                 }
                 val type = checkNotNull(map.operands[base + i])
-                check(type.scalarTag == operandTag(site, i) && (reg >= locals || map.locals[reg] == type)) {
+                check(type.registerTag == operandTag(site, i) && (reg >= locals || map.locals[reg] == type)) {
                     "invalid recovery type at row $row, operand $i"
                 }
             }
         }
     }
+}
+
+private fun RegisterPlan.supports(tag: Byte): Boolean = when (tag) {
+    Scalar.I32 -> true
+    Scalar.I64, Scalar.F32, Scalar.F64 -> mixed
+    Scalar.V128 -> vectors
+    else -> false
+}
+
+private fun RegisterPlan.verifyVector(row: Int, map: InstructionState) {
+    val pos = row * RegisterOp.WIDTH
+    val codeWord = code[pos]
+    val op = codeWord and 255
+    if (op !in ScalarOp.SIMD..RegisterOp.V128_STORE) return
+    val site = sites[row]
+    val ins = scopes[row].body[site.pc] as Instr.Simd
+    val inputs = ins.operation.inputs
+    val memory = ins is Instr.Simd.Memory
+    val count = inputs.size + if (memory) 1 else 0
+    check(count <= site.height && site.after == site.offset + 1)
+    val dest = codeWord ushr RegisterOp.PAYLOAD_SHIFT
+    // A following local.set / local.tee can coalesce the result into that local.
+    check(dest < globalBase && (dest == locals + site.height - count ||
+        dest < locals && map.locals[dest] == ins.operation.result))
+    val slots = code[pos + 1]
+    check(slots ushr (8 * count) == 0)
+    for (i in 0 until count) {
+        val slot = (slots ushr (8 * i)) and 255
+        val type = if (!memory) inputs[i] else if (i == 0) ValType.I32 else inputs[i - 1]
+        check(map.operands[map.operands.size - count + i] == type)
+        check(slot < globalBase && (slot >= locals || map.locals[slot] == type))
+        if (memory) check(slot == operand(site, site.height - count + i))
+    }
+    val sub = ins.operation.subOpcode
+    if (ins is Instr.Simd.Memory) {
+        check(usesMemory && ins.memoryIndex == 0 && code[pos + 2].toULong() == ins.offset)
+        check(op == when (sub) {
+            0 -> RegisterOp.V128_LOAD
+            11 -> RegisterOp.V128_STORE
+            else -> ScalarOp.SIMD_MEMORY
+        })
+    } else check(op == ScalarOp.SIMD && code[pos + 2] == sub)
 }
 
 /** Global slots can only be accessed by copies of the corresponding source instruction. */
@@ -123,7 +167,7 @@ private fun RegisterPlan.verifyGlobals(module: Module) {
         val binding = global(i)
         check(seen[i] && distinct.add(binding.index) && writes[i] == binding.written)
         val type = module.globalType(binding.index)
-        check(type.type.scalarTag != Scalar.NONE && (mixed || type.type == ValType.I32))
+        check(supports(type.type.registerTag))
         if (binding.written) check(!directCall && type.mutability == Mutability.VAR)
     }
 }
@@ -281,6 +325,7 @@ private fun RegisterPlan.canPublish(row: Int): Boolean {
     val b = code[pos + 2]
     fun exits(target: Int) = target <= row || target >= sites.size
     return when (word and 255) {
+        ScalarOp.SIMD_MEMORY, RegisterOp.V128_LOAD, RegisterOp.V128_STORE,
         ScalarOp.CALL, ScalarOp.LOAD, ScalarOp.STORE, ScalarOp.CHECKED, RegisterOp.LOAD_TREE,
         in RegisterOp.PAIR_LOAD..RegisterOp.LOAD_WIDE -> true
         ScalarOp.END -> a != 0

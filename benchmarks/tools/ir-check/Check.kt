@@ -163,6 +163,8 @@ private class Scan(private val module: Module) {
             checkNotNull(common)
             check(plan.peak == common.peak && plan.locals == common.locals && plan.recursive == common.recursive)
             check(plan.signature == common.root.signature && plan.usesMemory == common.usesMemory && plan.mixed == common.mixed)
+            check(plan.vectors == common.domain.vectors && plan.vectors == lazy.vectors)
+            check(plan.frameWords == lazy.frameWords && (!plan.vectors || plan.frameWords == plan.stride * 4))
             val baseline = checkNotNull(variants[0])
             check(plan.peak == baseline.peak && plan.frameCost == baseline.frameCost && plan.signature == baseline.signature)
             check(plan.locals == baseline.locals && plan.usesMemory == baseline.usesMemory)

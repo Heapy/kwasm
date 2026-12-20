@@ -200,12 +200,14 @@ macOS ARM64 и симуляторе iOS ARM64. Не допускаются пр�
   типы аргументов блоков, константы, последние чтения и обе ветви перехода. Проверить совпадение графов с
   кэшем и без него через [ir-check](benchmarks/tools/ir-check/Check.kt). Не переносить эффекты и ловушки
   через границы инструкций.
-- [ ] **21. Провести вектор через [кодирование](wasm-core/src/io/heapy/kwasm/ir/RegisterEncoding.kt) и [регистровую VM](wasm-core/src/wasm/core/RegisterExecution.kt).**
+- [x] **21. Провести вектор через [кодирование](wasm-core/src/io/heapy/kwasm/ir/RegisterEncoding.kt) и [регистровую VM](wasm-core/src/wasm/core/RegisterExecution.kt).**
   Начать с цикла на основе примера 05. Учесть обе 64-битные половины в рабочей памяти,
   [бюджете плана](wasm-core/src/wasm/core/RegisterSpecializer.kt) и
   [картах восстановления](wasm-core/src/io/heapy/kwasm/ir/RegisterStackMaps.kt). Проверить вход в VM по
   счётчикам, выход к исходному PC и повторный вход после восстановления. Проверить ловушку, исчерпание
   бюджета и каждый префикс топлива с `-Pkwasm.validatedStackChecks=true`.
+  [Тесты VM](wasm-core/test/wasm/core/VectorRegisterTest.kt) проверяют 256 операций и 54 префикса.
+  В 482 SIMD-модулях из команд `module` проверены 1 724 графа и 1 654 плана на JVM и macOS ARM64.
 - [ ] **22. Добавить векторные [суперинструкции](wasm-core/src/io/heapy/kwasm/ir/RegisterChains.kt).**
   Начать с загрузки и единственного потребителя. Проверить последнее чтение значения SSA и совпадение
   слота. Запретить вход в середину группы и пересечение точки проверки. При сбое воспроизвести точный PC

@@ -176,6 +176,13 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         objects?.set(index, null)
     }
 
+    fun isVector(index: Int): Boolean = tags[index] == V128
+
+    fun setV128(index: Int, low: Long, high: Long) {
+        if (CHECK_VALIDATED_TYPED_STACK_TAGS) checkVector(index)
+        setVector(index, low, high)
+    }
+
     fun vectorLow(index: Int): Long {
         if (CHECK_VALIDATED_TYPED_STACK_TAGS) checkVector(index)
         return bits[index]

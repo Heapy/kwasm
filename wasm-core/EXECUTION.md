@@ -60,7 +60,7 @@ suspension and mutable execution state on the runtime side of this boundary.
    returns and renew the countdown at the last call. A pending signal or a
    short fuel slice keeps the original frames and checkpoints.
 6. [Scalar lowering](src/io/heapy/kwasm/ir/ScalarLowering.kt) builds a
-   bounded [graph](src/io/heapy/kwasm/ir/ScalarGraph.kt) for scalar numeric
+   bounded [graph](src/io/heapy/kwasm/ir/ScalarGraph.kt) for numeric and vector
    functions and isolated loops. The common passes produce SSA definitions,
    source positions, physical aliases and last uses. The register backend
    consumes this graph and discards it after encoding. The backend decides
@@ -69,8 +69,9 @@ suspension and mutable execution state on the runtime side of this boundary.
    [Admission](src/wasm/core/RegisterSpecializer.kt) charges code, source
    positions and the largest shared scratch space to the store. Custom costs
    and listeners keep execution in the interpreter. With NaN canonicalization
-   enabled, integer-only regions still run in registers. A floating-point
-   operand in the source forces fallback even when folding would erase it.
+   enabled, a scalar floating-point operand forces fallback even when
+   folding would erase it. Vector arithmetic uses the same canonicalization
+   and deterministic Relaxed SIMD kernels as the interpreter.
 
 ## SSA and register execution
 
@@ -79,6 +80,13 @@ and passes the live frame prefix as block arguments. Forward edges keep a name
 only when all preceding definitions agree. Loop headers give fresh names to
 arguments and locals written on any path back to the header. Other locals
 keep their incoming definitions.
+
+A single SSA name and one validated slot identify all 128 bits of a vector.
+Resolve up to three input names and registers before binding the output.
+The instruction at the source PC owns the immutable literal, shuffle mask,
+lane or memory descriptor. Preserve a potentially faulting load even when
+its result is dead. Its recovery map names the original operands, including
+any aliases to locals.
 
 A stack operand may share a local's register until that local changes. Keep
 the original read if both versions are live. Reuse an arithmetic expression
@@ -129,14 +137,16 @@ branch or recovery map can observe that accumulator. See the
 [four build variants](../benchmarks/REGISTER_STUDY.md).
 
 The [VM](src/wasm/core/RegisterExecution.kt) keeps low words in one bank and
-adds a high bank for mixed `i32`, `i64`, `f32` and `f64` programs. Guest
-limits use the original operand peak even if allocation removed every
+adds a high bank for mixed `i32`, `i64`, `f32` and `f64` programs. Vector
+plans reserve two additional banks per frame. The store charges all four
+before allocating scratch. Moves, branch arguments, returns and publication
+carry both halves. Guest limits use the original operand peak even if allocation removed every
 temporary. A single function result returns in register zero. Multiple results
 follow the locals. An isolated loop takes its parameters and returns its
 results above the locals, writes locals back and leaves the outer stack
-prefix untouched. A plan may skip reference and vector locals that only
-the interpreter touches. Those slots stay in the guest frame, including
-on a slow exit. Self-calls require scalar locals and a single result.
+prefix untouched. A plan may skip reference locals that only the interpreter
+touches. Those slots stay in the guest frame, including on a slow exit.
+Self-calls require numeric or vector locals and a single result.
 They share a bounded stack of return PCs and result registers.
 
 For numeric globals, the encoder assigns a slot after the loop constants
