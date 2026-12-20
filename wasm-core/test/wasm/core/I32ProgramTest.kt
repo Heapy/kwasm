@@ -36,10 +36,10 @@ import kotlinx.coroutines.withTimeout
 
 class I32ProgramTest {
     @Test
-    fun fuelAndUnsupportedInstructionsKeepOrdinarySemantics(): Unit = runBlocking {
+    fun shortFuelSliceSkipsPlanningAndDivisionReplaysTheExactTrap(): Unit = runBlocking {
         val metered = instance(recursive(), StoreConfig(fuelEnabled = true, initialFuel = 3))
         assertEquals(TrapKind.OUT_OF_FUEL, assertFailsWith<OutOfFuel> { metered.invokeI32(3, 0) }.kind)
-        assertEquals(0, metered.store.code.i32.usedWords)
+        assertEquals(0, metered.store.code.registers.usedWords)
         val division = instance(
             module(
                 parameters = 1,
@@ -48,7 +48,7 @@ class I32ProgramTest {
         )
         assertEquals(listOf(Value.I32(5)), division.invokeI32(2))
         assertEquals(TrapKind.INTEGER_DIVIDE_BY_ZERO, assertFailsWith<ExecutionTrap> { division.invokeI32(0) }.kind)
-        assertEquals(0, division.store.code.i32.usedWords)
+        assertEquals(1, division.store.code.registers.programs)
     }
 
     @Test
@@ -104,7 +104,7 @@ class I32ProgramTest {
             assertTrue(iterations > 0)
             val expected = listOf(Value.I32(10 + iterations + 1))
             assertEquals(expected, invocation.await())
-            assertTrue(store.code.i32.usedWords > 0)
+            assertTrue(store.code.registers.usedWords > 0)
             val restored = instance(module)
             restored.store.restoreSnapshotState(restored, snapshot)
             restored.memories.single().storeByte(0, 1)
@@ -118,7 +118,7 @@ class I32ProgramTest {
         assertFailsWith<TimeoutCancellationException> {
             withTimeout(100) { fast.invokeI32() }
         }
-        assertTrue(fast.store.code.i32.usedWords > 0)
+        assertTrue(fast.store.code.registers.usedWords > 0)
         assertTrue(fast.store.poisoned)
         assertFailsWith<PoisonedStoreException> { fast.invokeI32() }
     }
@@ -180,7 +180,7 @@ class I32ProgramTest {
                         "countdown for case $case, $config",
                     )
                 }
-                assertTrue(guest.store.code.i32.usedWords > 0)
+                assertTrue(guest.store.code.registers.usedWords > 0)
             }
         }
     }

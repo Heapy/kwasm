@@ -20,12 +20,25 @@ val validatedStackChecks: Provider<Boolean> =
         .map(String::toBooleanStrict)
         .orElse(false)
 
+// Schedule C selects superinstructions without an accumulator. See benchmarks/REGISTER_STUDY.md.
+val registerVariant = providers.gradleProperty("kwasm.registerVariant").orElse("C")
+
+val sharedRegisterDispatch = registerVariant.map { it == "shared" }
+
 val generateValidatedStackChecks = tasks.register("generateValidatedStackChecks") {
     val enabled = validatedStackChecks
+    val variant = registerVariant
     val outputDirectory = layout.buildDirectory.dir("generated/validatedStackChecks/kotlin")
     inputs.property("enabled", enabled)
+    inputs.property("registerVariant", variant)
     outputs.dir(outputDirectory)
     doLast {
+        val mode = variant.get()
+        require(mode in listOf("A", "B", "C", "D", "shared")) {
+            "kwasm.registerVariant must be A, B, C, D or shared"
+        }
+        // Only the shared benchmark build chooses the schedule at runtime.
+        val handlers = if (mode == "shared") "D" else mode
         val file = outputDirectory.get()
             .file("io/heapy/kwasm/ValidatedStackChecks.kt")
             .asFile
@@ -35,8 +48,18 @@ val generateValidatedStackChecks = tasks.register("generateValidatedStackChecks"
             package io.heapy.kwasm
 
             internal const val CHECK_VALIDATED_TYPED_STACK_TAGS: Boolean = ${enabled.get()}
+            internal const val HAS_REGISTER_ACCUMULATOR: Boolean = ${handlers == "B" || handlers == "D"}
+            internal const val HAS_REGISTER_SUPERINSTRUCTIONS: Boolean = ${handlers == "C" || handlers == "D"}
             """.trimIndent() + "\n",
         )
+        if (mode != "shared") {
+            file.appendText(
+                """
+                internal const val USE_REGISTER_ACCUMULATOR: Boolean = HAS_REGISTER_ACCUMULATOR
+                internal const val USE_REGISTER_SUPERINSTRUCTIONS: Boolean = HAS_REGISTER_SUPERINSTRUCTIONS
+                """.trimIndent() + "\n",
+            )
+        }
     }
 }
 
@@ -87,6 +110,12 @@ kotlin {
             "macosArm64Main",
         ).forEach { sourceSetName ->
             getByName(sourceSetName).kotlin.srcDir("src@native")
+        }
+        if (sharedRegisterDispatch.get()) {
+            commonMain { kotlin.srcDir("study") }
+            jvmMain { kotlin.srcDir("study@jvmAndAndroid") }
+            androidMain { kotlin.srcDir("study@jvmAndAndroid") }
+            nativeMain { kotlin.srcDir("study@native") }
         }
         commonTest {
             kotlin.srcDir("test")

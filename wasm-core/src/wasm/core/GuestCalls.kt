@@ -70,6 +70,8 @@ private fun Instance.pushGuestCall(
     if (arguments == null && !tail) {
         val short = plan.inlinePlan
         if (short != null && results == short.results && tryInlineCall(short, base, parameters, declared)) return
+        val program = plan.registers
+        if (program != null && program.tryDirectCall(this, base)) return
     }
 
     val localsBase = stack.locals.size

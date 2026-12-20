@@ -6,8 +6,8 @@ import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.Fusion
-import io.heapy.kwasm.ir.I32Plan
 import io.heapy.kwasm.ir.InlinePlan
+import io.heapy.kwasm.ir.RegisterPlan
 import io.heapy.kwasm.ir.inlinePlan
 
 /** Counts and primitive array payload sizes. All caches are local to one [Store]. */
@@ -17,10 +17,13 @@ public data class CodeCacheStats(
     public val fusionBytes: Int,
     public val irBodies: Int,
     public val irBytes: Int,
-    public val i32Candidates: Int,
-    public val i32Programs: Int,
-    public val i32CodeBytes: Int,
-    public val i32ScratchBytes: Int,
+    public val registerCandidates: Int,
+    public val registerPrograms: Int,
+    public val registerCodeBytes: Int,
+    public val registerSiteBytes: Int,
+    public val registerScratchBytes: Int,
+    public val registerAccumulatorTransfers: Int,
+    public val registerSuperinstructions: Int,
 )
 
 /** Store-local decisions. Ineligible bodies need no extra cache entries. */
@@ -28,8 +31,8 @@ internal class BodyPlan(val id: BodyId?, val ir: ExecutableBody?, val inlinePlan
     // A failed early-return guard can still leave a long suffix to interpret.
     val fusions: ByteArray? = if (ir == null || inlinePlan != null && inlinePlan.cost >= ir.size) null
     else Fusion.plan(ir, USE_TWO_SLOT_I32_EXPRESSION_PLAN)
-    var checkedI32 = false
-    var i32: I32Plan? = null
+    var checkedRegisters = false
+    var registers: RegisterPlan? = null
 }
 
 internal class IrBudget(
@@ -75,7 +78,7 @@ internal class ExecutionCode(
         maxInstructions = MAX_IR_INSTRUCTIONS_PER_STORE,
         maxBodies = MAX_IR_BODIES_PER_STORE,
     )
-    val i32 = I32Specializer()
+    val registers = RegisterSpecializer()
     val expressionScratch = IntArray(Fusion.MAX_DEPTH)
 
     // The usual single module needs one reference lookup per level and no hash entries.
@@ -98,10 +101,13 @@ internal class ExecutionCode(
         fusionBytes = fusionBytes,
         irBodies = irBodies,
         irBytes = irInstructions * Long.SIZE_BYTES,
-        i32Candidates = i32.attempts,
-        i32Programs = i32.programs,
-        i32CodeBytes = i32.codeWords * Int.SIZE_BYTES,
-        i32ScratchBytes = i32.scratchWords * Int.SIZE_BYTES,
+        registerCandidates = registers.attempts,
+        registerPrograms = registers.programs,
+        registerCodeBytes = registers.codeWords * Int.SIZE_BYTES,
+        registerSiteBytes = registers.siteWords * Int.SIZE_BYTES,
+        registerScratchBytes = registers.scratchWords * Int.SIZE_BYTES,
+        registerAccumulatorTransfers = registers.accumulatorTransfers,
+        registerSuperinstructions = registers.superinstructions,
     )
 
     fun planFor(body: List<Instr>, module: Module? = null): BodyPlan {

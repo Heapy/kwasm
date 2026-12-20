@@ -18,8 +18,14 @@ internal fun branch(store: Store, frame: GuestCallFrame, depth: Int): Boolean {
     // A loop branch supplies the next iteration's parameters. All other labels take results.
     store.stack.values.retainTopAt(target.stackBase, target.labelArity)
     target.pc = 0
-    return store.config.checkpointMode == CheckpointMode.Enabled &&
+    if (store.config.checkpointMode == CheckpointMode.Enabled &&
         store.pollCheckpoint(beforeInstruction = false)
+    ) return true
+    if (target.retryRegisters) {
+        target.retryRegisters = false
+        Interpreter.resumeLoop(store, frame, target)
+    }
+    return false
 }
 
 internal fun finishControl(store: Store, frame: GuestCallFrame, control: GuestControlFrame) {

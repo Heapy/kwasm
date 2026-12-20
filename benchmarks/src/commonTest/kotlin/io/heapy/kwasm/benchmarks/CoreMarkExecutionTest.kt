@@ -26,13 +26,11 @@ class CoreMarkExecutionTest {
         val expected = run(module, export, scalar)
         assertTrue(steps > 0)
         assertEquals(steps, expected.charged)
+        assertEquals(0, expected.programs)
         for (config in listOf(metered, StoreConfig())) {
             val actual = run(module, export, config)
-            if (config.fuelEnabled) {
-                assertEquals(steps, actual.charged)
-            } else {
-                assertTrue(actual.programs > 0, "CoreMark must exercise i32 slot code")
-            }
+            assertTrue(actual.programs > 0, "CoreMark must exercise register code")
+            if (config.fuelEnabled) assertEquals(steps, actual.charged)
             assertTrue(
                 expected.memory.contentEquals(actual.memory),
                 "CoreMark memory differs, metered=" + config.fuelEnabled,
@@ -49,7 +47,7 @@ class CoreMarkExecutionTest {
             val score = (instance.invoke(export).single() as Value.F32).v
             CoreMarkFixture.requireValidScore(score)
             val memory = checkNotNull(instance.exportedMemory("memory"))
-            return Result(memory.borrowBytes(), config.initialFuel - store.fuel, store.codeCacheStats().i32Programs)
+            return Result(memory.borrowBytes(), config.initialFuel - store.fuel, store.codeCacheStats().registerPrograms)
         } finally {
             store.cancel()
         }

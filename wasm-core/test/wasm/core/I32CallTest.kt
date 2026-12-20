@@ -23,8 +23,9 @@ import io.heapy.kwasm.binary.Instr.LocalGet
 import io.heapy.kwasm.binary.Instr.LocalSet
 import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Numeric
+import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.ir.planI32Body
+import io.heapy.kwasm.ir.planRegisterBody
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -35,6 +36,9 @@ class I32CallTest {
     @Test
     fun aRecursiveBinaryReturnUsesOneRowAndKeepsItsInstructionCost(): Unit = runBlocking {
         val recurse = listOf(LocalGet(0), I32Const(1), Numeric(0x6b), Call(0))
+        fun Module.basicPlan() = checkNotNull(planRegisterBody(
+            0, functions.single().body, ControlKind.Function, null, false,
+        ))
         fun recursiveResult(ending: List<Instr>) = module(
             parameters = 1,
             locals = 1,
@@ -54,8 +58,12 @@ class I32CallTest {
             val implicit = instance(recursiveResult(calculation))
             val explicit = instance(module)
             assertEquals(implicit.invokeI32(7), explicit.invokeI32(7))
-            assertTrue(explicit.store.code.i32.usedWords > 0)
-            assertEquals(implicit.store.code.i32.usedWords, explicit.store.code.i32.usedWords)
+            assertTrue(explicit.store.code.registers.usedWords > 0)
+            // Compare the return fusion in isolation. Pairing can also shorten the implicit form.
+            val referencePlan = implicit.module.basicPlan()
+            val fusedPlan = module.basicPlan()
+            assertEquals(referencePlan.code.size, fusedPlan.code.size)
+            assertEquals(referencePlan.frameWords, fusedPlan.frameWords)
             for (interval in listOf(1, 13, 37, 127, 16384)) {
                 val reference = instance(module, observed.copy(checkpointInterval = interval))
                 val fast = instance(module, StoreConfig(checkpointInterval = interval))
@@ -102,7 +110,7 @@ class I32CallTest {
                     assertEquals(expected, fast.invokeI32(n, 4, -7))
                     assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
                 }
-                if (interval == 16384) assertTrue(fast.store.code.i32.usedWords > 0)
+                if (interval == 16384) assertTrue(fast.store.code.registers.usedWords > 0)
             }
             val limits = ExecutionLimits(maxFrames = 5)
             val reference = instance(module, observed.copy(limits = limits))
@@ -126,7 +134,7 @@ class I32CallTest {
             val fast = instance(module, StoreConfig(checkpointInterval = interval))
             assertEquals(expected, fast.invokeI32(7, 5), "interval=$interval")
             assertEquals(listOf(Value.I32(42)), fast.invokeI32(0, 42))
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
         }
         // The plan uses bounded scratch space. Crossing its limit must still
         // allow a well-formed call deeper than that bounded chain.
@@ -159,7 +167,7 @@ class I32CallTest {
             val frame = store.stack.acquireFrame(guest, 0, module.functionType(0), 0, 1, 0, root)
             store.stack.frames.addLast(frame)
             store.stack.locals.addLastI32(7)
-            val program = checkNotNull(store.code.i32.plan(frame, root))
+            val program = checkNotNull(store.code.registers.plan(frame, root))
             val pause = store.requestPause()
             val before = store.meter.remaining
             assertEquals(false, program.execute(store, frame))
@@ -180,14 +188,14 @@ class I32CallTest {
             ),
         ))
         val body = module.functions.single().body
-        val cost = checkNotNull(module.planI32Body(0, body, ControlKind.Function, null, false)).frameCost
+        val cost = checkNotNull(module.planRegisterBody(0, body, ControlKind.Function, null, false)).frameCost
         // Admit the root and one child. The grandchild must start in ordinary VM state.
         val config = StoreConfig(checkpointInterval = 2 * cost + 1)
         val guest = instance(module, config)
         guest.prepareCall(0, tail = false, arguments = listOf(Value.I32(7)))
         val store = guest.store
         val frame = store.stack.frames.last()
-        val program = checkNotNull(store.code.i32.plan(frame, frame.controls.last()))
+        val program = checkNotNull(store.code.registers.plan(frame, frame.controls.last()))
         assertEquals(false, program.execute(store, frame))
 
         val state = RuntimeStoreSnapshot(
@@ -240,7 +248,7 @@ class I32CallTest {
                 if (mode == CheckpointMode.Enabled) {
                     assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
                 }
-                assertTrue(fast.store.code.i32.usedWords > 0)
+                assertTrue(fast.store.code.registers.usedWords > 0)
             }
         }
     }
@@ -276,7 +284,7 @@ class I32CallTest {
         val trap = assertFailsWith<ExecutionTrap> { fast.invokeI32(4, -5) }
         assertEquals(expected.guestStack, trap.guestStack)
         assertEquals(expected.message, trap.message)
-        assertTrue(fast.store.code.i32.usedWords > 0)
+        assertTrue(fast.store.code.registers.usedWords > 0)
         assertEquals(listOf(Value.I32(0)), fast.invokeI32(0, 0))
     }
 
@@ -302,7 +310,7 @@ class I32CallTest {
         }
         val fast = instance(module)
         assertEquals(listOf(Value.I32(117)), fast.invokeI32(17))
-        assertTrue(fast.store.code.i32.usedWords > 0)
+        assertTrue(fast.store.code.registers.usedWords > 0)
         for (limit in listOf(ExecutionLimits(maxFrames = 5), ExecutionLimits(maxValueStackSlots = 7))) {
             val ordinary = instance(module, observed.copy(limits = limit))
             val restricted = instance(module, StoreConfig(limits = limit))
@@ -334,7 +342,7 @@ class I32CallTest {
                     assertEquals(listOf(Value.I32(n - 99)), reference.invokeI32(n))
                     assertEquals(reference.invokeI32(n), candidate.invokeI32(n))
                 }
-                assertEquals(locals == 125, candidate.store.code.i32.usedWords > 0)
+                assertEquals(locals == 125, candidate.store.code.registers.usedWords > 0)
             }
         }
     }
@@ -379,7 +387,7 @@ class I32CallTest {
                 val actual = assertFailsWith<ExecutionTrap> { fast.invokeI32(3, 1) }
                 assertEquals(expected.kind, actual.kind)
                 assertEquals(expected.guestStack, actual.guestStack)
-                assertTrue(fast.store.code.i32.usedWords > 0)
+                assertTrue(fast.store.code.registers.usedWords > 0)
                 assertEquals(0, fast.store.stack.locals.size)
                 assertEquals(listOf(Value.I32(6)), fast.invokeI32(2, 1))
             }

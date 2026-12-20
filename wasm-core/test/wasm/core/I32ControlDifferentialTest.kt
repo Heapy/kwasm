@@ -35,6 +35,101 @@ class I32ControlDifferentialTest {
     fun boundedProgramsMatchTheScalarDispatcher(): Unit = runBlocking {
         checkI32Programs(0 until 128)
     }
+
+    @Test
+    fun loopArgumentsAndLiveAliasesMatchSingleStepping(): Unit = runBlocking {
+        checkI32Joins(0 until 64)
+    }
+}
+
+/** Four mutable locals and a fifth, strictly decreasing loop counter. Every edge carries two results. */
+internal suspend fun checkI32Joins(seeds: IntRange) {
+    val scalar = StoreConfig(fuelEnabled = true, initialFuel = 10_000, instructionCosts = InstructionCostTable { 1L })
+    for (seed in seeds) {
+        val random = Random(seed)
+        val module = random.loopWithArguments()
+        val arguments = List(4) { Value.I32(random.nextInt()) } + Value.I32(random.nextInt(1, 6))
+        val reference = I32Fixtures.instance(module, scalar)
+        val expected = reference.invokeFunction(0, arguments)
+        val metered = I32Fixtures.instance(module, scalar.copy(instructionCosts = null))
+        assertEquals(expected, metered.invokeFunction(0, arguments), "seed=$seed")
+        assertEquals(reference.store.fuel, metered.store.fuel, "seed=$seed")
+        val ordinary = I32Fixtures.instance(module, I32Fixtures.observed)
+        assertEquals(expected, ordinary.invokeFunction(0, arguments), "seed=$seed")
+        for (mode in CheckpointMode.entries) {
+            val guest = I32Fixtures.instance(module, StoreConfig(checkpointMode = mode))
+            val context = "seed=$seed mode=$mode"
+            assertEquals(expected, guest.invokeFunction(0, arguments), context)
+            assertEquals(1, guest.store.code.registers.programs, context)
+            if (mode == CheckpointMode.Enabled) {
+                assertEquals(ordinary.store.meter.remaining, guest.store.meter.remaining, context)
+            }
+        }
+    }
+}
+
+private fun Random.loopWithArguments(): Module {
+    fun read() = LocalGet(nextInt(4))
+    fun input() = if (nextBoolean()) read() else I32Const(nextInt())
+    fun op() = Numeric(if (nextBoolean()) nextInt(0x6a, 0x6d) else nextInt(0x71, 0x79))
+    val single = BlockType.Single(ValType.I32)
+    val prefix = nextBoolean()
+    val loop = buildList {
+        add(LocalSet(1))
+        add(LocalSet(0))
+        // The extra values below the two results are discarded by a taken branch.
+        repeat(nextInt(4)) { add(read()) }
+        val count = nextInt(3, 10)
+        repeat(count) {
+            when (nextInt(5)) {
+                0 -> add(Block(single, listOf(read(), input(), read(), BrIf(0), op())))
+                1 -> {
+                    add(read())
+                    add(If(single, listOf(input(), LocalTee(nextInt(4))), listOf(input())))
+                }
+                2 -> {
+                    add(input())
+                    add(input())
+                    add(read())
+                    add(if (nextBoolean()) Instr.Select else Instr.SelectT(listOf(ValType.I32)))
+                }
+                3 -> {
+                    add(input())
+                    add(Numeric(nextInt(0x67, 0x6a)))
+                }
+                else -> add(read())
+            }
+            if (nextBoolean()) add(LocalTee(nextInt(4)))
+            if (nextBoolean()) {
+                add(input())
+                add(LocalSet(nextInt(4)))
+            }
+        }
+        repeat(count - 2) {
+            add(op())
+            if (nextBoolean()) add(LocalTee(nextInt(4)))
+        }
+        add(LocalGet(4))
+        add(I32Const(1))
+        add(Numeric(0x6b))
+        add(LocalTee(4))
+        if (nextBoolean()) add(BrTable(intArrayOf(1), 0)) else {
+            add(BrIf(0))
+            add(Br(1))
+        }
+    }
+    return validatedModule {
+        val pair = listOf(ValType.I32, ValType.I32)
+        types += FuncType(List(5) { ValType.I32 }, pair)
+        types += FuncType(pair, pair)
+        functions += Function(0, emptyList(), buildList {
+            if (prefix) add(LocalGet(3))
+            add(LocalGet(0))
+            add(LocalGet(1))
+            add(Loop(BlockType.TypeIndex(1), loop))
+            if (prefix) add(Numeric(0x6a))
+        })
+    }
 }
 
 /**
@@ -68,18 +163,22 @@ internal suspend fun checkI32Programs(seeds: IntRange) {
         )
         val scalar = Instance(Store(scalarConfig), module, ResolvedImports())
         val expected = scalar.outcome(depth)
-        assertEquals(0, scalar.store.code.i32.usedWords, context)
+        assertEquals(0, scalar.store.code.registers.usedWords, context)
         val memory = scalar.memories.single().load(0, 64)
-        // The listener disables the integer plan without changing fuel accounting.
+        val metered = Instance(Store(scalarConfig.copy(instructionCosts = null)), module, ResolvedImports())
+        assertEquals(expected, metered.outcome(depth), "$context metered")
+        assertEquals(scalar.store.fuel, metered.store.fuel, context)
+        assertContentEquals(memory, metered.memories.single().load(0, 64), context)
+        // The listener disables the register plan without changing checkpoint intervals.
         val observed = Instance(Store(config.copy(listener = object : ExecutionListener {})), module, ResolvedImports())
         assertEquals(expected, observed.outcome(depth), context)
         assertContentEquals(memory, observed.memories.single().load(0, 64), context)
-        assertEquals(0, observed.store.code.i32.usedWords, context)
+        assertEquals(0, observed.store.code.registers.usedWords, context)
         for (mode in CheckpointMode.entries) {
             val guest = Instance(Store(config.copy(checkpointMode = mode)), module, ResolvedImports())
             assertEquals(expected, guest.outcome(depth), "$context mode=$mode")
             assertContentEquals(memory, guest.memories.single().load(0, 64), "$context mode=$mode")
-            assertTrue(guest.store.code.i32.usedWords > 0, "missing plan for $context")
+            assertTrue(guest.store.code.registers.usedWords > 0, "missing plan for $context")
             if (mode == CheckpointMode.Enabled) {
                 assertEquals(observed.store.meter.remaining, guest.store.meter.remaining, context)
             }
@@ -95,7 +194,7 @@ private data class Outcome(
 
 private suspend fun Instance.outcome(depth: Int): Outcome = try {
     Outcome(values = invoke("run", listOf(Value.I32(depth))))
-} catch (trap: ExecutionTrap) {
+} catch (trap: WasmTrap) {
     Outcome(trap = trap.kind, trace = trap.guestStack)
 }
 

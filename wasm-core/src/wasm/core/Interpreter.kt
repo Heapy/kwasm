@@ -14,6 +14,7 @@ import io.heapy.kwasm.ir.operation
  * are heap data owned by [Store]. Guest calls never recurse on the host stack.
  */
 internal object Interpreter {
+    private const val MIN_REGISTER_LOOP_SIZE = 5
     private enum class DispatchExit { Redispatch, Source, HostImport, BeforeInstruction, AfterInstruction }
 
     /** Suspension stays outside the IR loop, including for dynamically resolved host calls. */
@@ -29,7 +30,7 @@ internal object Interpreter {
                 continue
             }
             if (!customCosts) {
-                if (control.pc == 0 && control.kind == ControlKind.Function && runI32Entry(store, frame, control)) {
+                if (control.pc == 0 && control.kind == ControlKind.Function && runRegisterEntry(store, frame, control)) {
                     continue
                 }
                 var paid = false
@@ -80,16 +81,37 @@ internal object Interpreter {
         frames.lastOrNull() !== frame || frame.controls.lastOrNull() !== control
 
     /** On a side exit the slot program may have reconstructed a nested frame or control. */
-    private fun runI32Entry(store: Store, frame: GuestCallFrame, control: GuestControlFrame): Boolean {
-        if (store.config.fuelEnabled || store.config.listener != null || store.stack.values.size != control.stackBase) {
+    private fun runRegisterEntry(
+        store: Store,
+        frame: GuestCallFrame,
+        control: GuestControlFrame,
+        loopType: BlockType = BlockType.Empty,
+    ): Boolean {
+        if (store.meter.costs != null || store.config.listener != null ||
+            store.stack.values.size != control.stackBase + control.parameterCount
+        ) {
             return false
         }
-        val program = store.code.i32.plan(frame, control) ?: return false
+        // Avoid compiling during a short fuel slice. An existing guarded prefix may
+        // cost less than the whole body, so let execute check its exact bound.
+        if (store.config.fuelEnabled && store.meter.remaining <= control.body.size &&
+            !control.bodyPlan.checkedRegisters
+        ) return false
+        val program = store.code.registers.plan(frame, control, loopType) ?: return false
         if (program.execute(store, frame)) {
             finishControl(store, frame, control)
             return true
         }
         return store.stack.left(frame, control)
+    }
+
+    /** Rejoin only after the branch has selected its label arguments and completed its poll. */
+    internal fun resumeLoop(store: Store, frame: GuestCallFrame, target: GuestControlFrame) {
+        if (target.body.size < MIN_REGISTER_LOOP_SIZE) return
+        val parent = frame.controls[frame.controls.lastIndex - 1]
+        val loop = parent.body[parent.pc - 1] as Loop
+        check(loop.body === target.body)
+        runRegisterEntry(store, frame, target, loop.blockType)
     }
 
     private fun runChecked(
@@ -402,10 +424,9 @@ internal object Interpreter {
                 exceptionHandler = exceptionHandler,
             ),
         )
-        // Try a self-contained loop once when entering it. A backedge
-        // inside a larger unsupported loop should not retry the planner.
-        if (kind == ControlKind.Loop && parameterCount == 0 && resultCount == 0 && body.size >= 5) {
-            runI32Entry(frame.instance.store, frame, frame.controls.last())
+        // Consider an isolated loop on entry and once more after a suspension.
+        if (kind == ControlKind.Loop && body.size >= MIN_REGISTER_LOOP_SIZE) {
+            runRegisterEntry(frame.instance.store, frame, frame.controls.last(), blockType)
         }
     }
 

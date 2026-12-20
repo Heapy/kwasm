@@ -347,6 +347,7 @@ public class Store(
         requireNotRunning()
         requireRestoredInstance(instance)
         hostCalls.beginResume()
+        if (config.listener == null && meter.costs == null) stack.markResumedLoops()
         running = true
         observeInvocationCancellation(callerJob)
         restoredInstance = null
@@ -492,6 +493,7 @@ public class Store(
         if (!beforeInstruction) meter.renew()
         pauseIfRequested()
         if (beforeInstruction) meter.renew(beforeInstruction = true)
+        if (config.listener == null && meter.costs == null) stack.markResumedLoops()
     }
 
     // The guest already paid for the call. A new pause before replay must

@@ -71,6 +71,7 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
         control.exceptionHandler = exceptionHandler
         control.caughtException = caughtException
         control.bodyPlan = bodyPlan
+        control.retryRegisters = false
         return control
     }
 
@@ -136,6 +137,18 @@ internal class ExecutionStack(private val limits: ExecutionLimits, private val c
             control.caughtException = null
             control.bodyPlan = EMPTY_BODY_PLAN
             reusableControls.addLast(control)
+        }
+    }
+
+    /** Each enclosing loop gets its own chance, even if an inner loop cannot be lowered. */
+    fun markResumedLoops() {
+        val frame = frames.lastOrNull() ?: return
+        val controls = frame.controls
+        for (i in 1 until controls.size) {
+            val control = controls[i]
+            if (control.kind == ControlKind.Loop && control.bodyPlan !== EMPTY_BODY_PLAN) {
+                control.retryRegisters = true
+            }
         }
     }
 

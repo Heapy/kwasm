@@ -7,6 +7,7 @@ import io.heapy.kwasm.I32Fixtures.observed
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.Function
+import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.Block
 import io.heapy.kwasm.binary.Instr.Br
@@ -20,7 +21,7 @@ import io.heapy.kwasm.binary.Instr.LocalTee
 import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.ir.I32Op
+import io.heapy.kwasm.ir.RegisterOp
 import io.heapy.kwasm.ir.branchTarget
 import io.heapy.kwasm.ir.sourcePosition
 import io.heapy.kwasm.ir.visitStackMaps
@@ -31,6 +32,35 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class I32BranchTest {
+    @Test
+    fun reversingALiteralComparisonStillPublishesTheOriginalStackAtTheBackedge() {
+        val loop = Loop(BlockType.Empty, listOf(
+            LocalGet(0), I32Const(1), Numeric(0x6b), LocalSet(0),
+            I32Const(0), LocalGet(0), Numeric(0x48), BrIf(0),
+        ))
+        val guest = instance(
+            module(parameters = 1, body = listOf(loop, LocalGet(0))),
+            StoreConfig(fuelEnabled = true, initialFuel = 1_000, checkpointInterval = 100),
+        )
+        val store = guest.store
+        guest.prepareCall(0, tail = false, arguments = listOf(Value.I32(3)))
+        val frame = store.stack.frames.last()
+        val plan = checkNotNull(store.code.registers.plan(frame, frame.controls.last()))
+        val before = store.meter.remaining
+        val pause = store.requestPause()
+        try {
+            assertEquals(false, plan.execute(store, frame))
+            assertEquals(5, frame.controls.last().pc)
+            assertEquals(listOf(Value.I32(0)), store.stack.values.toList())
+            assertEquals(2, store.stack.locals.getI32(frame.localsBase))
+            assertEquals(before - 6, store.meter.remaining)
+            assertEquals(994L, store.fuel)
+        } finally {
+            pause.resume()
+            store.cancel()
+        }
+    }
+
     @Test
     fun aTableCanJumpBackToTheLoopOrForwardToItsExit(): Unit = runBlocking {
         val loop = Loop(BlockType.Empty, listOf(
@@ -47,7 +77,7 @@ class I32BranchTest {
             }
             guest.prepareCall(0, tail = false, arguments = listOf(Value.I32(4)))
             val frame = store.stack.frames.last()
-            val plan = checkNotNull(store.code.i32.plan(frame, frame.controls.last()))
+            val plan = checkNotNull(store.code.registers.plan(frame, frame.controls.last()))
             val before = store.meter.remaining
             val pause = store.requestPause()
             try {
@@ -102,7 +132,7 @@ class I32BranchTest {
                 assertEquals(listOf(Value.I32(expected)), reference.invokeI32(input))
                 assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
             }
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
         }
     }
 
@@ -114,7 +144,7 @@ class I32BranchTest {
             body = listOf(
                 // This i64 value belongs to the enclosing function. The loop
                 // can only use its own operands and the shared i32 locals.
-                Instr.I64Const(123),
+                Instr.RefNull(HeapType.Extern), Instr.Drop(), Instr.I64Const(123),
                 Loop(
                     BlockType.Empty,
                     listOf(
@@ -139,7 +169,7 @@ class I32BranchTest {
             for (bound in listOf(3, 5, 42)) {
                 assertEquals(instance(module, observed).invokeI32(bound), fast.invokeI32(bound))
             }
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
         }
     }
 
@@ -149,7 +179,7 @@ class I32BranchTest {
             parameters = 1,
             pages = 1u,
             body = listOf(
-                Instr.I64Const(123),
+                Instr.RefNull(HeapType.Extern), Instr.Drop(), Instr.I64Const(123),
                 Loop(
                     BlockType.Empty,
                     listOf(
@@ -171,7 +201,7 @@ class I32BranchTest {
         assertEquals(expected.kind, actual.kind)
         assertEquals(expected.guestStack, actual.guestStack)
         assertEquals(42, fast.memories.single().loadByte(0))
-        assertTrue(fast.store.code.i32.usedWords > 0)
+        assertTrue(fast.store.code.registers.usedWords > 0)
         assertEquals(listOf(Value.I32(0)), fast.invokeI32(0))
     }
 
@@ -198,8 +228,11 @@ class I32BranchTest {
                         assertEquals(ordinary.invokeI32(a, b), fast.invokeI32(a, b))
                         assertEquals(ordinary.store.meter.remaining, fast.store.meter.remaining)
                     }
-                    // Eight rows, two locals, three operands and a return address.
-                    if (interval == 16_384) assertEquals(8 * I32Op.WIDTH + 5, fast.store.code.i32.usedWords)
+                    if (interval == 16_384) {
+                        // The comparison consumes three guest stack slots but only two temporaries.
+                        assertEquals(7 * RegisterOp.WIDTH, fast.store.code.registers.codeWords)
+                        assertEquals(4, fast.store.code.registers.scratchWords)
+                    }
                 }
                 val limit = StoreConfig(limits = ExecutionLimits(maxValueStackSlots = 2))
                 val trap = assertFailsWith<ExecutionTrap> { instance(module, limit).invokeI32(3, 5) }
@@ -220,7 +253,7 @@ class I32BranchTest {
                 assertEquals(ordinary.invokeI32(a, b), fast.invokeI32(a, b))
                 assertEquals(ordinary.store.meter.remaining, fast.store.meter.remaining)
             }
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
         }
     }
 
@@ -236,9 +269,12 @@ class I32BranchTest {
         val tee = instance(countdown(listOf(LocalTee(0), BrIf(0))))
         val direct = countdown(listOf(LocalSet(0), LocalGet(0), BrIf(0)))
         val inverted = countdown(listOf(LocalSet(0), LocalGet(0), Numeric(0x45), BrIf(0)))
+        val teeInverted = countdown(listOf(LocalTee(0), Numeric(0x45), BrIf(0)))
         assertEquals(listOf(Value.I32(0)), tee.invokeI32(7))
-        assertTrue(tee.store.code.i32.usedWords > 0)
-        for ((module, inputs) in listOf(direct to listOf(1, 7, 400), inverted to listOf(1, 7, -1))) {
+        assertTrue(tee.store.code.registers.usedWords > 0)
+        for ((module, inputs) in listOf(
+            direct to listOf(1, 7, 400), inverted to listOf(1, 7, -1), teeInverted to listOf(1, 7, -1),
+        )) {
             for (interval in listOf(1, 7, 12, 31, 16384)) {
                 val ordinary = instance(module, observed.copy(checkpointInterval = interval))
                 val fast = instance(module, StoreConfig(checkpointInterval = interval))
@@ -246,7 +282,13 @@ class I32BranchTest {
                     assertEquals(ordinary.invokeI32(n), fast.invokeI32(n))
                     assertEquals(ordinary.store.meter.remaining, fast.store.meter.remaining)
                 }
-                if (interval == 16384) assertEquals(tee.store.code.i32.usedWords, fast.store.code.i32.usedWords)
+                if (interval == 16384) {
+                    // Same rows. Only the tee needs a recovery word for the condition on the stack.
+                    val baseline = tee.store.code.registers
+                    val actual = fast.store.code.registers
+                    assertEquals(baseline.siteWords, actual.siteWords)
+                    assertEquals(baseline.codeWords - if (module === teeInverted) 0 else 1, actual.codeWords)
+                }
             }
         }
     }
@@ -274,7 +316,7 @@ class I32BranchTest {
             val frame = store.stack.acquireFrame(guest, 0, module.functionType(0), 0, 1, 0, root)
             store.stack.frames.addLast(frame)
             store.stack.locals.addLastI32(input)
-            val program = checkNotNull(store.code.i32.plan(frame, root))
+            val program = checkNotNull(store.code.registers.plan(frame, root))
             val pause = store.requestPause()
             val before = store.meter.remaining
             assertEquals(false, program.execute(store, frame))
@@ -311,7 +353,7 @@ class I32BranchTest {
             val frame = store.stack.acquireFrame(guest, 0, module.functionType(0), 0, 1, 0, root)
             store.stack.frames.addLast(frame)
             store.stack.locals.addLastI32(12)
-            val program = checkNotNull(store.code.i32.plan(frame, root))
+            val program = checkNotNull(store.code.registers.plan(frame, root))
             val pause = store.requestPause()
             val before = store.meter.remaining
             assertEquals(false, program.execute(store, frame))
@@ -360,7 +402,7 @@ class I32BranchTest {
 
     @Test
     fun isolatedLoopsRestoreOuterResultsAndPendingBranchArguments(): Unit = runBlocking {
-        // The leading nop forces an isolated loop. The enclosing block needs
+        // The reference forces an isolated loop. The enclosing block needs
         // a result, and there is a second, unrelated operand below the block.
         for (condition in listOf(
             listOf(LocalGet(0)),
@@ -372,7 +414,7 @@ class I32BranchTest {
             val module = module(
                 parameters = 1, locals = 1,
                 body = listOf(
-                    Instr.Nop, I32Const(2),
+                    Instr.RefNull(HeapType.Extern), Instr.Drop(), I32Const(2),
                     Block(BlockType.Single(ValType.I32), listOf(Loop(BlockType.Empty, loop), I32Const(7))),
                     Numeric(0x6a), LocalGet(1), Numeric(0x6a),
                 ),
@@ -386,7 +428,7 @@ class I32BranchTest {
                         assertEquals(ordinary.store.meter.remaining, fast.store.meter.remaining)
                     }
                 }
-                assertTrue(fast.store.code.i32.usedWords > 0)
+                assertTrue(fast.store.code.registers.usedWords > 0)
             }
         }
     }
@@ -396,10 +438,10 @@ class I32BranchTest {
         val module = module(
             parameters = 1, locals = 1,
             body = listOf(
-                Instr.Nop,
+                Instr.RefNull(HeapType.Extern), Instr.Drop(),
                 Loop(BlockType.Empty, listOf(
                     // An unsupported instruction keeps the outer loop in the dispatcher.
-                    Instr.Nop,
+                    Instr.RefNull(HeapType.Extern), Instr.Drop(),
                     Loop(BlockType.Empty, listOf(
                         LocalGet(1), I32Const(1), Numeric(0x6a), LocalSet(1),
                         LocalGet(0), I32Const(1), Numeric(0x6b), LocalTee(0), BrIf(1),
@@ -413,7 +455,7 @@ class I32BranchTest {
             val fast = instance(module, StoreConfig(checkpointInterval = interval))
             assertEquals(ordinary.invokeI32(31), fast.invokeI32(31))
             assertEquals(ordinary.store.meter.remaining, fast.store.meter.remaining)
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
         }
     }
 
@@ -424,14 +466,14 @@ class I32BranchTest {
             val module = module(
                 parameters = 1,
                 body = listOf(
-                    Instr.Nop,
+                    Instr.RefNull(HeapType.Extern), Instr.Drop(),
                     Block(BlockType.Empty, listOf(Loop(BlockType.Empty, loop), I32Const(0), LocalSet(0))),
                     LocalGet(0),
                 ),
             )
             val guest = instance(module)
             assertEquals(listOf(Value.I32(42)), guest.invokeI32(41))
-            assertEquals(0, guest.store.code.i32.usedWords)
+            assertEquals(0, guest.store.code.registers.usedWords)
         }
     }
 
@@ -440,7 +482,7 @@ class I32BranchTest {
         val module = module(
             parameters = 1,
             body = listOf(
-                Instr.Nop,
+                Instr.RefNull(HeapType.Extern), Instr.Drop(),
                 Block(
                     BlockType.Empty,
                     listOf(
@@ -456,6 +498,6 @@ class I32BranchTest {
         val guest = instance(module)
         assertEquals(listOf(Value.I32(1)), guest.invokeI32(1))
         assertEquals(listOf(Value.I32(0)), guest.invokeI32(2))
-        assertTrue(guest.store.code.i32.usedWords > 0)
+        assertTrue(guest.store.code.registers.usedWords > 0)
     }
 }

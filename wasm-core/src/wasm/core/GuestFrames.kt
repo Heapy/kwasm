@@ -15,7 +15,10 @@ internal class GuestControlFrame(
     var exceptionHandler: Instr.ExceptionBlock? = null,
     var caughtException: GuestException? = null,
     var bodyPlan: BodyPlan = EMPTY_BODY_PLAN,
-)
+) {
+    // Only the first taken backedge after a pause should reconsider an active loop.
+    var retryRegisters: Boolean = false
+}
 
 internal class GuestCallFrame(
     instance: Instance,

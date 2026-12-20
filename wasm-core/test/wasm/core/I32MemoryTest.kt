@@ -20,8 +20,8 @@ import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.ir.I32Op
-import io.heapy.kwasm.ir.planI32Body
+import io.heapy.kwasm.ir.RegisterOp
+import io.heapy.kwasm.ir.planRegisterBody
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -33,10 +33,13 @@ class I32MemoryTest {
     @Test
     fun aLongPlanPublishesItsFullRowIndexAndCountdownBeforeAFault() {
         val body = buildList<Instr> {
-            repeat(300) {
-                add(I32Const(it))
-                add(LocalSet(0))
+            // Each full-width literal needs its own row.
+            add(LocalGet(0))
+            repeat(299) {
+                add(I32Const(65_537))
+                add(Numeric(0x6a))
             }
+            add(LocalSet(0))
             add(LocalGet(0))
             add(Instr.Load(0x28, 0, 65_536u))
         }
@@ -49,14 +52,14 @@ class I32MemoryTest {
             guest.prepareCall(0, tail = false, arguments = emptyList())
             val frame = store.stack.frames.last()
             val control = frame.controls.last()
-            val program = checkNotNull(store.code.i32.plan(frame, control))
+            val program = checkNotNull(store.code.registers.plan(frame, control))
             assertTrue(program.sites.size > 256)
             store.meter.remaining = 1_500
             assertEquals(false, program.execute(store, frame))
-            // Replay both the local read and the load. Only completed pairs consumed time.
+            // Replay both the local read and the load. The completed prefix consumed 600 instructions.
             assertEquals(600, control.pc)
             assertEquals(900, store.meter.remaining)
-            assertEquals(299, store.stack.locals.getI32(frame.localsBase))
+            assertEquals(299 * 65_537, store.stack.locals.getI32(frame.localsBase))
             assertEquals(0, store.stack.values.size)
         } finally {
             store.cancel()
@@ -81,7 +84,7 @@ class I32MemoryTest {
         store.stack.frames.addLast(frame)
         store.stack.locals.addLastI32(73)
         store.stack.locals.addLastI32(-1)
-        val program = checkNotNull(store.code.i32.plan(frame, root))
+        val program = checkNotNull(store.code.registers.plan(frame, root))
         assertEquals(false, program.execute(store, frame))
         assertEquals(listOf(Value.I32(73)), store.stack.values.toList())
         assertEquals(1, frame.controls.last().pc)
@@ -113,7 +116,7 @@ class I32MemoryTest {
                         assertEquals(reference.store.meter.remaining, guest.store.meter.remaining)
                     }
                 }
-                assertTrue(guest.store.code.i32.usedWords > 0)
+                assertTrue(guest.store.code.registers.usedWords > 0)
                 for (address in listOf(last + 1, -1)) {
                     val expected = assertFailsWith<ExecutionTrap> { reference.invokeI32(address) }
                     val actual = assertFailsWith<ExecutionTrap> { guest.invokeI32(address) }
@@ -144,17 +147,17 @@ class I32MemoryTest {
             ))),
         )
         val body = module.functions.single().body
-        val plan = checkNotNull(module.planI32Body(0, body, ControlKind.Function, null, false))
+        val plan = checkNotNull(module.planRegisterBody(0, body, ControlKind.Function, null, false))
         assertTrue(plan.sites.indices.any { index ->
-            val row = index * I32Op.WIDTH
-            plan.code[row] and 255 == 0x73 && plan.code[row + 2] ushr 16 == 0x77
+            val row = index * RegisterOp.WIDTH
+            plan.code[row] and 255 == 0x73 && plan.code[row + 1] ushr 16 == 0x77
         })
         for (mode in CheckpointMode.entries) {
             val ordinary = instance(module, observed)
             val fast = instance(module, StoreConfig(checkpointMode = mode))
             for (guest in listOf(ordinary, fast)) guest.memories.single().storeByte(11, 0xb5)
             assertEquals(ordinary.invokeI32(11, -42), fast.invokeI32(11, -42))
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
             for (address in listOf(65_533, 65_535, -1)) {
                 val expected = assertFailsWith<ExecutionTrap> { ordinary.invokeI32(address, 43) }
                 val actual = assertFailsWith<ExecutionTrap> { fast.invokeI32(address, 43) }
@@ -200,7 +203,7 @@ class I32MemoryTest {
             for (address in listOf(0, 2, 65_536 - width - 3)) {
                 assertEquals(ordinary.invokeI32(address, value), fast.invokeI32(address, value))
             }
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
             for (address in listOf(65_536 - width - 2, -1, Int.MAX_VALUE)) {
                 val expected = assertFailsWith<ExecutionTrap> { ordinary.invokeI32(address, 42) }
                 val actual = assertFailsWith<ExecutionTrap> { fast.invokeI32(address, 42) }
@@ -231,7 +234,7 @@ class I32MemoryTest {
         val end = memory.byteSize
         assertEquals(6, memory.capacityPages)
         assertEquals(listOf(Value.I32(43)), guest.invokeI32(end - 4))
-        assertTrue(guest.store.code.i32.usedWords > 0)
+        assertTrue(guest.store.code.registers.usedWords > 0)
         val trap = assertFailsWith<ExecutionTrap> { guest.invokeI32(end) }
         assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, trap.kind)
         assertEquals(6, memory.capacityPages)
@@ -250,7 +253,7 @@ class I32MemoryTest {
         )
         val fast = instance(module)
         assertEquals(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, assertFailsWith<ExecutionTrap> { fast.invokeI32() }.kind)
-        assertTrue(fast.store.code.i32.usedWords > 0)
+        assertTrue(fast.store.code.registers.usedWords > 0)
     }
 
     @Test

@@ -1,0 +1,78 @@
+package io.heapy.kwasm
+
+import io.heapy.kwasm.binary.BlockType
+import io.heapy.kwasm.ir.RegisterPlan
+import io.heapy.kwasm.ir.planRegisterBody
+import io.heapy.kwasm.ir.verifyStackMaps
+
+private const val MAX_DEPTH = 128
+internal const val MAX_REGISTER_PLAN_WORDS_PER_STORE = 32 * 1024
+private val EMPTY_SCRATCH = IntArray(0)
+
+/**
+ * The store executes one program at a time. Calls within it use numbered
+ * scratch frames. All exits publish the live slots before another plan runs.
+ */
+internal class RegisterSpecializer {
+    var slots = EMPTY_SCRATCH
+        private set
+    var callers = EMPTY_SCRATCH
+        private set
+    var codeWords = 0
+        private set
+    var siteWords = 0
+        private set
+    val scratchWords: Int get() = slots.size + callers.size
+    val usedWords: Int get() = codeWords + siteWords + scratchWords
+    var attempts: Int = 0
+        private set
+    var programs: Int = 0
+        private set
+    var accumulatorTransfers = 0
+        private set
+    var superinstructions = 0
+        private set
+
+    fun plan(frame: GuestCallFrame, control: GuestControlFrame, loopType: BlockType = BlockType.Empty): RegisterPlan? {
+        val entry = control.bodyPlan
+        if (entry === EMPTY_BODY_PLAN || entry.checkedRegisters) return entry.registers
+        entry.checkedRegisters = true
+        if (usedWords >= MAX_REGISTER_PLAN_WORDS_PER_STORE) return null
+        attempts++
+        val instance = frame.instance
+        val plan = instance.module.planRegisterBody(
+            frame.functionIndex, control.body, control.kind, entry.ir, USE_I32_BIT_EXTRACTION, loopType,
+            accumulator = USE_REGISTER_ACCUMULATOR, superinstructions = USE_REGISTER_SUPERINSTRUCTIONS,
+            canonicalizeNaNs = instance.store.config.canonicalizeNaNs,
+        ) ?: return null
+        if (CHECK_VALIDATED_TYPED_STACK_TAGS) plan.verifyStackMaps(instance.module, frame.functionIndex)
+        if (!reserve(plan, instance.store.config.limits)) return null
+        programs++
+        accumulatorTransfers += plan.accumulatorTransfers
+        superinstructions += plan.superinstructions
+        entry.registers = plan
+        return plan
+    }
+
+    /** Charge the largest workspace once. Reject an over-budget plan before growing either buffer. */
+    private fun reserve(plan: RegisterPlan, limits: ExecutionLimits): Boolean {
+        val depth = minOf(
+            if (plan.recursive) MAX_DEPTH else 1,
+            limits.maxFrames,
+            limits.maxValueStackSlots / plan.peak,
+            if (plan.locals == 0) MAX_DEPTH else limits.maxLocalStackSlots / plan.locals,
+        )
+        if (depth == 0) return false
+        val slotCount = maxOf(slots.size, plan.frameWords * depth)
+        val callerCount = if (plan.recursive) maxOf(callers.size, depth) else callers.size
+        val locations = plan.sites.size * (Long.SIZE_BYTES / Int.SIZE_BYTES)
+        if (codeWords + siteWords + plan.code.size + locations + slotCount + callerCount > MAX_REGISTER_PLAN_WORDS_PER_STORE) {
+            return false
+        }
+        if (slotCount > slots.size) slots = IntArray(slotCount)
+        if (callerCount > callers.size) callers = IntArray(callerCount)
+        codeWords += plan.code.size
+        siteWords += locations
+        return true
+    }
+}

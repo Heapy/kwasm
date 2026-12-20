@@ -21,7 +21,7 @@ import io.heapy.kwasm.binary.Instr.Loop
 import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
-import io.heapy.kwasm.ir.I32Op
+import io.heapy.kwasm.ir.RegisterOp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -58,9 +58,9 @@ class I32ArithmeticTest {
                     val b = operands[operands.lastIndex - i]
                     assertEquals(ordinary.invokeI32(a, b), fast.invokeI32(a, b), "op=$opcode a=$a b=$b mode=$mode")
                 }
-                assertTrue(fast.store.code.i32.usedWords > 0)
+                assertTrue(fast.store.code.registers.usedWords > 0)
             }
-            assertEquals(0, ordinary.store.code.i32.usedWords)
+            assertEquals(0, ordinary.store.code.registers.usedWords)
         }
     }
 
@@ -78,11 +78,12 @@ class I32ArithmeticTest {
             val right = instance(reordered, StoreConfig(checkpointMode = mode))
             assertEquals(expected, left.invokeI32(5, 3, 4))
             assertEquals(expected, right.invokeI32(5, 3, 4))
-            // Both plans have the same instruction count. Only the original
-            // peak of three operands instead of two needs one extra word.
-            val shorter = right.store.code.i32.usedWords
+            // Both plans have the same guest peak difference. A forwarded intermediate
+            // needs no extra scratch word even though its guest limit still applies.
+            val shorter = right.store.code.registers.usedWords
             assertTrue(shorter > 0)
-            assertEquals(shorter + 1, left.store.code.i32.usedWords)
+            val extra = if (USE_REGISTER_ACCUMULATOR || USE_REGISTER_SUPERINSTRUCTIONS) 0 else 1
+            assertEquals(shorter + extra, left.store.code.registers.usedWords)
 
             val limits = ExecutionLimits(maxValueStackSlots = 2)
             val reference = instance(nested, observed.copy(limits = limits))
@@ -128,7 +129,7 @@ class I32ArithmeticTest {
                             assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
                         }
                     }
-                    assertTrue(fast.store.code.i32.usedWords > 0)
+                    assertTrue(fast.store.code.registers.usedWords > 0)
                 }
             }
 
@@ -143,7 +144,7 @@ class I32ArithmeticTest {
             val merged = instance(match(0, 1))
             val separate = instance(match(0, 3))
             assertEquals(merged.invokeI32(0, 0), separate.invokeI32(0, 0))
-            assertTrue(merged.store.code.i32.usedWords in 1 until separate.store.code.i32.usedWords)
+            assertTrue(merged.store.code.registers.usedWords in 1 until separate.store.code.registers.usedWords)
             val limits = ExecutionLimits(maxValueStackSlots = 2)
             val program = match(0, 1)
             val expected = assertFailsWith<ExecutionTrap> {
@@ -210,15 +211,19 @@ class I32ArithmeticTest {
                         assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
                     }
                 }
-                assertTrue(fast.store.code.i32.usedWords > 0)
+                assertTrue(fast.store.code.registers.usedWords > 0)
             }
         }
-        val fast = instance(extract(1, -1))
-        val separate = instance(extract(1, -1, operation = 0x72))
-        assertEquals(listOf(Value.I32(Int.MAX_VALUE)), fast.invokeI32(-1))
-        assertEquals(listOf(Value.I32(-1)), separate.invokeI32(-1))
-        val saved = separate.store.code.i32.usedWords - fast.store.code.i32.usedWords
-        assertEquals(if (USE_I32_BIT_EXTRACTION) I32Op.WIDTH else 0, saved)
+        // A full-width mask isolates extraction from the generic pair of two short literals.
+        val mask = 0x100ff
+        val fast = instance(extract(1, mask))
+        val separate = instance(extract(1, mask, operation = 0x72))
+        assertEquals(listOf(Value.I32(mask)), fast.invokeI32(-1))
+        assertEquals(listOf(Value.I32(Int.MAX_VALUE)), separate.invokeI32(-1))
+        val saved = separate.store.code.registers.codeWords - fast.store.code.registers.codeWords
+        assertEquals(if (USE_I32_BIT_EXTRACTION) RegisterOp.WIDTH else 0, saved)
+        val sites = separate.store.code.registers.siteWords - fast.store.code.registers.siteWords
+        assertEquals(if (USE_I32_BIT_EXTRACTION) 2 else 0, sites)
     }
 
     @Test
@@ -244,7 +249,7 @@ class I32ArithmeticTest {
             assertEquals(listOf(Value.I32(expected)), reference.invokeI32(input))
             assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
         }
-        assertTrue(fast.store.code.i32.usedWords > 0)
+        assertTrue(fast.store.code.registers.usedWords > 0)
     }
 
     @Test
@@ -259,7 +264,7 @@ class I32ArithmeticTest {
         val fast = instance(program)
         val reference = instance(program, observed)
         assertEquals(reference.invokeI32(19, -1), fast.invokeI32(19, -1))
-        assertTrue(fast.store.code.i32.usedWords > 0)
+        assertTrue(fast.store.code.registers.usedWords > 0)
         assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
         val limits = ExecutionLimits(maxValueStackSlots = 2)
         val expected = assertFailsWith<ExecutionTrap> {
@@ -287,7 +292,7 @@ class I32ArithmeticTest {
                 assertEquals(reference.invokeI32(-91, argument), fast.invokeI32(-91, argument))
                 assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
             }
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
         }
     }
 
@@ -312,7 +317,7 @@ class I32ArithmeticTest {
                 assertEquals(reference.invokeI32(value), fast.invokeI32(value))
                 assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
             }
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
         }
     }
 
@@ -332,7 +337,7 @@ class I32ArithmeticTest {
             val fast = instance(program)
             val reference = instance(program, observed)
             assertEquals(reference.invokeI32(-91), fast.invokeI32(-91))
-            assertEquals(locals == 125, fast.store.code.i32.usedWords > 0)
+            assertEquals(locals == 125, fast.store.code.registers.usedWords > 0)
         }
     }
 
@@ -361,7 +366,7 @@ class I32ArithmeticTest {
                         assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
                     }
                 }
-                assertTrue(fast.store.code.i32.usedWords > 0)
+                assertTrue(fast.store.code.registers.usedWords > 0)
             }
         }
     }
@@ -382,7 +387,7 @@ class I32ArithmeticTest {
             for (mode in CheckpointMode.entries) {
                 val fast = instance(module, StoreConfig(checkpointMode = mode))
                 assertEquals(reference.invokeI32(-19, 27), fast.invokeI32(-19, 27))
-                assertEquals(locals == 123, fast.store.code.i32.usedWords > 0)
+                assertEquals(locals == 123, fast.store.code.registers.usedWords > 0)
             }
         }
     }
@@ -409,7 +414,7 @@ class I32ArithmeticTest {
                 )
                 assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
             }
-            assertTrue(fast.store.code.i32.usedWords > 0)
+            assertTrue(fast.store.code.registers.usedWords > 0)
         }
     }
 
@@ -454,7 +459,7 @@ class I32ArithmeticTest {
         store.stack.frames.addLast(frame)
         store.stack.locals.addLastI32(19)
         store.stack.locals.addLastI32(27)
-        val program = checkNotNull(store.code.i32.plan(frame, root))
+        val program = checkNotNull(store.code.registers.plan(frame, root))
         val pause = store.requestPause()
         val before = store.meter.remaining
         assertEquals(false, program.execute(store, frame))
@@ -486,7 +491,7 @@ class I32ArithmeticTest {
                     assertEquals(reference.invokeI32(71, condition, 12), fast.invokeI32(71, condition, 12))
                     assertEquals(reference.store.meter.remaining, fast.store.meter.remaining)
                 }
-                assertTrue(fast.store.code.i32.usedWords > 0)
+                assertTrue(fast.store.code.registers.usedWords > 0)
             }
         }
     }
