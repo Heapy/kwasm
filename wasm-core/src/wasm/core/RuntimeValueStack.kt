@@ -24,6 +24,9 @@ import io.heapy.kwasm.ir.scalarTag
 internal class RuntimeValueStack(initialCapacity: Int = 32) {
     private var tags = ByteArray(initialCapacity)
     private var bits = LongArray(initialCapacity)
+    // Allocate the second word only in stacks that actually carry a vector.
+    private var upper: LongArray? = null
+    internal val vectorCapacity: Int get() = upper?.size ?: 0
     private var objects: Array<Value?>? = null
 
     // Only the local stack needs these. Keep both retained bytes and entry count
@@ -64,14 +67,14 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
                 return
             }
         }
-        // References may depend on the defining module. Vectors own mutable
-        // bytes and must never be shared with a previous invocation.
+        // References may depend on the defining module.
         for (type in locals) {
             when (type) {
                 ValType.I32 -> addLastI32(0)
                 ValType.I64 -> addLastI64(0L)
                 ValType.F32 -> addLastF32(0f)
                 ValType.F64 -> addLastF64(0.0)
+                ValType.V128 -> addLastV128(0L, 0L)
                 else -> addLast(zeroOf(type, module))
             }
         }
@@ -157,6 +160,34 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         bits[size] = if (tag == I32 || tag == F32) value.toInt().toLong() else value
         objects?.set(size, null)
         size++
+    }
+
+    fun addLastV128(low: Long, high: Long) {
+        ensureCapacity(size + 1)
+        setVector(size, low, high)
+        size++
+    }
+
+    private fun setVector(index: Int, low: Long, high: Long) {
+        tags[index] = V128
+        bits[index] = low
+        upperWords()[index] = high
+        objects?.set(index, null)
+    }
+
+    fun vectorLow(index: Int): Long {
+        if (CHECK_VALIDATED_TYPED_STACK_TAGS) checkVector(index)
+        return bits[index]
+    }
+
+    fun vectorHigh(index: Int): Long {
+        if (CHECK_VALIDATED_TYPED_STACK_TAGS) checkVector(index)
+        return checkNotNull(upper)[index]
+    }
+
+    private fun checkVector(index: Int) {
+        checkIndex(index)
+        check(tags[index] == V128) { "value stack slot $index is not a vector" }
     }
 
     fun removeLast(): Value {
@@ -259,7 +290,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         val index = size - 1
         if (CHECK_VALIDATED_TYPED_STACK_TAGS) {
             check(index >= 0) { "value stack is empty" }
-            check(tags[index] != OBJECT && tags[index] != I31) { "value stack top is not a numeric value" }
+            check(tags[index] in I32..F64) { "value stack top is not a numeric value" }
             check(expected == Scalar.NONE || expected == tags[index]) { "incorrect numeric operand type" }
         }
         size = index
@@ -271,11 +302,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         val secondIndex = checkedLastIndex()
         val firstIndex = secondIndex - 1
         check(firstIndex >= 0) { "value stack holds $size values; select needs two" }
-        if (!keepFirst) {
-            tags[firstIndex] = tags[secondIndex]
-            bits[firstIndex] = bits[secondIndex]
-            objects?.let { it[firstIndex] = it[secondIndex] }
-        }
+        if (!keepFirst) copySlot(secondIndex, this, firstIndex)
         objects?.set(secondIndex, null)
         size = secondIndex
     }
@@ -454,6 +481,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
                 bits[index] = value.v.toRawBits()
                 objects?.set(index, null)
             }
+            is Value.V128 -> setVector(index, value.word(0), value.word(8))
             is Value.Ref.I31 -> {
                 tags[index] = I31
                 bits[index] = value.value.toLong()
@@ -462,7 +490,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
             else -> {
                 tags[index] = OBJECT
                 bits[index] = 0
-                objectSlots()[index] = value.copyVector()
+                objectSlots()[index] = value
             }
         }
     }
@@ -472,8 +500,9 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         I64 -> Value.I64(bits[index])
         F32 -> Value.F32(Float.fromBits(bits[index].toInt()))
         F64 -> Value.F64(Double.fromBits(bits[index]))
+        V128 -> vector(bits[index], vectorHigh(index))
         I31 -> Value.Ref.I31(bits[index].toInt())
-        OBJECT -> checkNotNull(objects?.get(index)) { "object value stack slot is empty" }.copyVector()
+        OBJECT -> checkNotNull(objects?.get(index)) { "object value stack slot is empty" }
         else -> error("unknown value stack tag ${tags[index]}")
     }
 
@@ -482,8 +511,10 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         target: RuntimeValueStack,
         targetIndex: Int,
     ) {
-        target.tags[targetIndex] = tags[sourceIndex]
+        val tag = tags[sourceIndex]
+        target.tags[targetIndex] = tag
         target.bits[targetIndex] = bits[sourceIndex]
+        if (tag == V128) target.upperWords()[targetIndex] = checkNotNull(upper)[sourceIndex]
         val value = objects?.get(sourceIndex)
         if (value == null) {
             target.objects?.set(targetIndex, null)
@@ -491,6 +522,9 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
             target.objectSlots()[targetIndex] = value
         }
     }
+
+    private fun upperWords(): LongArray =
+        upper ?: LongArray(capacity).also { upper = it }
 
     private fun objectSlots(): Array<Value?> =
         objects ?: arrayOfNulls<Value>(capacity).also { objects = it }
@@ -518,6 +552,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         val capacity = maxOf(required, tags.size.coerceIn(1, Int.MAX_VALUE / 2) * 2)
         tags = tags.copyOf(capacity)
         bits = bits.copyOf(capacity)
+        upper = upper?.copyOf(capacity)
         objects = objects?.copyOf(capacity)
     }
 
@@ -527,6 +562,7 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         const val MAX_TEMPLATE_BYTES = 64 * 1024
         const val OBJECT: Byte = 5
         const val I31: Byte = 6
+        const val V128: Byte = 7
     }
 }
 

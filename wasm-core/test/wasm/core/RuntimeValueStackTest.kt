@@ -9,6 +9,36 @@ import kotlin.test.assertTrue
 
 class RuntimeValueStackTest {
     @Test
+    fun vectorWordsStayTogetherThroughOverlappingCopiesAndSlotReuse() {
+        val stack = RuntimeValueStack(1)
+        val locals = RuntimeValueStack(0)
+        repeat(5) { stack.addLastI64(it.toLong()) }
+        assertEquals(0, stack.vectorCapacity)
+        stack.truncate(1)
+        for (i in 1L..8L) stack.addLastV128(i, i.inv())
+        assertEquals(stack.capacity, stack.vectorCapacity)
+        stack.retainTopAt(0, 8)
+        stack.moveTopTo(locals, 4)
+        for (i in 0..3) {
+            val word = i.toLong() + 1
+            assertEquals(vector(word, word.inv()), stack[i])
+            assertEquals(vector(word + 4, (word + 4).inv()), locals[i])
+        }
+        locals.copyTo(2, stack, 1)
+        assertEquals(vector(7, 7L.inv()), stack[1])
+        stack.selectLast(keepFirst = false)
+        assertEquals(vector(4, 4L.inv()), stack.last())
+        stack.clear()
+        stack.addLastI64(0)
+        stack.addLastV128(90, 91)
+        stack.moveLastTo(locals, 0)
+        assertEquals(vector(90, 91), locals[0])
+        assertEquals(Value.I64(0), stack.removeLast())
+        stack.addLastV128(0, 0)
+        assertEquals(vector(0, 0), stack.removeLast())
+    }
+
+    @Test
     fun canonicalizationOnlyChangesNaNsInTheTopFloatSlot() {
         val stack = RuntimeValueStack(initialCapacity = 1)
         stack.canonicalizeTopNaN()

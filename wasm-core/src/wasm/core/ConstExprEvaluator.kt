@@ -42,6 +42,7 @@ internal class ConstExprEvaluator(
                 is I64Const -> stack.addLastI64(ins.value)
                 is F32Const -> stack.addLastF32(ins.value)
                 is F64Const -> stack.addLastF64(ins.value)
+                is Simd.Constant -> stack.addLastV128(ins.low, ins.high)
                 is Numeric -> execNumeric(ins.opcode, stack)
                 is Gc -> execGc(instance, stack, lower(ins), expr, pc)
                 else -> stack.addLast(binding(ins))

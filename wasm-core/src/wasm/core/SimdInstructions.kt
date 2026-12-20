@@ -25,38 +25,40 @@ internal fun Value.V128.word(offset: Int): Long {
     return word
 }
 
-private fun RuntimeValueStack.popVector() = removeLast() as Value.V128
-
 internal fun execSimd(instance: Instance, ins: Simd, stack: RuntimeValueStack, canonicalize: Boolean) {
     when (ins) {
-        is Simd.Constant -> stack.addLast(vector(ins.low, ins.high))
+        is Simd.Constant -> stack.addLastV128(ins.low, ins.high)
         is Simd.Memory -> {
             val memory = instance.memories[ins.memoryIndex]
-            val operand = if (ins.operation.inputs.isEmpty()) null else stack.popVector()
+            val vector = ins.operation.inputs.isNotEmpty()
+            val lo = if (vector) stack.vectorLow(stack.lastIndex) else 0L
+            val hi = if (vector) stack.vectorHigh(stack.lastIndex) else 0L
+            if (vector) stack.dropLast(1)
             val address = effectiveAddress(popIndex(stack, memory.indexType), ins.offset)
-            val lo = operand?.word(0) ?: 0L
-            val hi = operand?.word(8) ?: 0L
-            simdMemory(memory, address, ins, lo, hi) { low, high -> stack.addLast(vector(low, high)) }
+            simdMemory(memory, address, ins, lo, hi) { low, high -> stack.addLastV128(low, high) }
         }
         else -> {
             val signature = ins.operation
             val inputs = signature.inputs
             val start = stack.size - inputs.size
-            val a = if (inputs[0] === ValType.V128) stack[start] as Value.V128 else null
-            val b = if (inputs.size > 1 && inputs[1] === ValType.V128) stack[start + 1] as Value.V128 else null
-            val c = if (inputs.size > 2) stack[start + 2] as Value.V128 else null
-            val a0 = a?.word(0) ?: stack.numericBits(start)
-            val a1 = a?.word(8) ?: 0L
-            val b0 = b?.word(0) ?: if (inputs.size > 1) stack.numericBits(start + 1) else 0L
-            val b1 = b?.word(8) ?: 0L
-            val c0 = c?.word(0) ?: 0L
-            val c1 = c?.word(8) ?: 0L
+            val vectorA = inputs[0] === ValType.V128
+            val vectorB = inputs.size > 1 && inputs[1] === ValType.V128
+            val a0 = if (vectorA) stack.vectorLow(start) else stack.numericBits(start)
+            val a1 = if (vectorA) stack.vectorHigh(start) else 0L
+            val b0 = when {
+                vectorB -> stack.vectorLow(start + 1)
+                inputs.size > 1 -> stack.numericBits(start + 1)
+                else -> 0L
+            }
+            val b1 = if (vectorB) stack.vectorHigh(start + 1) else 0L
+            val c0 = if (inputs.size > 2) stack.vectorLow(start + 2) else 0L
+            val c1 = if (inputs.size > 2) stack.vectorHigh(start + 2) else 0L
             stack.dropLast(inputs.size)
             val result = checkNotNull(signature.result)
             if (result === ValType.V128) {
                 val low = simdHalf(ins, false, a0, a1, b0, b1, c0, c1, canonicalize)
                 val high = simdHalf(ins, true, a0, a1, b0, b1, c0, c1, canonicalize)
-                stack.addLast(vector(low, high))
+                stack.addLastV128(low, high)
             } else {
                 stack.addLastNumericBits(result.scalarTag, simdScalar(ins, a0, a1))
             }
