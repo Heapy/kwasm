@@ -42,7 +42,7 @@ def write(path, data):
     path.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n")
 
 
-def build(root, offline, kotlin_guest=None, shared_dispatch=False, only_c=False, guests=None):
+def build(root, offline, kotlin_guest=None, shared_dispatch=False, only_c=False, guests=None, vector_fusion=None):
     target = {
         ("Darwin", "arm64"): "macosArm64",
         ("Linux", "aarch64"): "linuxArm64",
@@ -52,6 +52,8 @@ def build(root, offline, kotlin_guest=None, shared_dispatch=False, only_c=False,
     gradle = ["./gradlew", "--console=plain", "-Pkotlin.compiler.execution.strategy=in-process"]
     if offline:
         gradle.append("--offline")
+    if vector_fusion is not None:
+        gradle.append(f"-Pkwasm.vectorFusion={str(vector_fusion).lower()}")
     if guests:
         for name in ("coremark.wasm", "guest.wasm", "kotlin.wasm"):
             shutil.copyfile(guests / name, root / name)
@@ -449,6 +451,7 @@ def main():
     stage.add_argument("binaries", type=Path)
     stage.add_argument("--offline", action="store_true")
     selection = stage.add_mutually_exclusive_group()
+    stage.add_argument("--vector-fusion", action=argparse.BooleanOptionalAction, default=None)
     selection.add_argument("--only-c", action="store_true", help="Build just C for a paired comparison")
     selection.add_argument("--shared-dispatch", action="store_true",
                        help="Use one D dispatcher per host and switch only the register instruction schedule")
@@ -477,7 +480,7 @@ def main():
     table.add_argument("--view", choices=("cost", "effects", "selection", "variation"), default="cost")
     args = parser.parse_args()
     if args.action == "build":
-        build(args.binaries, args.offline, args.kotlin_guest, args.shared_dispatch, args.only_c, args.guests)
+        build(args.binaries, args.offline, args.kotlin_guest, args.shared_dispatch, args.only_c, args.guests, args.vector_fusion)
     elif args.action == "measure":
         measure(args)
     else:

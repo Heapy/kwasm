@@ -23,14 +23,17 @@ val validatedStackChecks: Provider<Boolean> =
 // Schedule C selects superinstructions without an accumulator. See benchmarks/REGISTER_STUDY.md.
 val registerVariant = providers.gradleProperty("kwasm.registerVariant").orElse("C")
 
+val vectorFusion = providers.gradleProperty("kwasm.vectorFusion").map(String::toBooleanStrict).orElse(true)
 val sharedRegisterDispatch = registerVariant.map { it == "shared" }
 
 val generateValidatedStackChecks = tasks.register("generateValidatedStackChecks") {
     val enabled = validatedStackChecks
     val variant = registerVariant
+    val fuseVectors = vectorFusion
     val outputDirectory = layout.buildDirectory.dir("generated/validatedStackChecks/kotlin")
     inputs.property("enabled", enabled)
     inputs.property("registerVariant", variant)
+    inputs.property("vectorFusion", fuseVectors)
     outputs.dir(outputDirectory)
     doLast {
         val mode = variant.get()
@@ -48,6 +51,7 @@ val generateValidatedStackChecks = tasks.register("generateValidatedStackChecks"
             package io.heapy.kwasm
 
             internal const val CHECK_VALIDATED_TYPED_STACK_TAGS: Boolean = ${enabled.get()}
+            internal const val USE_VECTOR_FUSION: Boolean = ${fuseVectors.get()}
             internal const val HAS_REGISTER_ACCUMULATOR: Boolean = ${handlers == "B" || handlers == "D"}
             internal const val HAS_REGISTER_SUPERINSTRUCTIONS: Boolean = ${handlers == "C" || handlers == "D"}
             """.trimIndent() + "\n",

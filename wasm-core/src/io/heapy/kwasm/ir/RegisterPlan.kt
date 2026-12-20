@@ -137,6 +137,8 @@ internal value class RegisterGlobal(val bits: Int) {
  * ACC_I32 and ACC_WIDE store the original numeric opcode above the left input.
  * SIMD packs up to three 8-bit inputs in A. B is a subopcode or a memory displacement.
  * The source PC identifies immutable literals, shuffle masks and lane immediates.
+ * LOAD_VECTOR keeps the load address below up to two vector inputs in A. The final
+ * input comes from memory at displacement B. The payload holds destination and subopcode.
  * RETURN packs its arithmetic opcode above the input and an optional taken-edge result above it.
  * END's first input is zero on completion or the one-based index of an escaping branch.
  */
@@ -154,6 +156,7 @@ internal object RegisterOp {
     const val ACC_WIDE = 29
     const val V128_LOAD = 32
     const val V128_STORE = 33
+    const val LOAD_VECTOR = 34
     const val REVERSE = 0x100 // on pairs, the inner result is the right input
     const val REVERSE_LAST = 1 shl 24 // in the optional final word of CHAIN_WIDE
     const val TREE_REVERSE_SECOND = 1 shl 22

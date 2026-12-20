@@ -46,6 +46,7 @@ internal class RegisterSpecializer {
             frame.functionIndex, control.body, control.kind, entry.ir, USE_I32_BIT_EXTRACTION, loopType,
             accumulator = USE_REGISTER_ACCUMULATOR, superinstructions = USE_REGISTER_SUPERINSTRUCTIONS,
             canonicalizeNaNs = instance.store.config.canonicalizeNaNs,
+            vectorFusion = USE_VECTOR_FUSION,
         ) ?: return null
         if (CHECK_VALIDATED_TYPED_STACK_TAGS) plan.verifyStackMaps(instance.module, frame.functionIndex)
         if (!reserve(plan, instance.store.config.limits)) return null

@@ -106,6 +106,10 @@ private fun RegisterPlan.verifyVector(row: Int, map: InstructionState) {
     val pos = row * RegisterOp.WIDTH
     val codeWord = code[pos]
     val op = codeWord and 255
+    if (op == RegisterOp.LOAD_VECTOR) {
+        verifyVectorLoad(row, map)
+        return
+    }
     if (op !in ScalarOp.SIMD..RegisterOp.V128_STORE) return
     val site = sites[row]
     val ins = scopes[row].body[site.pc] as Instr.Simd
@@ -135,6 +139,30 @@ private fun RegisterPlan.verifyVector(row: Int, map: InstructionState) {
             else -> ScalarOp.SIMD_MEMORY
         })
     } else check(op == ScalarOp.SIMD && code[pos + 2] == sub)
+}
+
+private fun RegisterPlan.verifyVectorLoad(row: Int, map: InstructionState) {
+    val site = sites[row]
+    val body = scopes[row].body
+    val load = body[site.pc] as Instr.Simd.Memory
+    val consumer = (body[site.pc + 1] as Instr.Simd).operation
+    val pos = row * RegisterOp.WIDTH
+    val packed = code[pos + 1]
+    val payload = code[pos] ushr RegisterOp.PAYLOAD_SHIFT
+    val count = consumer.inputs.size
+    check(usesMemory && load.operation.subOpcode == 0 && load.memoryIndex == 0 && code[pos + 2].toULong() == load.offset)
+    check(count in 1..3 && count <= site.height && site.after == site.offset + 2)
+    check(payload ushr 8 == consumer.subOpcode && consumer.result === ValType.V128 && consumer.inputs.all { it === ValType.V128 })
+    check(map.operands.last() === ValType.I32 && packed and 255 == operand(site, site.height - 1))
+    val destination = payload and 255
+    check(destination < globalBase && (destination == locals + site.height - count ||
+        destination < locals && map.locals[destination] === ValType.V128))
+    check(packed ushr (8 * count) == 0)
+    for (i in 1 until count) {
+        val depth = count - i
+        check(map.operands[map.operands.lastIndex - depth] === ValType.V128)
+        check((packed ushr (8 * i)) and 255 == operand(site, site.height - 1 - depth))
+    }
 }
 
 /** Global slots can only be accessed by copies of the corresponding source instruction. */
@@ -273,6 +301,11 @@ private fun RegisterPlan.verifyChains() {
                 }
                 null
             }
+            op == RegisterOp.LOAD_VECTOR -> {
+                check(vectors)
+                pairs++
+                null
+            }
             op == RegisterOp.COPY_BACK -> {
                 pairs++
                 val target = a ushr 8
@@ -325,7 +358,7 @@ private fun RegisterPlan.canPublish(row: Int): Boolean {
     val b = code[pos + 2]
     fun exits(target: Int) = target <= row || target >= sites.size
     return when (word and 255) {
-        ScalarOp.SIMD_MEMORY, RegisterOp.V128_LOAD, RegisterOp.V128_STORE,
+        ScalarOp.SIMD_MEMORY, RegisterOp.V128_LOAD, RegisterOp.V128_STORE, RegisterOp.LOAD_VECTOR,
         ScalarOp.CALL, ScalarOp.LOAD, ScalarOp.STORE, ScalarOp.CHECKED, RegisterOp.LOAD_TREE,
         in RegisterOp.PAIR_LOAD..RegisterOp.LOAD_WIDE -> true
         ScalarOp.END -> a != 0

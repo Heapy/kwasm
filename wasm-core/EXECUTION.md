@@ -128,6 +128,13 @@ rounding step. Two dependent loads through an `i32` pointer or a load and
 its pure consumer can also share a row. A zero-offset load with a pure
 consumer can supply either outer operand of a separate wide chain.
 If the opcodes fit in bytes, all five operations can share one row.
+A full `v128.load` can supply the last input to an adjacent pure operation
+with one to three vector inputs and a vector result. The scheduler checks
+the name, register, last use, enclosing scope, source PC and entry edges.
+The group keeps the load's recovery map. The arithmetic kernel receives
+its inputs in source order. Set `-Pkwasm.vectorFusion=false` to disable
+only this pattern without changing the SSA graph or scalar schedule.
+
 Write only the final result. On a fault, replay from the first load with the original address,
 stack and countdown. For a local copy followed by a conditional backedge,
 perform the copy before the poll and recover at the original branch PC.

@@ -19,6 +19,7 @@ internal fun Module.planRegisterBody(
     accumulator: Boolean = false,
     superinstructions: Boolean = false,
     canonicalizeNaNs: Boolean = false,
+    vectorFusion: Boolean = true,
 ): RegisterPlan? {
     // Keep the register VM's compilation threshold out of the common IR. Short numeric
     // helpers can still repay lowering when they contain a chain or a guarded return.
@@ -32,6 +33,7 @@ internal fun Module.planRegisterBody(
     ) return null
     if (!graph.recursive) graph.joinArithmetic()
     if (accumulator || superinstructions) graph.scheduleChains(accumulator, superinstructions)
+    if (superinstructions && vectorFusion && graph.domain.vectors && graph.usesMemory) graph.scheduleVectorLoads()
     graph.compact()
     if (graph.mixed) graph.recordOperandTypes(this, functionIndex)
     val globals = graph.allocateGlobals() ?: return null
@@ -133,7 +135,7 @@ private fun ScalarGraph.encode(directCall: Boolean, globals: IntArray, canonical
             code[pos + 1] = i + 1
             continue
         }
-        if (op in RegisterOp.PAIR_I32..RegisterOp.LOAD_TREE) superinstructions++
+        if (op in RegisterOp.PAIR_I32..RegisterOp.LOAD_TREE || op == RegisterOp.LOAD_VECTOR) superinstructions++
         if (row.target == null && row.destination == RegisterOp.ACC) {
             accumulatorTransfers++
         } else if (row.target == null) {

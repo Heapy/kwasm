@@ -660,8 +660,8 @@ private inline fun RegisterPlan.run(
                 }
             }
             else -> {
-                if (vectorSlots && op in ScalarOp.SIMD..RegisterOp.V128_STORE) {
-                    if (!tryVector(pc, slots, base, memory, op, base + dest, a, b)) {
+                if (vectorSlots && op in ScalarOp.SIMD..RegisterOp.LOAD_VECTOR) {
+                    if (!tryVector(pc, slots, base, memory, op, dest, a, b)) {
                         return RegisterExit.atRow(depth, pc, charged)
                     }
                     pc++
@@ -708,10 +708,11 @@ private fun RegisterPlan.tryVector(
     base: Int,
     memory: MemoryInstance?,
     op: Int,
-    dest: Int,
+    payload: Int,
     a: Int,
     b: Int,
 ): Boolean {
+    val dest = base + (payload and 255)
     val stride = stride
     val x = base + (a and 255)
     val y = base + ((a ushr 8) and 255)
@@ -753,10 +754,29 @@ private fun RegisterPlan.tryVector(
         if (address + 16 > mem.byteSize) return false
         val bytes = mem.buffer
         val start = address.toInt()
-        if (op == RegisterOp.V128_LOAD) {
-            for (lane in 0..3) slots[dest + lane * stride] = bytes.readWord(start + lane * 4)
-        } else {
-            for (lane in 0..3) bytes.writeWord(start + lane * 4, slots[y + lane * stride])
+        when (op) {
+            RegisterOp.V128_LOAD -> for (lane in 0..3) slots[dest + lane * stride] = bytes.readWord(start + lane * 4)
+            RegisterOp.V128_STORE -> for (lane in 0..3) bytes.writeWord(start + lane * 4, slots[y + lane * stride])
+            RegisterOp.LOAD_VECTOR -> {
+                if (payload ushr 8 == 0xae) {
+                    for (lane in 0..3) {
+                        val offset = lane * stride
+                        slots[dest + offset] = slots[y + offset] + bytes.readWord(start + lane * 4)
+                    }
+                } else {
+                    val ins = scopes[pc].body[sites[pc].pc + 1] as Simd
+                    val z = base + (a ushr 16)
+                    val lo = bytes.readDoubleWord(start)
+                    val hi = bytes.readDoubleWord(start + 8)
+                    when (ins.operation.inputs.size) {
+                        1 -> slots.vectorResult(dest, stride, ins, lo, hi, 0, 0, 0, 0, canonicalizeNaNs)
+                        2 -> slots.vectorResult(dest, stride, ins, slots.wide(y, stride), slots.wide(y + 2 * stride, stride),
+                            lo, hi, 0, 0, canonicalizeNaNs)
+                        3 -> slots.vectorResult(dest, stride, ins, slots.wide(y, stride), slots.wide(y + 2 * stride, stride),
+                            slots.wide(z, stride), slots.wide(z + 2 * stride, stride), lo, hi, canonicalizeNaNs)
+                    }
+                }
+            }
         }
     }
     return true

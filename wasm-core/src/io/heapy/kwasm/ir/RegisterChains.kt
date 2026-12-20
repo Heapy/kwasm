@@ -1,5 +1,7 @@
 package io.heapy.kwasm.ir
 
+import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.numericOperator
 import io.heapy.kwasm.binary.scalarAccess
 
@@ -87,6 +89,51 @@ internal fun ScalarGraph.scheduleChains(accumulator: Boolean, superinstructions:
             row.left = (row.opcode shl 8) or row.left
             row.operation = RegisterOp.ACC_I32 or (row.operation and ScalarOp.IMMEDIATE)
         }
+    }
+}
+
+/**
+ * A full v128.load immediately followed by a pure vector operator provides its final
+ * input. No other instruction, even an omitted copy or cost-only row, may intervene.
+ * Its recovery map still describes the address and all earlier inputs to the operator.
+ */
+internal fun ScalarGraph.scheduleVectorLoads() {
+    for (index in 1 until rows.size) {
+        val consumer = rows[index]
+        if (consumer.opcode != ScalarOp.SIMD || consumer.entry != null || consumer.omitted) continue
+        val load = rows[index - 1]
+        if (load.omitted || load.opcode != ScalarOp.SIMD_MEMORY || load.simd.operation.subOpcode != 0 ||
+            load.destination < locals || load.scope !== consumer.scope || load.pc + 1 != consumer.pc ||
+            load.after != consumer.offset || load.cost != 1 || consumer.cost != 1
+        ) continue
+        val op = consumer.simd.operation
+        val inputs = op.inputs
+        if (op.result !== ValType.V128 || inputs.isEmpty() || inputs.any { it !== ValType.V128 }) continue
+        // SSA names are one-based. A source may be forwarded only once.
+        val slot = load.destination
+        val peers = when (inputs.size) {
+            1 -> {
+                if (consumer.leftName != index || consumer.left != slot) continue
+                0
+            }
+            2 -> {
+                if (consumer.rightName != index || consumer.right != slot ||
+                    consumer.leftName == index || consumer.left == slot) continue
+                consumer.left shl 8
+            }
+            3 -> {
+                if (consumer.thirdName != index || consumer.third != slot ||
+                    consumer.leftName == index || consumer.left == slot ||
+                    consumer.rightName == index || consumer.right == slot) continue
+                (consumer.left shl 8) or (consumer.right shl 16)
+            }
+            else -> continue
+        }
+        if (consumer.lastReads and (1 shl inputs.lastIndex) == 0) continue
+        val handler = RegisterOp.LOAD_VECTOR or (op.subOpcode shl (RegisterOp.PAYLOAD_SHIFT + 8))
+        val displacement = (load.simd as Instr.Simd.Memory).offset.toInt()
+        rows[index] = load.withConsumer(consumer, handler, load.left or peers, displacement)
+        load.omitted = true
     }
 }
 
