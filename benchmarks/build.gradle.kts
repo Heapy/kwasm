@@ -61,6 +61,7 @@ kotlin {
     }
 
     sourceSets {
+        commonMain { kotlin.srcDir("fixtures/audio") }
         commonMain.dependencies {
             implementation(project(":bindgen-runtime"))
             implementation(project(":core"))

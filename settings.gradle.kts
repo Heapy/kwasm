@@ -65,3 +65,9 @@ project(":snapshot").projectDir = file("wasm-snapshot")
 project(":tck").projectDir = file("wasm-tck")
 project(":test-support-wat").projectDir = file("wasm-wat")
 project(":wasi").projectDir = file("wasm-wasi")
+
+// Isolate the Vector API, native intrinsics and code generators from runtime builds.
+if (providers.gradleProperty("kwasm.vectorStudy").orNull == "true") {
+    include(":vector-study")
+    project(":vector-study").projectDir = file("benchmarks/vector-study")
+}

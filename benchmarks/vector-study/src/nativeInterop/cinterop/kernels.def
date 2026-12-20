@@ -1,0 +1,5 @@
+package = io.heapy.kwasm.study.intrinsics
+headers = kernels.h
+headerFilter = kernels.h compile.h
+compilerOpts = -O3
+linkerOpts.linux = -ldl
