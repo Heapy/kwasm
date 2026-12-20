@@ -29,6 +29,12 @@ public data class ModuleValidationLimits(
     public val maxControlNesting: Long = 512L,
 )
 
+/** Optional instruction sets outside the WebAssembly Core 3.0 profile. */
+@io.heapy.kwasm.ExperimentalKwasmApi
+public data class ModuleFeatures(
+    public val wideArithmetic: Boolean = false,
+)
+
 /** Pure validation entry point for the retained WebAssembly core model. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public object ModuleValidator {
@@ -39,12 +45,13 @@ public object ModuleValidator {
     public fun validate(
         module: Module,
         limits: ModuleValidationLimits = ModuleValidationLimits(),
+        features: ModuleFeatures = ModuleFeatures(),
     ) {
-        validate(module, limits, limits.maxTableElements.toULong())
+        validate(module, limits, limits.maxTableElements.toULong(), features)
     }
 
-    internal fun validate(module: Module, limits: ModuleValidationLimits, maxTableElements: ULong) {
-        Validator(module, limits, maxTableElements).validate()
+    internal fun validate(module: Module, limits: ModuleValidationLimits, maxTableElements: ULong, features: ModuleFeatures) {
+        Validator(module, limits, maxTableElements, features).validate()
     }
 }
 
@@ -57,7 +64,7 @@ internal fun Module.inspectInstructionStates(points: List<InstructionPoint>) {
     val only = points.singleOrNull()
     if (only != null && inspectedSite?.visit(only) == true) return
     val limits = ModuleValidationLimits(maxControlNesting = Long.MAX_VALUE)
-    val validator = Validator(this, limits, ULong.MAX_VALUE)
+    val validator = Validator(this, limits, ULong.MAX_VALUE, ModuleFeatures(wideArithmetic = true))
     if (only != null) {
         val request = InstructionPoint(only.position) { state ->
             only.inspect(state)
@@ -108,6 +115,7 @@ private class Validator(
     private val module: Module,
     private val limits: ModuleValidationLimits,
     private val maxTableElements: ULong,
+    private val features: ModuleFeatures,
 ) {
     private val functionCount = module.importedFunctionCount + module.functions.size
 
@@ -759,6 +767,7 @@ private class Validator(
         is Indexed -> 3L
         is Load, is StoreInstruction -> 3L
         is Bulk -> 4L
+        is WideArithmetic -> 2L
         is Simd.Constant, is Simd.Shuffle -> 6L
         is Simd.Memory -> 6L
         is Simd.Lane -> 3L
@@ -949,6 +958,12 @@ private class Validator(
                 is Numeric -> {
                     repeat(instruction.arity) { pop(instruction.input) }
                     push(instruction.result)
+                }
+                is WideArithmetic -> {
+                    if (!owner.features.wideArithmetic) throw UnsupportedFeature("wide-arithmetic", instructionLocation(instructionIndex))
+                    repeat(instruction.arity) { pop(ValType.I64) }
+                    push(ValType.I64)
+                    push(ValType.I64)
                 }
                 is Simd -> validateSimd(instruction, instructionIndex)
                 is RawImmediate -> when (instruction.opcode) {

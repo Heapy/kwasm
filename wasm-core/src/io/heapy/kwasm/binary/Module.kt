@@ -147,7 +147,8 @@ public class Module internal constructor(
         public fun decode(
             bytes: ByteArray,
             validationLimits: ModuleValidationLimits = ModuleValidationLimits(),
-        ): Module = ModuleDecoder.decode(bytes, validationLimits)
+            features: ModuleFeatures = ModuleFeatures(),
+        ): Module = ModuleDecoder.decode(bytes, validationLimits, features)
     }
 }
 

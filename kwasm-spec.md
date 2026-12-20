@@ -58,7 +58,8 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 | Relaxed SIMD | **MUST** | All 20 operations use the deterministic profile from entry through restore, with every implementation choice set to zero. | [Core numerics](https://webassembly.github.io/spec/core/exec/numerics.html#relaxed-operations) |
 | Threads / shared memory / atomics | **Deferred** | Interacts with KMP memory model; revisit post-1.0 | <https://github.com/WebAssembly/threads>, <https://github.com/WebAssembly/shared-everything-threads> |
 | Stack switching | **Out of scope** | The Runtime's own suspension mechanism covers the host-side use cases; guest-visible stack switching is not exposed | <https://github.com/WebAssembly/stack-switching> |
-| Custom `name` section | **SHOULD** | Parsed for diagnostics/stack traces | Core spec appendix |
+| Custom `name` section | **SHOULD** | Lazy, read-only module, function, local, label, type, table, memory, global, element, data, field and tag names. Malformed payloads are ignored. | [Core appendix](https://webassembly.github.io/spec/core/appendix/custom.html), [extended names](https://github.com/WebAssembly/extended-name-section/blob/main/proposals/extended-name-section/Overview.md) |
+| Wide Arithmetic | **Opt-in extension** | Pass `features = ModuleFeatures(wideArithmetic = true)` to `Module.decode` or `ModuleValidator.validate`. Four operations at `0xfc 19–22` return low and high `i64` words in that order. | [Proposal](https://github.com/WebAssembly/wide-arithmetic/blob/main/proposals/wide-arithmetic/Overview.md) |
 | Component Model / WIT | **Out of scope for the core VM** | Addressed by the bindgen layer (§5.7, M7) | <https://github.com/WebAssembly/component-model> |
 
 `[SPEC-1]` The Runtime MUST reject unsupported features at **validation** time with a diagnostic naming the feature, never by trapping mid-execution.

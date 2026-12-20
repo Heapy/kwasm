@@ -15,6 +15,7 @@ import io.heapy.kwasm.binary.Instr.*
 public class ModuleDecoder(
     private val reader: ByteReader,
     private val validationLimits: ModuleValidationLimits = ModuleValidationLimits(),
+    private val features: ModuleFeatures = ModuleFeatures(),
 ) {
 
     public fun decode(): Module = decodeWithTableLimit(validationLimits.maxTableElements.toULong())
@@ -92,7 +93,7 @@ public class ModuleDecoder(
         }
 
         return reader.buildModule(module, moduleStart).also {
-            ModuleValidator.validate(it, validationLimits, maxTableElements)
+            ModuleValidator.validate(it, validationLimits, maxTableElements, features)
         }
     }
 
@@ -1022,7 +1023,7 @@ public class ModuleDecoder(
             15 -> TableGrow(readIndex(r, "table"))
             16 -> TableSize(readIndex(r, "table"))
             17 -> TableFill(readIndex(r, "table"))
-            else -> r.fail("invalid FC opcode $sub")
+            else -> WideArithmetic.fromCode(sub) ?: r.fail("invalid FC opcode $sub")
         }
     }
 
@@ -1126,10 +1127,11 @@ public class ModuleDecoder(
         public fun decode(
             bytes: ByteArray,
             validationLimits: ModuleValidationLimits = ModuleValidationLimits(),
+            features: ModuleFeatures = ModuleFeatures(),
         ): Module {
             // Reject oversized caller input before the reader takes its private copy.
             checkModuleSize(bytes.size, validationLimits)
-            return ModuleDecoder(ByteReader(bytes), validationLimits).decode()
+            return ModuleDecoder(ByteReader(bytes), validationLimits, features).decode()
         }
 
         private fun checkModuleSize(size: Int, limits: ModuleValidationLimits) {

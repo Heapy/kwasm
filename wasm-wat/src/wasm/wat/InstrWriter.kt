@@ -1,7 +1,8 @@
-@file:OptIn(io.heapy.kwasm.InternalKwasmApi::class)
+@file:OptIn(io.heapy.kwasm.InternalKwasmApi::class, io.heapy.kwasm.ExperimentalKwasmApi::class)
 
 package io.heapy.kwasm.wat
 
+import io.heapy.kwasm.binary.Instr.WideArithmetic
 import io.heapy.kwasm.binary.SimdImmediate
 import io.heapy.kwasm.binary.SimdOperator
 import io.heapy.kwasm.wat.Sexpr.*
@@ -87,7 +88,7 @@ internal class InstrWriter(
             pos++
         }
         when (match.kind) {
-            MatchKind.PLAIN, MatchKind.SATURATING, MatchKind.REF_IS_NULL, MatchKind.GC -> Unit
+            MatchKind.PLAIN, MatchKind.PLAIN_FC, MatchKind.REF_IS_NULL, MatchKind.GC -> Unit
             MatchKind.STRUCT_FIELD, MatchKind.ARRAY_FIXED, MatchKind.ARRAY_COPY,
             MatchKind.ARRAY_DATA, MatchKind.ARRAY_ELEM -> {
                 requiredIndex()
@@ -266,7 +267,7 @@ internal class InstrWriter(
         fun index(space: IndexSpace): Int = args.firstOrNull()?.let(space::resolve) ?: 0
         when (m.kind) {
             MatchKind.PLAIN, MatchKind.REF_IS_NULL -> out.writeByte(m.opcode)
-            MatchKind.SATURATING -> prefixed(m.opcode)
+            MatchKind.PLAIN_FC -> prefixed(m.opcode)
             MatchKind.SIMD -> writeSimd(checkNotNull(SimdOperator.fromCode(m.opcode)), args)
             MatchKind.GC -> out.writeByte(0xfb).writeU32Int(m.opcode)
             MatchKind.GC_TYPE -> out.writeByte(0xfb).writeU32Int(m.opcode).writeU32Int(index(composer.typeIndices))
@@ -283,7 +284,6 @@ internal class InstrWriter(
                         composer.data.resolve(args[1])
                     }
                     MatchKind.ARRAY_ELEM -> composer.elements.resolve(args[1])
-                    else -> error("unexpected GC immediate")
                 }
                 out.writeByte(0xfb).writeU32Int(m.opcode).writeU32Int(type).writeU32Int(second)
             }
@@ -435,7 +435,7 @@ internal class InstrWriter(
 /** Instruction match descriptor produced by [matchMnemonic]. */
 internal data class Match(val text: String, val kind: MatchKind, val opcode: Int = 0)
 internal enum class MatchKind {
-    PLAIN, SATURATING, SIMD, SELECT, I32_CONST, I64_CONST, F32_CONST, F64_CONST,
+    PLAIN, PLAIN_FC, SIMD, SELECT, I32_CONST, I64_CONST, F32_CONST, F64_CONST,
     LOCAL_GET, LOCAL_SET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET,
     BR, BR_IF, BR_TABLE, CALL, CALL_INDIRECT, RETURN_CALL, RETURN_CALL_INDIRECT,
     REF_NULL, REF_FUNC, REF_IS_NULL, CALL_REF, THROW,
@@ -587,7 +587,8 @@ private fun buildMnemonicTable(): Map<String, Match> {
     t["elem.drop"] = Match("elem.drop", MatchKind.ELEM_DROP, 13)
     t["select"] = Match("select", MatchKind.SELECT)
     for ((name, op) in MEM_OPS) t[name] = Match(name, MatchKind.LOAD_STORE, op)
-    for ((name, op) in SAT_OPS) t[name] = Match(name, MatchKind.SATURATING, op)
+    for (op in WideArithmetic.entries) t[op.mnemonic] = Match(op.mnemonic, MatchKind.PLAIN_FC, op.subOpcode)
+    for ((name, op) in SAT_OPS) t[name] = Match(name, MatchKind.PLAIN_FC, op)
     return t
 }
 

@@ -217,6 +217,27 @@ public sealed class Instr {
         override val opcode: Int get() = 0x11_FC
     }
 
+    /** Optional two-result operations. Both results are i64, low word first. */
+    public class WideArithmetic private constructor(
+        public val subOpcode: Int,
+        public val mnemonic: String,
+        public val arity: Int,
+    ) : Instr() {
+        override val opcode: Int = subOpcode shl 8 or 0xFC
+        override fun toString(): String = mnemonic
+
+        public companion object {
+            public val entries: List<WideArithmetic> = listOf(
+                WideArithmetic(19, "i64.add128", 4),
+                WideArithmetic(20, "i64.sub128", 4),
+                WideArithmetic(21, "i64.mul_wide_s", 2),
+                WideArithmetic(22, "i64.mul_wide_u", 2),
+            ).frozen()
+
+            internal fun fromCode(sub: Int): WideArithmetic? = entries.getOrNull(sub - 19)
+        }
+    }
+
     /** Scalar operations, including the eight FC-prefixed saturating conversions. */
     public class Numeric internal constructor(
         override val opcode: Int,

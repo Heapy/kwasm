@@ -97,6 +97,7 @@ private fun effects(opcode: Int): Int = when {
 private fun Instr.loweredEffects(): Int = when {
     this is Instr.RawImmediate -> RUNTIME or TRAP
     this is Instr.Bulk -> TRAP
+    this is Instr.WideArithmetic -> 0
     this === Instr.RefI31 -> 0
     this is Instr.Gc || this is Instr.RefCast -> TRAP
     this is Instr.RefTest -> 0
