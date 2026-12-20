@@ -68,7 +68,13 @@ class RelaxedSimdTest {
             witness(0x111, words("0x7fff7fff"), shorts, shorts)
             val bytes = words("0x80808080")
             witness(0x112, words("0x01000100"), words("-1"), bytes)
-            witness(0x113, words("65535"), bytes, bytes, words("-1"))
+            witness(0x112, shorts, bytes, bytes)
+            witness(0x113, words("-65537"), bytes, bytes, words("-1"))
+            val pairs = "i32x4 0x00008080 0x80800000 0x80808080 0x01010101"
+            witness(
+                0x113, "i32x4 -32768 -32769 0x7fff0000 0x80000003",
+                pairs, pairs, "i32x4 0 -1 0x80000000 0x7fffffff",
+            )
             assertEquals((0x100..0x113).toSet(), checked)
         } finally {
             store.cancel()

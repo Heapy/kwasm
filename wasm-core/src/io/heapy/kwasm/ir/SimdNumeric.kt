@@ -150,19 +150,23 @@ internal fun simdHalf(
             -pureWideNumeric(scalar, a, b)
         }
         in 0x105..0x108 -> multiplyAdd(op, a, b, c, canonicalize)
-        0x112 -> packed(16) {
-            val i = it * 2
-            signedLane(a, 8, i) * signedLane(b, 8, i) + signedLane(a, 8, i + 1) * signedLane(b, 8, i + 1)
-        }
+        0x112 -> packed(16) { dotI8Pair(a, b, it * 2) }
         0x113 -> packed(32) {
-            var sum = lane(c, 32, it)
-            for (i in it * 4 until it * 4 + 4) sum += signedLane(a, 8, i) * signedLane(b, 8, i)
-            sum
+            val i = it * 4
+            lane(c, 32, it) + dotI8Pair(a, b, i) + dotI8Pair(a, b, i + 2)
         }
         0x5e, 0x5f, in 0x67..0x6a, 0x74, 0x75, 0x7a, 0x94, in 0xe0..0xff ->
             floatingHalf(op, upper, a0, a1, b, canonicalize)
         else -> integerHalf(op, a, b, b0.toInt())
     }
+}
+
+// R_idot = R_idot_add = 0. Wrap each signed pair at 16 bits before widening
+// for the accumulator. Two products of -128 by -128 yield -32768.
+private fun dotI8Pair(a: Long, b: Long, i: Int): Long {
+    val first = signedLane(a, 8, i) * signedLane(b, 8, i)
+    val second = signedLane(a, 8, i + 1) * signedLane(b, 8, i + 1)
+    return (first + second).toShort().toLong()
 }
 
 internal fun addI32x2(a: Long, b: Long): Long =
