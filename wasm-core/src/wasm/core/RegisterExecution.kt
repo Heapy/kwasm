@@ -69,12 +69,8 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
         store.config.fuelEnabled -> runMetered(slots, workspace.callers, signals, initial, memory, depth, store.meter)
         mixed -> runMixed(slots, workspace.callers, signals, initial, memory, depth, enabled)
         !recursive -> runLeaf(slots, workspace.callers, signals, initial, memory, enabled)
-        enabled -> run(
-            slots, workspace.callers, signals, initial, memory, depth, checkpoints = true, calls = true, wide = false, vectorSlots = false, meter = null,
-        )
-        else -> run(
-            slots, workspace.callers, signals, initial, memory, depth, checkpoints = false, calls = true, wide = false, vectorSlots = false, meter = null,
-        )
+        enabled -> runRecursive(slots, workspace.callers, signals, initial, memory, depth)
+        else -> runRecursiveWithoutCheckpoints(slots, workspace.callers, signals, initial, memory, depth)
     }
     if (enabled) {
         val correction = if (exit.pc < 0) 0 else sites[exit.pc].offset
@@ -347,6 +343,28 @@ private fun RegisterPlan.runMeteredLeaf(
     meter: ExecutionMeter,
 ): RegisterExit =
     run(slots, callers, signals, initial, memory, 1, checkpoints = true, calls = false, wide = false, vectorSlots = false, meter = meter)
+
+// Keep the two recursive i32 loops out of the entry method so HotSpot can compile
+// each one independently. The control builds without call and backedge polls.
+private fun RegisterPlan.runRecursive(
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
+    memory: MemoryInstance?,
+    depth: Int,
+): RegisterExit =
+    run(slots, callers, signals, initial, memory, depth, checkpoints = true, calls = true, wide = false, vectorSlots = false, meter = null)
+
+private fun RegisterPlan.runRecursiveWithoutCheckpoints(
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
+    memory: MemoryInstance?,
+    depth: Int,
+): RegisterExit =
+    run(slots, callers, signals, initial, memory, depth, checkpoints = false, calls = true, wide = false, vectorSlots = false, meter = null)
 
 private fun RegisterPlan.runMixed(
     slots: IntArray,
