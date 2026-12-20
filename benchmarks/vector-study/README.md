@@ -136,6 +136,29 @@ changed time by −18.1% [−40.2, +12.1] versus Vector API and +3.0%
 Clang template contained `add.4s`. All leaf allocation probes returned
 0 / 0 / 0. No iOS timing or device result is inferred from macOS.
 
+### Repeat on the audited runtime
+
+The [Linux x64 rerun](https://github.com/Heapy/kwasm/actions/runs/50651822668/job/156294887700)
+at [51b30ae](https://github.com/Heapy/kwasm/commit/51b30aed4ef95d84e87b97a3f93712b5b4f7e16a)
+measured eight new rounds. Vector API changed warm time by −63.9%
+[−64.0, −63.7] versus the VM. The generated class improved on Vector API
+by 1.1% [0.7, 1.5], with a first call of 75.6 ms versus 68.1 ms.
+The Native changes were −20.0% [−20.7, −19.3] for SSE2, −20.0%
+[−20.7, −19.2] for SSE4.1 and −19.7% [−20.5, −18.9] for AVX2.
+The generated library changed warm time by +4.6% [−1.3, +10.9] relative
+to SSE2. The two Linux runs used different runners. Compare paired changes
+within a run.
+
+In the [macOS rerun](https://github.com/Heapy/kwasm/actions/runs/50651822668/job/156294887461)
+Vector API changed warm time by −65.6% [−69.9, −60.6] and NEON by +3.5%
+[−3.2, +10.6] versus the VM. The Native compiler added 70.3 ms of startup
+and increased warm time by 6.1% [2.4, 10.0] versus the VM. Relative to the
+precompiled operation, generation changed JVM time by −4.7% [−22.1, +16.6]
+and Native time by +2.5% [−3.1, +8.6]. All four runtime and target pairs
+in the two reruns passed the five tests and the allocation probes again
+reported 0 / 0 / 0 on both desktop hosts. Neither Apple CI run replicated
+the clear NEON benefit on the local M4 Max. Keep platform selection explicit.
+
 ### Evidence and limits
 
 - [Backend tests](src/commonTest/kotlin/io/heapy/kwasm/study/BackendTest.kt)
