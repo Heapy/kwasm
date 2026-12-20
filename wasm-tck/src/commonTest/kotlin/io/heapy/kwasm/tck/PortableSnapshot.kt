@@ -29,8 +29,9 @@ import kotlinx.coroutines.withTimeout
 /**
  * This small deterministic guest is the only input to the transfer test. It keeps
  * the same struct alive through a global and an externalized table element.
- * The live operand comes from a host constant. The suspended call reads and
- * updates a shared cell through different global indices.
+ * A metered register loop reaches a host constant and exits to an enclosing
+ * block. Its i64 result stays live during the import. Only the high word
+ * contributes to the resumed result.
  */
 private val portableModule = $$"""
     (module
@@ -43,9 +44,19 @@ private val portableModule = $$"""
       (global $object (mut anyref) (ref.null any))
       (global $samples (ref 1) (array.new_fixed 1 3 (i32.const 0) (i32.const 0x80fe) (i32.const -1)))
       (table 1 externref)
-      (func (param i32) (result i32)
+      (func (param i32) (result i32) (local i32 i64)
+        (local.set 1 (global.get $bias))
         (block (result i32)
-          (i32.add (global.get $bias) (call 0 (local.get 0)))))
+          (block (result i64)
+            i64.const 0
+            (loop (param i64)
+              i64.const 0x100000001 i64.add local.tee 2
+              local.get 2 i32.wrap_i64 local.get 1 i32.ge_u br_if 1
+              br 0)
+            unreachable)
+          (local.set 0 (call 0 (local.get 0)))
+          i64.const 32 i64.shr_u i32.wrap_i64
+          local.get 0 i32.add))
       (func (export "run") (result i32)
         (global.set $object (struct.new 0 (i32.const 31)))
         (table.set (i32.const 0) (extern.convert_any (global.get $object)))
@@ -87,6 +98,7 @@ private suspend fun captureTransfer(source: Instance): ByteArray = coroutineScop
     try {
         source.store.awaitSnapshotCapturable()
         assertEquals(StoreStatus.InHostImport, source.store.status.value)
+        assertEquals(1, source.store.codeCacheStats().registerPrograms)
         val reference = KwasmSnapshot.capture(source)
         val output = ByteArray(reference.size)
         assertEquals(reference.size, KwasmSnapshot.captureInto(source, output))
@@ -104,12 +116,12 @@ internal suspend fun verifyPortableSnapshot(incoming: ByteArray?) = withTimeout(
     val target = storeForTransfer()
     try {
         val baseline = Instance(baselineStore, module, transferImports())
-        baselineStore.addFuel(100)
+        baselineStore.addFuel(200)
         val expected = baseline.invoke("run")
         assertEquals(listOf(Value.I32(46)), expected)
 
         val source = Instance(sourceStore, module, transferImports(park = true))
-        sourceStore.addFuel(100)
+        sourceStore.addFuel(200)
         val encoded = captureTransfer(source)
         val snapshot = incoming ?: encoded
 
@@ -123,6 +135,7 @@ internal suspend fun verifyPortableSnapshot(incoming: ByteArray?) = withTimeout(
         }
         val imports = transferImports()
         val restored = KwasmSnapshot.restore(snapshot, module, target, imports)
+        assertEquals(0, target.codeCacheStats().registerPrograms)
         assertEquals(0, target.pendingImport?.functionIndex)
         assertEquals(46L, target.gcHeapStats().liveBytes)
         assertEquals(Value.I32(9), imports.globals[2].value)

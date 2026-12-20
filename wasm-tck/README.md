@@ -52,9 +52,12 @@ python3 scripts/verify-snapshot-transfer.py --write wasm-tck/build/portable.bin 
 python3 scripts/verify-snapshot-transfer.py --received wasm-tck/build/portable.bin iosSimulatorArm64Test
 ```
 
-The receiver rejects a mismatched host constant and a split pair of shared
-globals. It then restores the incoming bytes in the same store, compares its
-own capture, and verifies the resumed guest's result, shared state and fuel.
+The fixture parks at a host call with a live `i64` from a metered register
+loop. Resuming needs its high word. The receiver starts with an empty
+register cache and rejects a mismatched host constant and a split pair of
+shared globals. It then restores the incoming bytes in the same store,
+compares its own capture and verifies the resumed guest's result,
+shared state and fuel.
 The [Kotlin/WASI command test](../README.md#run-a-kotlin-script-as-a-wasi-command)
 also checks that resuming a parked host call produces the expected output once.
 
