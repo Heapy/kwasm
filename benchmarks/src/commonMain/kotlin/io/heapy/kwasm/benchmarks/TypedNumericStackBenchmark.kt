@@ -13,7 +13,7 @@ import kotlinx.benchmark.Setup
 import kotlinx.benchmark.State
 import kotlinx.coroutines.runBlocking
 
-/** Focused coverage for numeric result pushes, loads, and conversions. */
+/** Mixed integer and floating-point loads, arithmetic and conversions. */
 @State(Scope.Benchmark)
 public open class TypedNumericStackBenchmark {
     private lateinit var instance: Instance
@@ -41,7 +41,7 @@ public open class TypedNumericStackBenchmark {
         return (result.single() as Value.I64).v
     }
 
-    private companion object {
+    internal companion object {
         const val ROUNDS: Int = 4_096
         const val EXPECTED_CHECKSUM: Long = 2_266_456_111_338_158_489L
 

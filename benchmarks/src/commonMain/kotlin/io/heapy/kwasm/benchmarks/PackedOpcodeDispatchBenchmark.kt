@@ -14,7 +14,7 @@ import kotlinx.benchmark.Setup
 import kotlinx.benchmark.State
 import kotlinx.coroutines.runBlocking
 
-/** Measures primitive local-transfer dispatch without arithmetic superinstructions. */
+/** Measures loop dispatch after redundant local transfers are eliminated. */
 @State(Scope.Benchmark)
 public open class PackedOpcodeDispatchBenchmark {
     private lateinit var module: Module

@@ -6,6 +6,7 @@ import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.testing.AbstractTestTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -48,15 +49,20 @@ kotlin {
     jvm {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
     }
-    macosArm64()
-    linuxArm64()
-    linuxX64()
+    for (host in listOf(macosArm64(), linuxArm64(), linuxX64())) {
+        host.binaries.executable("registerStudy", listOf(NativeBuildType.RELEASE)) {
+            entryPoint = "io.heapy.kwasm.benchmarks.study.main"
+            baseName = "register-study"
+        }
+    }
 
     sourceSets {
         commonMain.dependencies {
+            implementation(project(":bindgen-runtime"))
             implementation(project(":core"))
             implementation(project(":snapshot"))
             implementation(project(":test-support-wat"))
+            implementation(project(":wasi"))
             implementation(libs.chasm.kmp)
             implementation(libs.kotlinx.benchmark.runtime)
             implementation(libs.kotlinx.coroutines.core)
@@ -89,6 +95,9 @@ benchmark {
             reportFormat = "json"
             if (!hasCoreMarkAsset.get()) {
                 exclude("ExternalCoreMarkBenchmark")
+            } else {
+                // Keep the history profile comparable to revisions with only the unmetered row.
+                exclude("ExternalCoreMarkBenchmark.coreMarkUnitFuel")
             }
             for (workload in separateWorkloads) exclude(workload)
             advanced("jvmForks", measurementForks)
@@ -216,7 +225,7 @@ benchmark {
             include("GuestWorkloadsBenchmark.fib35CheckpointEnabled")
             include("GuestWorkloadsBenchmark.sha256LoopCheckpointEnabled")
             include("GuestWorkloadsBenchmark.jsonParseCheckpointEnabled")
-            include("ExternalCoreMarkBenchmark")
+            include("ExternalCoreMarkBenchmark.coreMarkWasm")
             include("PinnedChasmBenchmark")
             advanced("jvmForks", measurementForks)
             advanced("nativeFork", "perBenchmark")
@@ -233,7 +242,7 @@ benchmark {
             include("GuestWorkloadsBenchmark.fib35CheckpointEnabled")
             include("GuestWorkloadsBenchmark.sha256LoopCheckpointEnabled")
             include("GuestWorkloadsBenchmark.jsonParseCheckpointEnabled")
-            include("ExternalCoreMarkBenchmark")
+            include("ExternalCoreMarkBenchmark.coreMarkWasm")
             advanced("jvmForks", measurementForks)
             advanced("nativeFork", "perBenchmark")
             advanced("nativeGCAfterIteration", true)
@@ -296,6 +305,15 @@ val fibFixture = canonicalFixtureDirectory.map { it.file("fib.wasm") }
 val shaFixture = canonicalFixtureDirectory.map { it.file("sha256.wasm") }
 val jsonFixture = canonicalFixtureDirectory.map { it.file("json.wasm") }
 val jvmMainCompilation = kotlin.targets.getByName("jvm").compilations.getByName("main")
+
+tasks.register<Sync>("stageRegisterStudyJvm") {
+    group = "benchmark"
+    description = "Stage an isolated JVM classpath for one register VM study build."
+    dependsOn(jvmMainCompilation.compileTaskProvider)
+    from(jvmMainCompilation.output.allOutputs) { into("classes") }
+    from(checkNotNull(jvmMainCompilation.runtimeDependencyFiles)) { into("lib") }
+    into(layout.buildDirectory.dir("register-study/jvm"))
+}
 
 tasks.register<JavaExec>("jvmWasmGcProbe") {
     group = "benchmark"

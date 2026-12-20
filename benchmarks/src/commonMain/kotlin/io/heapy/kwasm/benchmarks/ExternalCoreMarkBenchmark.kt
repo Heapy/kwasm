@@ -3,6 +3,7 @@ package io.heapy.kwasm.benchmarks
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.Linker
 import io.heapy.kwasm.Store
+import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Module
@@ -25,6 +26,7 @@ import kotlinx.coroutines.runBlocking
 @State(Scope.Benchmark)
 public open class ExternalCoreMarkBenchmark {
     private lateinit var instance: Instance
+    private lateinit var metered: Instance
     private lateinit var exportName: String
 
     @Setup
@@ -35,15 +37,23 @@ public open class ExternalCoreMarkBenchmark {
         exportName = PlatformBinary.environment("KWASM_COREMARK_EXPORT") ?: "run"
         val module = Module.decode(PlatformBinary.read(path))
         instance = module.instantiateCoreMark(Store(), exportName)
+        val config = StoreConfig(fuelEnabled = true, initialFuel = Long.MAX_VALUE)
+        metered = module.instantiateCoreMark(Store(config), exportName)
     }
 
     @TearDown
     public fun cleanup() {
         instance.store.cancel()
+        metered.store.cancel()
     }
 
     @Benchmark
-    public open fun coreMarkWasm(): Float = runBlocking {
+    public open fun coreMarkWasm(): Float = runGuest(instance)
+
+    @Benchmark
+    public open fun coreMarkUnitFuel(): Float = runGuest(metered)
+
+    private fun runGuest(instance: Instance): Float = runBlocking {
         val result = instance.invoke(exportName).single() as Value.F32
         CoreMarkFixture.requireValidScore(result.v)
     }

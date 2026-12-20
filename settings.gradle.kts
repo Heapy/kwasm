@@ -32,6 +32,7 @@ rootProject.name = "kwasm"
 
 include(
     ":annotations",
+    ":benchmark-guest",
     ":benchmarks",
     ":bindgen-api",
     ":bindgen-ksp",
@@ -49,6 +50,7 @@ include(
 )
 
 project(":annotations").projectDir = file("wasm-annotations")
+project(":benchmark-guest").projectDir = file("benchmarks/guest")
 project(":benchmarks").projectDir = file("benchmarks")
 project(":bindgen-api").projectDir = file("wasm-bindgen-api")
 project(":bindgen-ksp").projectDir = file("wasm-bindgen-ksp")
