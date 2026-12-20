@@ -50,6 +50,10 @@ kotlin {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
     }
     for (host in listOf(macosArm64(), linuxArm64(), linuxX64())) {
+        host.binaries.executable("memoryStudy", listOf(NativeBuildType.RELEASE)) {
+            entryPoint = "io.heapy.kwasm.benchmarks.memory.main"
+            baseName = "memory-study"
+        }
         host.binaries.executable("registerStudy", listOf(NativeBuildType.RELEASE)) {
             entryPoint = "io.heapy.kwasm.benchmarks.study.main"
             baseName = "register-study"
