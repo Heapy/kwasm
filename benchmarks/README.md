@@ -14,6 +14,11 @@ and preserves the raw and normalized evidence.
 
 ## Workloads
 
+The [register VM study](REGISTER_STUDY.md) crosses accumulator forwarding
+with expanded SSA-based superinstructions. Its separate driver checks
+the same guest binaries against single stepping on JVM and Native before
+measuring cold and warm execution, resident memory and code size.
+
 The separate [WasmGC profile](WASM_GC.md) exercises array allocation, reads,
 writes, copying, mixed struct creation, snapshot capture, restore and full
 round trips. Run `./gradlew :benchmarks:jvmWasmGcBenchmark` or the matching
@@ -101,14 +106,12 @@ out. It also suppresses checkpoints on calls and loop backedges.
 It is unsafe for production because cancellation, pausing, snapshots, and
 fuel depend on checkpoints.
 
-### What the integer workloads measure
+### What the numeric workloads measure
 
-The [planner](../wasm-core/src/io/heapy/kwasm/ir/I32Planner.kt) can turn a bounded
-`i32` function or loop into a sequence of operations on numbered slots.
-The store caches that plan. A slot indexes a Kotlin `IntArray` reused
-across programs in the same store.
-Cache misses, fuel accounting and execution listeners can keep a guest in
-the ordinary interpreter. Both checkpoint modes can use a plan.
+The [register VM](../wasm-core/EXECUTION.md#ssa-and-register-execution) runs
+bounded scalar functions and loops on scratch arrays shared by one store.
+Both checkpoint modes can use a plan. The cache statistics report admitted
+programs, code bytes, source position bytes and shared scratch bytes separately.
 
 For example, consider this part of an arithmetic loop:
 
@@ -121,7 +124,7 @@ i32.xor
 local.set 0
 ```
 
-The [executor](../wasm-core/src/wasm/core/I32Execution.kt) can compute
+The [executor](../wasm-core/src/wasm/core/RegisterExecution.kt) can compute
 `slot[0] = slot[0] xor slot[1].rotateRight(3)` in one dispatch. Both
 operators are pure and neither can trap. The plan still accounts for the
 original instruction count and the peak of three operands. A pending
@@ -129,15 +132,11 @@ pause at the next loop back edge must expose the original branch and
 the updated locals. See [the arithmetic tests](../wasm-core/test/wasm/core/I32ArithmeticTest.kt)
 for comparisons against the ordinary interpreter.
 
-The outer XOR still uses the normal binary instruction. Its first
-operand also encodes the rotation and second input slot. After the
-interpreter computes the combined result, it skips the next row. That
-row is still available to a branch that enters it directly. Plans
-without self-calls use absolute slots for arithmetic and memory access.
-Both checkpoint modes share this loop, with polling conditional on the
-mode at control transfers. A load or store checks the live memory size
-before touching a slot or byte. On failure the source instruction runs
-in the interpreter to report the original trap.
+The XOR row also encodes the rotation and second input register.
+Two independent constant rotations feeding one pure binary operation can
+share a row. An incoming edge to the consumer keeps the operations separate.
+A load or store checks the live memory size before touching a slot or byte.
+On failure the interpreter reports the trap at the original instruction.
 
 For wrapping addition, multiplication, AND, OR and XOR, the planner can
 also use that instruction for `(a op b) op constant`. Associativity lets
@@ -147,18 +146,20 @@ shift followed by a constant AND mask can use one row. The original slot
 number and the low five bits of the shift share an operand, leaving room
 for an arbitrary 32-bit mask.
 
-The workloads exercise different parts of this path:
+The workloads exercise different parts of this path.
 
 - The rotate/xor/add loop benefits from combining arithmetic operations.
+- `mixedI64F32F64` combines memory operations, conversions, rotations and
+  floating-point arithmetic. Check the raw-bit checksum on both hosts.
 - Recursive Fibonacci still makes every recursive call. An eligible
   self-call saves a return position and advances to the next group of
   slots. A fused argument goes directly into the callee's first slot.
   If the call must pause or exceeds scratch space, the executor rebuilds
   the ordinary frames with the argument on the caller's stack.
-- `PackedOpcodeDispatchBenchmark.localTransferCheckpointEnabled` reuses a
-  prepared instance. `firstInvokeCheckpointEnabled` creates a store and
-  instance and includes plan construction. An optimization that saves
-  time per iteration can still cost more on the first invocation.
+- `localTransferCheckpointEnabled` reuses a prepared instance. Its repeated
+  local copies expose copy elimination, so this workload measures the
+  remaining loop and branch costs. `firstInvokeCheckpointEnabled` creates
+  a store and instance and includes plan construction.
 
 For an end-to-end speedup, compare the same enabled workload on both
 revisions. Divide the earlier time by the later time for each workload,
@@ -401,21 +402,23 @@ the cached bytes on each invocation and leaves local Chasm checkouts alone.
 export KWASM_COREMARK_WASM="$(scripts/prepare-benchmark-upstreams.sh)"
 ```
 
-With that variable set, the benchmark tests compare single stepping, metered
-IR dispatch and unmetered slot execution. They verify the guest score, all
-linear memory bytes and the fuel charged by both metered modes. Run this
-check before interpreting changes in wall time.
+With that variable set, the benchmark tests compare single stepping,
+metered register execution and unmetered register execution. They verify
+the guest score, all linear memory bytes and the fuel charged by both
+metered modes. Run this check before interpreting changes in wall time.
 
 ```shell
 ./gradlew :benchmarks:jvmTest :benchmarks:macosArm64Test
 ```
 
-To time CoreMark alone, run the external profile.
+The external profile times the same guest without fuel (`coreMarkWasm`) and
+with one unit per source instruction (`coreMarkUnitFuel`). Each has its own
+store, memory and virtual clock.
 
 ```shell
 KWASM_COREMARK_WASM=/absolute/path/coremark.wasm \
 KWASM_COREMARK_EXPORT=run \
-./gradlew :benchmarks:jvmExternalBenchmark
+./gradlew :benchmarks:jvmExternalBenchmark :benchmarks:macosArm64ExternalBenchmark
 ```
 
 For the NFR-1 comparison, `externalComparison` runs kwasm and the pinned

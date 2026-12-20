@@ -307,7 +307,13 @@ resolves them against its own bindings through methods such as
 Execution plans belong to the store. Instances of the same decoded module
 in one store reuse plans while reading their own memories and locals.
 `store.codeCacheStats()` reports body counts, specialization decisions and
-primitive payload sizes while idle or parked. Exhausting a cache budget
+primitive payload sizes while idle or parked. `registerCandidates` and
+`registerPrograms` count attempted and admitted scalar plans.
+`registerCodeBytes`, `registerSiteBytes` and `registerScratchBytes` measure
+encoded words, packed source positions and shared workspace.
+`registerAccumulatorTransfers` and `registerSuperinstructions` count
+static selections in admitted programs. The default [schedule C](benchmarks/REGISTER_STUDY.md)
+uses superinstructions without an accumulator. Exhausting a cache budget
 falls back to on-demand lowering. Snapshots omit this cache.
 See [execution and code generation](wasm-core/EXECUTION.md) for the common
 IR, interpreter tiers, state at exits and the proposed JIT boundary.

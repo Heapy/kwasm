@@ -281,7 +281,7 @@ Flagship demo (post-M6): a durable Kotlin plugin — starts on a JVM server, is 
 
 ## 10. Open questions
 
-1. Which measured hot regions warrant a [portable control-flow graph](wasm-core/EXECUTION.md#next-tier-design) and eventual code generation on each host?
+1. Which measured hot regions warrant extending the [register VM](wasm-core/EXECUTION.md#ssa-and-register-execution) or generating host code?
 2. Long-term EH story: drop legacy encoding once the Kotlin toolchain defaults to `exnref`?
 3. GC deep-mapping onto host classes (zero-copy strings, direct `externref` field access) — research track, JVM-first?
 4. Threads: wait for shared-everything-threads to settle, or ship bounded "instance-per-coroutine + message passing" guidance instead?

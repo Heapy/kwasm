@@ -9,7 +9,7 @@ either host. Executable plans are disposable.
 | Lifetime | Owner | Data |
 | --- | --- | --- |
 | Decoded module | `Module` | Frozen instructions and types, body identities, export index, immutable layouts |
-| Store | `ExecutionCode` | Bounded plans, IR words, fusions, slot programs and reusable scratch |
+| Store | `ExecutionCode` | Bounded plans, IR words, fusions, register programs and reusable scratch |
 | Instance | `Instance` | Linked functions, tags, memories, tables, globals and segments |
 | Active invocation | `ExecutionStack` | Typed values, locals, guest frames and nested controls |
 
@@ -27,7 +27,8 @@ Kotlin standard library and kwasm opt-in annotations. Keep linking, coroutine
 suspension and mutable execution state on the runtime side of this boundary.
 
 1. Validation checks typed source instructions. The validator and IR share
-   [numeric signatures and trap flags](src/io/heapy/kwasm/binary/NumericOperators.kt).
+   [numeric signatures and trap flags](src/io/heapy/kwasm/binary/NumericOperators.kt)
+   and [scalar memory widths](src/io/heapy/kwasm/binary/ScalarAccess.kt).
 2. [Lowering](src/io/heapy/kwasm/ir/ExecutableBody.kt) keeps one 64-bit word per
    source PC. The low half carries the operation, effects and a 12-bit memory or
    table selector. The high half carries a literal, index or unsigned offset.
@@ -39,35 +40,148 @@ suspension and mutable execution state on the runtime side of this boundary.
    steps once per source instruction. The outer coroutine handles suspension.
    A call or an exception can replace the active body even when pooled frame
    identity stays the same. Redispatch from the live stack after either transfer.
-4. [Fusion](src/io/heapy/kwasm/ir/I32Fusion.kt) groups adjacent words. Keep
+4. [Fusion](src/io/heapy/kwasm/ir/Fusion.kt) groups adjacent words. Keep
    every source PC enterable. Do not start a group across the next poll or
    without space for its transient operands. Report a fault at its member PC
-   and charge only the prefix through that instruction.
-5. A [field reader](src/io/heapy/kwasm/ir/FieldRead.kt) can replace one
-   argument with a struct field at a non-tail guest call. The call still polls
-   and checks frame and local limits. Its callee must fit before the next
-   checkpoint and have no observable intermediate effects. A listener, custom
-   costs, a null value or a failed cast require the real frame. Fall back
-   before consuming the receiver or charging any callee instruction.
-6. The [slot planner](src/io/heapy/kwasm/ir/I32Planner.kt) lowers selected
-   `i32` functions and loops using module declarations. [Admission](src/wasm/core/I32Specializer.kt)
-   accounts for emitted words and one shared workspace per store. The
-   [executor](src/wasm/core/I32Execution.kt) runs without fuel or listeners.
-   The inner loop takes scratch arrays, memory, checkpoint state and a depth
-   limit. It has no reference to a store or guest frame. Each `br_table` target
-   and its signed cost adjustment occupy one word after the instruction rows.
-   The return word carries a charge, depth and one-based row. Row zero means
-   completion with the result in slot zero or the loop's locals in their slots.
-   Other rows identify a resume site and its cost offset. A fused call exits
-   after evaluating its argument even when a branch jumped to the start of the row.
-   The executor publishes results or reconstructs the complete caller chain,
-   controls, locals, operands and countdown before reusing scratch.
+   and charge only the prefix through that instruction. Field paths follow
+   the current references through `struct.get` and `ref.cast`. Publish only
+   the last field. Retry from `local.get` on a null receiver or a failed cast.
+5. [Inlining](src/io/heapy/kwasm/ir/InlinePlan.kt) recognizes a complete
+   path with one transient operand and no observable writes. The path can
+   return an argument, a global, a field or an array length. A zero global
+   can select an early return. A null field can skip a slow arm. Read the
+   current value on every invocation. A failed cast or null receiver needs
+   the callee's trap PC.
 
-With `-Pkwasm.validatedStackChecks=true` the runtime also
-[cross-checks](src/io/heapy/kwasm/ir/I32StackMaps.kt) the control path and
-operand layout of reachable slot rows against the validator. A standalone
-loop leaves any prefix below its entry height in the interpreter. A fused
-`local.tee` can supply an omitted branch condition from a local on exit.
+   A guarded field read can use two local getters. Resolve only single-field
+   projections with one parameter, one result and no declared locals.
+   Reserve capacity for both the outer call and one getter. Check signals
+   at both calls before committing, charge both bodies including explicit
+   returns and renew the countdown at the last call. A pending signal or a
+   short fuel slice keeps the original frames and checkpoints.
+6. [Scalar lowering](src/io/heapy/kwasm/ir/ScalarLowering.kt) builds a
+   bounded [graph](src/io/heapy/kwasm/ir/ScalarGraph.kt) for scalar numeric
+   functions and isolated loops. The common passes produce SSA definitions,
+   source positions, physical aliases and last uses. The register backend
+   consumes this graph and discards it after encoding. The backend decides
+   which short functions merit a plan. Pure arithmetic chains, loops,
+   recursion and guarded returns can repay setup even in a short body.
+   [Admission](src/wasm/core/RegisterSpecializer.kt) charges code, source
+   positions and the largest shared scratch space to the store. Custom costs
+   and listeners keep execution in the interpreter. With NaN canonicalization
+   enabled, integer-only regions still run in registers. A floating-point
+   operand in the source forces fallback even when folding would erase it.
+
+## SSA and register execution
+
+[SSA construction](src/io/heapy/kwasm/ir/ScalarSsa.kt) names each definition
+and passes the live frame prefix as block arguments. Forward edges keep a name
+only when all preceding definitions agree. Loop headers give fresh names to
+arguments and locals written on any path back to the header. Other locals
+keep their incoming definitions.
+
+A stack operand may share a local's register until that local changes. Keep
+the original read if both versions are live. Reuse an arithmetic expression
+only while its inputs and its result register still name the same values.
+Commutative integer expressions use the same lookup key in both operand
+orders. Simplify `i32` and `i64` identities at their full width and mask
+shift counts as in Wasm. A left-hand `i32` literal can move to the immediate
+slot by reversing an ordered comparison. A backedge still recovers the
+original operands at the source PC.
+Keep loads, stores, calls and potentially trapping operations in source order,
+even when the result of an expression or a `select` is known. Fold pure
+wide operations with the [same arithmetic](src/io/heapy/kwasm/ir/WideNumeric.kt)
+as the interpreter. Leave floating-point NaN results for the executing host.
+
+In nonrecursive loops, register operands with identical constant bits can
+share a slot above the guest peak. Initialize these slots once at plan
+entry and skip the initializers on every backedge. Each original use still
+costs fuel. Recovery maps can read these slots until the plan exits.
+
+Remove redundant copies and dead results before relocating labels. At a
+forward branch keep locals live on either path. Keep the full frame at a
+possible exit. Source offsets include eliminated instructions.
+The [encoder](src/io/heapy/kwasm/ir/RegisterEncoding.kt)
+uses three 32-bit words per row. A parallel `LongArray` holds the source PC,
+height, two cost offsets and the index of the operand map in the code
+buffer. Scope references stay in a separate array. A table choice packs a
+target and a signed countdown adjustment. Optional per-edge copies
+move label arguments only on the taken path, after checking for a pending
+pause. Branches may enter only the first operation of a fused group.
+
+The [register schedules](src/io/heapy/kwasm/ir/RegisterChains.kt) run after
+the common passes and baseline fusions. The default enables additional
+superinstructions and leaves the accumulator off. An adjacent use must read the same
+SSA name and physical slot for the last time, within one control scope and
+without another incoming edge. Combine two pure i32 operations or up to
+three wide operations in the original operand order. Wide chains use the
+literal word for a third register operation. Keep every floating-point
+rounding step. Two dependent loads through an `i32` pointer or a load and
+its pure consumer can also share a row. A zero-offset load with a pure
+consumer can supply either outer operand of a separate wide chain.
+If the opcodes fit in bytes, all five operations can share one row.
+Write only the final result. On a fault, replay from the first load with the original address,
+stack and countdown. For a local copy followed by a conditional backedge,
+perform the copy before the poll and recover at the original branch PC.
+In the accumulator builds, forward remaining arithmetic edges through one unboxed accumulator,
+including edges between fused groups. No checkpoint, exception, call,
+branch or recovery map can observe that accumulator. See the
+[four build variants](../benchmarks/REGISTER_STUDY.md).
+
+The [VM](src/wasm/core/RegisterExecution.kt) keeps low words in one bank and
+adds a high bank for mixed `i32`, `i64`, `f32` and `f64` programs. Guest
+limits use the original operand peak even if allocation removed every
+temporary. A single function result returns in register zero. Multiple results
+follow the locals. An isolated loop takes its parameters and returns its
+results above the locals, writes locals back and leaves the outer stack
+prefix untouched. A plan may skip reference and vector locals that only
+the interpreter touches. Those slots stay in the guest frame, including
+on a slow exit. Self-calls require scalar locals and a single result.
+They share a bounded stack of return PCs and result registers.
+
+For numeric globals, the encoder assigns a slot after the loop constants
+and lowers each access to a move. One word per binding at the end of the
+code buffer identifies the global and whether the plan can write it. Read
+the active instance on entry. Publish changes before every exit, preserving
+floating-point bits. Self-calls, a full register file or aliased global
+imports require fallback. This keeps instance data out of shared plans.
+
+Non-tail guest calls can run an inline plan or a cached, acyclic register
+function without memory accesses or global writes directly on the caller's
+arguments. The call still polls and checks frame and local limits. The original operand
+peak must fit and the whole callee must finish before the next checkpoint.
+Keep the arguments and countdown unchanged until success. A failed guard
+or arithmetic trap retries from entry with a real frame. Listeners and
+custom costs always see the ordinary call.
+
+Unit-cost fuel uses the source offsets. Enter only if the current slice
+can cover the planned region. At a call or backedge, commit the
+executed prefix only when the next slice can also cover the chain of
+returns. Until the owner settles the burn, external refills can only
+increase the balance. A previously observed balance can therefore cover
+several full slices. Recheck it before a short slice and invalidate it on
+settlement or restore. If a slice is too short, restore the pre-transfer
+PC and let the interpreter reach the first unpaid instruction. A pending
+signal takes the same exit.
+
+After a pause or snapshot restore, execute from the saved PC. For each
+loop active in the top frame, reconsider register execution once on its
+first taken backedge, after the label arguments and poll have completed.
+A short refill can still force single stepping. A later pause grants a
+new attempt. This hint belongs to the running control and is never saved.
+
+At a slow exit, restore the caller chain and reconstruct live operands from
+registers before reusing scratch. Mixed plans obtain operand tags at exit
+sites from the [validator](src/io/heapy/kwasm/ir/RegisterStackMaps.kt).
+A fused argument is ready at the call PC. Failed memory accesses and checked
+arithmetic leave their inputs intact for replay. An `if` arm ending in a
+throw or `unreachable` can exit at its first PC with the condition consumed
+and its parameters intact. A function with an early return can also leave
+at a subsequent call in the root body. Publish all its arguments before
+the interpreter charges and polls the call. With
+`-Pkwasm.validatedStackChecks=true`, admission also cross-checks reachable
+source positions, control signatures, label argument transfers, operand
+types, recovery registers, global bindings and the encoded accumulator data flow.
 
 ## State at an execution boundary
 
@@ -113,21 +227,12 @@ Build a taken edge from the prefix below `stackBase` and the last
 all values except the condition. Check both edges against the destination
 maps before allocating slots.
 
-## Next tier design
+## Future backends
 
-Start with a bounded function-local control-flow graph for a measured hot region.
-Use the stack map at each entry as its signature. Represent join values as typed
-block parameters. A branch supplies the target's label operands, unwinds controls
-and keeps the target loop active for a backedge. Preserve source positions for
-calls, faults and exits. Keep memory, table, heap, import and checkpoint effects
-in source order. The current trap flag alone cannot prove an operation is pure.
-
-First execute the graph through a portable slot backend. Compare it with
-single stepping on results, trap PCs, fuel, cancellation, pause points and
-snapshot replay. Reuse this contract for an optional JVM code generator and
-a separate Native backend where the host permits executable code. Every
-unsupported target or region keeps the interpreter. Keep host references in
-traceable slots across calls.
+An optional JVM or Native code generator can consume the same control-flow
+and exit contracts. Keep host references in traceable slots across calls.
+Compare results, trap PCs, fuel, cancellation, pause points and snapshot
+replay with single stepping. Retain the interpreter on every host.
 
 Promote a region only when savings cover compilation, code size and exit costs.
 Measure cold CLI runs, alternating plugin stores, UI import traffic and suspended
