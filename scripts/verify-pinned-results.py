@@ -3,17 +3,17 @@
 import argparse
 from pathlib import Path
 
-from pinned_wasm import inventory, test_output
+from pinned_wasm import CORPORA, REQUIRED, inventory, test_output
 
 
-def verify_conversion():
+def verify_conversion(corpus):
     root = Path("wasm-tck/build/generated/tck")
-    inventory(root, "json")
+    size = len(inventory(root, "json", corpus))
     lines = (root / "_conversion-summary.txt").read_text().splitlines()
     for expected in (
-        "source scripts: 192",
-        "converted scripts: 192",
-        "converted by WABT: 162",
+        f"source scripts: {size}",
+        f"converted scripts: {size}",
+        f"converted by WABT: {size - 30}",
         "converted by wasm-tools: 30",
         "Zero data count scripts: 2",
         "converter-excluded scripts (not executed): 0",
@@ -23,12 +23,14 @@ def verify_conversion():
             raise SystemExit(f"unexpected pinned corpus conversion. Expected {expected}")
 
 
-def verify(target):
+def verify(target, corpus):
+    size = len(corpus.scripts)
+    commands = sum(corpus.scripts.values())
     native = "" if target == "jvmTest" else "Native "
     expected = {
         "GeneratedSpecCorpus": (
-            f"kwasm generated {native}TCK: 192 manifest(s), 39132 command(s), "
-            "39132 passed, 0 failed, 0 excluded, 0 manifest error(s)"
+            f"kwasm generated {native}TCK: {size} manifest(s), {commands} command(s), "
+            f"{commands} passed, 0 failed, 0 excluded, 0 manifest error(s)"
         ),
         "ConfiguredWasiTestsuite": (
             "kwasm official WASI Preview 1: 72 fixture(s), 72 passed, 0 failed, 0 excluded"
@@ -36,7 +38,12 @@ def verify(target):
     }
     checks = list(expected.items())
     if target == "jvmTest":
-        checks.append(("GeneratedSpecCorpus", "kwasm WAT composer: 1658 module(s), 39132 commands passed"))
+        checks.append(("GeneratedSpecCorpus", f"kwasm WAT composer: {corpus.composed} module(s), {commands} commands passed"))
+        if "simd" not in corpus.omit:
+            checks.append(("GeneratedSpecCorpus", "kwasm SIMD malformed text: 509 command(s)"))
+            checks.append(("SimdDifferential", "kwasm Wasmtime SIMD: 236 opcodes, 10450 cases passed"))
+        if "relaxed-simd" not in corpus.omit:
+            checks.append(("GeneratedSpecCorpus", "kwasm alternatives: 32 either command(s)"))
     for test_class, summary in checks:
         lines = test_output(target, test_class).splitlines()
         if lines.count(summary) != 1:
@@ -47,7 +54,9 @@ def verify(target):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="+", help="Gradle TCK tasks or linuxArm64")
+    parser.add_argument("--corpus", choices=CORPORA, default=REQUIRED)
     args = parser.parse_args()
-    verify_conversion()
+    corpus = CORPORA[args.corpus]
+    verify_conversion(corpus)
     for task in args.targets:
-        verify(task.removeprefix(":tck:"))
+        verify(task.removeprefix(":tck:"), corpus)

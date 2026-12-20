@@ -377,7 +377,72 @@ static void write_report(const char *output_path, const char *target,
   }
 }
 
+// SimdDifferentialTest feeds one WAT module and fixed-size cases. Let
+// Wasmtime assemble the text independently of kwasm's binary writer.
+static void simd_reference(const char *source, const char *cases) {
+  size_t size;
+  uint8_t *wat = read_file(source, &size);
+  wasm_byte_vec_t binary;
+  wasmtime_error_t *error = wasmtime_wat2wasm((char *)wat, size, &binary);
+  if (error) fail_wasmtime("cannot assemble SIMD fixture", error, NULL);
+  free(wat);
+  wasm_engine_t *engine = wasm_engine_new();
+  wasmtime_store_t *store = wasmtime_store_new(engine, NULL, NULL);
+  wasmtime_context_t *context = wasmtime_store_context(store);
+  wasmtime_module_t *module = NULL;
+  error = wasmtime_module_new(engine, (uint8_t *)binary.data, binary.size, &module);
+  if (error) fail_wasmtime("cannot compile SIMD fixture", error, NULL);
+  wasm_byte_vec_delete(&binary);
+  wasmtime_instance_t instance;
+  wasm_trap_t *trap = NULL;
+  error = wasmtime_instance_new(context, module, NULL, 0, &instance, &trap);
+  if (error || trap) fail_wasmtime("cannot instantiate SIMD fixture", error, trap);
+  wasmtime_extern_t mem;
+  if (!wasmtime_instance_export_get(context, &instance, "memory", 6, &mem) ||
+      mem.kind != WASMTIME_EXTERN_MEMORY ||
+      wasmtime_memory_data_size(context, &mem.of.memory) != 65536) {
+    fail("expected one page of SIMD memory");
+  }
+  uint8_t *data = wasmtime_memory_data(context, &mem.of.memory);
+  uint8_t *inputs = read_file(cases, &size);
+  // One opcode byte, an i32 address, 96 prefix bytes and 16 bytes at the page end.
+  if (size % 117) fail("truncated SIMD case");
+  for (size_t i = 0; i < size; i += 117) {
+    char name[8];
+    int length = snprintf(name, sizeof(name), "v%u", (unsigned)inputs[i]);
+    wasmtime_extern_t func;
+    if (!wasmtime_instance_export_get(context, &instance, name, (size_t)length, &func)
+        || func.kind != WASMTIME_EXTERN_FUNC) fail("missing SIMD function");
+    wasmtime_val_t address = {.kind = WASMTIME_I32,
+        .of.i32 = (int32_t)read_u32_little_endian(inputs + i + 1)};
+    memcpy(data, inputs + i + 5, 96);
+    memcpy(data + 65520, inputs + i + 101, 16);
+    trap = NULL;
+    error = wasmtime_func_call(context, &func.of.func, &address, 1, NULL, 0, &trap);
+    if (error) fail_wasmtime("cannot invoke SIMD fixture", error, NULL);
+    if (trap) {
+      wasmtime_trap_code_t kind;
+      if (!wasmtime_trap_code(trap, &kind) || kind != WASMTIME_TRAP_CODE_MEMORY_OUT_OF_BOUNDS)
+        fail_wasmtime("unexpected SIMD trap", NULL, trap);
+      wasm_trap_delete(trap);
+      putchar(1);
+    } else {
+      putchar(0);
+    }
+    if (fwrite(data, 1, 96, stdout) != 96 || fwrite(data + 65520, 1, 16, stdout) != 16)
+      fail("cannot write SIMD result");
+  }
+  free(inputs);
+  wasmtime_module_delete(module);
+  wasmtime_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 int main(int argument_count, char **arguments) {
+  if (argument_count == 4 && strcmp(arguments[1], "--simd") == 0) {
+    simd_reference(arguments[2], arguments[3]);
+    return EXIT_SUCCESS;
+  }
   if (argument_count != 8) {
     fprintf(stderr,
             "usage: %s OUTPUT TARGET FIB_WASM SHA_WASM JSON_WASM "

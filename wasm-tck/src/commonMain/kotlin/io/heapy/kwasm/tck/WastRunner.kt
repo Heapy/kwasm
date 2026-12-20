@@ -148,7 +148,10 @@ public class WastRunner(
             is WastCommand.Action -> executeAction(command.action)
             is WastCommand.AssertReturn -> {
                 val actual = executeAction(command.action)
-                assertValues(command.expected, actual)
+                if (command.either.isEmpty()) assertValues(command.expected, actual)
+                else if (!command.matchesAlternative(actual)) {
+                    throw TckAssertionFailure("expected any of ${command.either}, got $actual")
+                }
             }
             is WastCommand.AssertTrap -> expectFailure<WasmTrap>(command.text) {
                 executeAction(command.action)
@@ -321,6 +324,9 @@ public class WastRunner(
     }
 }
 
+internal fun WastCommand.AssertReturn.matchesAlternative(actual: List<Value>): Boolean =
+    actual.size == 1 && either.any { it.matches(actual.single()) }
+
 private fun WastCommand.commandName(): String = when (this) {
     is WastCommand.Module -> "module"
     is WastCommand.ModuleDefinition -> "module_definition"
@@ -418,7 +424,7 @@ internal fun WastValue.matches(actual: Value): Boolean = when (type.lowercase())
         actual is Value.Ref &&
             actual.isNullReference() &&
             nullReferenceKindMatches(value, actual)
-    "v128" -> actual is Value.V128 && actual.bytes.contentEquals(v128Bytes())
+    "v128" -> actual is Value.V128 && matchesVector(actual.bytes)
     else -> false
 }
 
@@ -528,7 +534,7 @@ private fun float64Matches(expected: String, bits: Long): Boolean = when (expect
     else -> bits == float64Bits(expected)
 }
 
-private fun WastValue.v128Bytes(): ByteArray {
+private fun WastValue.laneWidth(): Int {
     val lane = laneType ?: throw TckAssertionFailure("v128 constant has no lane_type")
     val width = when (lane) {
         "i8" -> 1
@@ -540,9 +546,30 @@ private fun WastValue.v128Bytes(): ByteArray {
     if (lanes.size * width != 16) {
         throw TckAssertionFailure("v128 $lane needs ${16 / width} lanes, got ${lanes.size}")
     }
+    return width
+}
+
+private fun WastValue.matchesVector(bytes: ByteArray): Boolean {
+    if (bytes.size != 16) return false
+    val width = laneWidth()
+    for (i in lanes.indices) {
+        var bits = 0L
+        repeat(width) { j -> bits = bits or ((bytes[i * width + j].toLong() and 255) shl (8 * j)) }
+        val matches = when (laneType) {
+            "f32" -> float32Matches(lanes[i], bits.toInt())
+            "f64" -> float64Matches(lanes[i], bits)
+            else -> bits == (parseIntegerBits(lanes[i], width * 8).toLong() and (-1L ushr (64 - width * 8)))
+        }
+        if (!matches) return false
+    }
+    return true
+}
+
+private fun WastValue.v128Bytes(): ByteArray {
+    val width = laneWidth()
     val result = ByteArray(16)
     lanes.forEachIndexed { laneIndex, laneValue ->
-        val bits = when (lane) {
+        val bits = when (laneType) {
             "f32" -> float32Bits(laneValue).toULong()
             "f64" -> float64Bits(laneValue).toULong()
             else -> parseIntegerBits(laneValue, width * 8)

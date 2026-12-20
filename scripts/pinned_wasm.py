@@ -1,54 +1,78 @@
 """Stage the pinned Wasm 3 scripts and verify the same directory coverage after conversion."""
 
 import argparse
-from collections import Counter
+from dataclasses import dataclass
+import json
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
 
 
-SCRIPT_COUNTS = {
-    ".": 97,
-    "bulk-memory": 8,
-    "exceptions": 4,
-    "gc": 17,
-    "memory64": 25,
-    "multi-memory": 41,
+@dataclass(frozen=True)
+class Corpus:
+    omit: tuple[str, ...]
+    composed: int
+
+    @property
+    def scripts(self):
+        return {key: n for key, n in COMMANDS.items() if key.parts[0] not in self.omit}
+
+
+# Relative paths and command counts from the pinned converters. A directory
+# total cannot detect a renamed scenario or two offsetting conversion errors.
+COMMANDS = {
+    Path(name): int(count)
+    for name, count in (line.split() for line in Path(__file__).with_name("wg-3.0.txt").read_text().splitlines())
 }
-DEFERRED = {"simd", "relaxed-simd"}
+CORPORA = {
+    "scalar": Corpus(("simd", "relaxed-simd"), 1658),
+    "simd": Corpus(("relaxed-simd",), 2126),
+    "core": Corpus((), 2134),
+}
+REQUIRED = "simd"
 
 
-def inventory(root, extension, *, staging=False):
-    paths = sorted(path.relative_to(root) for path in root.rglob("*." + extension) if path.is_file())
-    if staging:
-        paths = [path for path in paths if path.parts[0] not in DEFERRED]
-    counts = Counter(path.parent.as_posix() for path in paths)
-    if counts != SCRIPT_COUNTS:
-        raise SystemExit(f"unexpected {extension} coverage under {root}. Expected {SCRIPT_COUNTS}, got {dict(counts)}")
-    return paths
+def inventory(root, extension, corpus=CORPORA[REQUIRED]):
+    paths = {path.relative_to(root) for path in root.rglob("*." + extension) if path.is_file()}
+    expected = {name.with_suffix("." + extension): n for name, n in corpus.scripts.items()}
+    if paths != expected.keys():
+        missing = sorted(map(str, expected.keys() - paths))
+        extra = sorted(map(str, paths - expected.keys()))
+        raise SystemExit(f"unexpected {extension} coverage under {root}. Missing {missing}, extra {extra}")
+    if extension == "json":
+        for path, count in expected.items():
+            commands = json.loads((root / path).read_bytes()).get("commands")
+            if not isinstance(commands, list) or len(commands) != count:
+                raise SystemExit(f"{path}: expected {count} commands")
+    return sorted(paths)
 
 
 def test_output(target, test_class):
-    if target == "linuxArm64":
-        # This cross-compiled binary runs directly, without a Gradle test task.
-        return Path("artifacts/linux-arm64.log").read_text()
+    if target in ("linuxArm64", "linuxX64"):
+        # Cross-compiled binaries can run directly, without a Gradle test task.
+        arch = "arm64" if target == "linuxArm64" else "x64"
+        return Path(f"artifacts/linux-{arch}.log").read_text()
 
     directory = Path("wasm-tck/build/test-results") / target
     reports = list(directory.glob(f"TEST-*{test_class}*Test.xml"))
     if len(reports) != 1:
         raise SystemExit(f"{target}: expected one {test_class} report, found {len(reports)}")
-    return ET.parse(reports[0]).findtext("system-out") or ""
+    suite = ET.parse(reports[0]).getroot()
+    if any(int(suite.get(key, 0)) != 0 for key in ("errors", "failures", "skipped")):
+        raise SystemExit(f"{target}: {test_class} contains errors, failures or skipped tests")
+    return suite.findtext("system-out") or ""
 
 
-def stage(source, destination):
-    paths = inventory(source, "wast", staging=True)
+def stage(source, destination, corpus=CORPORA[REQUIRED]):
+    inventory(source, "wast", CORPORA["core"])
+    paths = sorted(corpus.scripts)
     if destination.exists() and any(destination.iterdir()):
         raise SystemExit(f"staging directory must be empty: {destination}")
     for path in paths:
         target = destination / path
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / path, target)
-    if inventory(destination, "wast") != paths:
+    if inventory(destination, "wast", corpus) != paths:
         raise SystemExit("staged Wasm script paths differ from the pinned input")
     print(f"Staged {len(paths)} scripts from {source}")
 
@@ -57,5 +81,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="pinned spec/test/core directory")
     parser.add_argument("destination", type=Path, help="empty staging directory")
+    parser.add_argument("--corpus", choices=CORPORA, default=REQUIRED)
     args = parser.parse_args()
-    stage(args.source, args.destination)
+    stage(args.source, args.destination, CORPORA[args.corpus])

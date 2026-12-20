@@ -48,6 +48,8 @@ public sealed class WastCommand {
         override val line: Int,
         public val action: WastAction,
         public val expected: List<WastValue>,
+        /** WABT's either is a choice of whole values for a single result. */
+        public val either: List<WastValue> = emptyList(),
     ) : WastCommand()
 
     public data class AssertTrap(
@@ -158,12 +160,19 @@ private object WastJson {
                 command.requiredString("as"),
             )
             "action" -> WastCommand.Action(line, decodeAction(command.requiredObject("action")))
-            "assert_return", "assert_return_canonical_nan", "assert_return_arithmetic_nan" ->
+            "assert_return", "assert_return_canonical_nan", "assert_return_arithmetic_nan" -> {
+                val expected = command.array("expected")
+                val either = command.array("either")
+                if (either != null && (either.isEmpty() || expected != null)) {
+                    throw WastManifestException("invalid either assertion at line $line")
+                }
                 WastCommand.AssertReturn(
                     line,
                     decodeAction(command.requiredObject("action")),
-                    command.array("expected").orEmpty().map(::decodeValue),
+                    expected.orEmpty().map(::decodeValue),
+                    either.orEmpty().map(::decodeValue),
                 )
+            }
             "assert_trap" -> WastCommand.AssertTrap(
                 line,
                 decodeAction(command.requiredObject("action")),

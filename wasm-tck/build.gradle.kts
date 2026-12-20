@@ -536,6 +536,9 @@ val preview1WasiExclusions =
     layout.projectDirectory.file("src/commonMain/resources/wasi-exclusions/preview1.txt")
 val configuredWasiTestsuite = providers.gradleProperty("kwasm.wasi.testsuiteDir")
 val incomingSnapshot = providers.gradleProperty("kwasm.tck.snapshotInput").orNull?.let { rootProject.file(it) }
+val transferInput = providers.gradleProperty("kwasm.tck.transferInput").orNull?.let { rootProject.file(it) }
+val transferRoot = layout.buildDirectory.dir("transfer")
+val simdReference = providers.gradleProperty("kwasm.tck.simdReference").orNull?.let { rootProject.file(it) }
 val configuredNativeCorpusTestTasks = setOf(
     "iosSimulatorArm64Test",
     "macosArm64Test",
@@ -544,6 +547,17 @@ val configuredNativeCorpusTestTasks = setOf(
 )
 
 tasks.named<Test>("jvmTest") {
+    simdReference?.let { runner ->
+        inputs.file(runner).withPathSensitivity(PathSensitivity.NONE)
+        systemProperty("kwasm.tck.simdReference", runner.absolutePath)
+    }
+    val output = transferRoot.get().dir(name).asFile
+    outputs.dir(output)
+    systemProperty("kwasm.tck.transferOutput", output.absolutePath)
+    transferInput?.let { input ->
+        inputs.dir(input).withPropertyName("kwasm.tck.transferInput").withPathSensitivity(PathSensitivity.RELATIVE)
+        systemProperty("kwasm.tck.transferInput", input.absolutePath)
+    }
     incomingSnapshot?.let { snapshot ->
         inputs.file(snapshot).withPropertyName("kwasm.tck.snapshotInput").withPathSensitivity(PathSensitivity.NONE)
         systemProperty("kwasm.tck.snapshotInput", snapshot.absolutePath)
@@ -608,6 +622,13 @@ private fun KotlinNativeTest.corpusEnvironment(key: String, path: File) {
 
 tasks.withType<KotlinNativeTest>().configureEach {
     if (name !in configuredNativeCorpusTestTasks) return@configureEach
+    val output = transferRoot.get().dir(name).asFile
+    outputs.dir(output)
+    corpusEnvironment("KWASM_TCK_TRANSFER_OUTPUT", output)
+    transferInput?.let { input ->
+        inputs.dir(input).withPropertyName("kwasm.tck.transferInput").withPathSensitivity(PathSensitivity.RELATIVE)
+        corpusEnvironment("KWASM_TCK_TRANSFER_INPUT", input)
+    }
     incomingSnapshot?.let { snapshot ->
         inputs.file(snapshot).withPropertyName("kwasm.tck.snapshotInput").withPathSensitivity(PathSensitivity.NONE)
         corpusEnvironment("KWASM_TCK_SNAPSHOT_INPUT", snapshot)

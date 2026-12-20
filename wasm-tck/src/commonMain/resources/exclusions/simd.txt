@@ -1,2 +1,1 @@
-# Fixed-width and relaxed SIMD are deferred. Add exclusions as:
-# path/to/test.wast[:line] https://github.com/heapy/kwasm/issues/123
+# No fixed-width SIMD exclusions. Every exclusion must have a tracking issue.

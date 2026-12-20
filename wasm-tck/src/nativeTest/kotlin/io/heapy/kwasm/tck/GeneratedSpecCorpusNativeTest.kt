@@ -22,6 +22,7 @@ import platform.posix.fread
 import platform.posix.free
 import platform.posix.fseek
 import platform.posix.ftell
+import platform.posix.fwrite
 import platform.posix.getenv
 import platform.posix.opendir
 import platform.posix.posix_errno
@@ -42,6 +43,10 @@ class GeneratedSpecCorpusNativeTest {
     fun portableSnapshot(): Unit = runBlocking {
         val incoming = environment("KWASM_TCK_SNAPSHOT_INPUT")?.let { readNativeBytes(it) }
         verifyPortableSnapshot(incoming)
+        val input = environment("KWASM_TCK_TRANSFER_INPUT")
+        val output = environment("KWASM_TCK_TRANSFER_OUTPUT")
+        val vectors = verifyVectorSnapshot(input?.let { readNativeBytes("$it/vector.bin") })
+        if (output != null) writeNativeBytes("$output/vector.bin", vectors)
     }
 
     @Test
@@ -290,6 +295,16 @@ private fun canonicalPath(path: String): String {
         resolved.toKString()
     } finally {
         free(resolved)
+    }
+}
+
+private fun writeNativeBytes(path: String, bytes: ByteArray) {
+    val file = fopen(path, "wb") ?: error("Cannot open $path (errno ${posix_errno()})")
+    try {
+        val written = bytes.usePinned { fwrite(it.addressOf(0), 1uL, bytes.size.toULong(), file) }
+        check(written == bytes.size.toULong()) { "Incomplete snapshot at $path" }
+    } finally {
+        check(fclose(file) == 0) { "Cannot close $path" }
     }
 }
 

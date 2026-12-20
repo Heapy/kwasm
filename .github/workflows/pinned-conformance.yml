@@ -119,6 +119,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             # Kotlin/Native can target but cannot run its compiler on Linux arm64.
             tasks+=(:tck:linkDebugTestLinuxArm64)
+            tasks+=("-Pkwasm.tck.simdReference=$(bash scripts/prepare-wasmtime-reference.sh)")
           fi
           ./gradlew --stacktrace --console=plain \
             :tck:verifyTckExclusions \
@@ -141,7 +142,8 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --stacktrace --console=plain :tck:jvmTest --tests '*GeneratedSpecCorpusTest.portableSnapshot*' \
-            -Pkwasm.tck.snapshotInput="$GITHUB_WORKSPACE/artifacts/portable.bin"
+            -Pkwasm.tck.snapshotInput="$GITHUB_WORKSPACE/artifacts/portable.bin" \
+            -Pkwasm.tck.transferInput="$GITHUB_WORKSPACE/artifacts"
           python3 scripts/verify-snapshot-transfer.py --received artifacts/portable.bin jvmTest |
             tee -a artifacts/counts.md
 
@@ -149,7 +151,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           tar -czf "$RUNNER_TEMP/arm64.tar.gz" \
-            artifacts/portable.bin \
+            artifacts/portable.bin artifacts/vector.bin \
             wasm-tck/build/bin/linuxArm64/debugTest/test.kexe \
             wasm-tck/build/generated/tck
 
@@ -174,7 +176,7 @@ jobs:
             echo "- WebAssembly spec: \`$SPEC_TAG\` at \`$SPEC_COMMIT\`"
             echo "- WABT: \`$WABT_COMMIT\`"
             echo "- wasi-testsuite: \`$WASI_TESTSUITE_COMMIT\`"
-            echo "- Scope: 192 core scripts across six directories and 72 Preview 1 fixtures"
+            echo "- Scope: 251 core scripts across seven directories and 72 Preview 1 fixtures"
             if test -s artifacts/wasm-tools.txt; then
               echo "- $(cat artifacts/wasm-tools.txt) converts 28 scripts unsupported by WABT and two requiring a zero data count."
             fi
@@ -233,6 +235,8 @@ jobs:
       - name: Execute the cross-compiled tests on Linux arm64
         shell: bash
         env:
+          KWASM_TCK_TRANSFER_INPUT: ${{ github.workspace }}/artifacts
+          KWASM_TCK_TRANSFER_OUTPUT: ${{ github.workspace }}/wasm-tck/build/transfer/linuxArm64
           KWASM_TCK_SNAPSHOT_INPUT: ${{ github.workspace }}/artifacts/portable.bin
           KWASM_TCK_GENERATED_DIR: ${{ github.workspace }}/wasm-tck/build/generated/tck
           KWASM_TCK_EXCLUSIONS_DIR: ${{ github.workspace }}/wasm-tck/src/commonMain/resources/exclusions
@@ -243,7 +247,9 @@ jobs:
           mkdir -p artifacts
           test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
           tar -xzf "$RUNNER_TEMP/arm64.tar.gz"
+          mkdir -p "$KWASM_TCK_TRANSFER_OUTPUT"
           cmp "$RUNNER_TEMP/apple-evidence/artifacts/portable.bin" "$KWASM_TCK_SNAPSHOT_INPUT"
+          cmp "$RUNNER_TEMP/apple-evidence/artifacts/vector.bin" artifacts/vector.bin
           wasm-tck/build/bin/linuxArm64/debugTest/test.kexe 2>&1 | tee artifacts/linux-arm64.log
           python3 scripts/verify-pinned-results.py linuxArm64 | tee -a "$GITHUB_STEP_SUMMARY"
           python3 scripts/verify-snapshot-transfer.py --received "$KWASM_TCK_SNAPSHOT_INPUT" linuxArm64 |

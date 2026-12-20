@@ -8,7 +8,7 @@ import re
 from pinned_wasm import test_output
 
 
-def snapshot(target, received):
+def snapshots(target, received):
     lines = test_output(target, "GeneratedSpecCorpus").splitlines()
     prefix = "kwasm portable snapshot hex: "
     encoded = [line[len(prefix):] for line in lines if line.startswith(prefix)]
@@ -16,7 +16,12 @@ def snapshot(target, received):
         raise SystemExit(f"{target}: missing, duplicate or invalid portable snapshot")
     if received and lines.count("kwasm portable snapshot: restored external bytes") != 1:
         raise SystemExit(f"{target}: did not restore the incoming snapshot")
-    return bytes.fromhex(encoded[0])
+    vector = Path("wasm-tck/build/transfer", target, "vector.bin").read_bytes()
+    if not 65536 < len(vector) <= 131072:
+        raise SystemExit(f"{target}: invalid vector snapshot size")
+    if received and lines.count("kwasm vector snapshot: restored external bytes") != 1:
+        raise SystemExit(f"{target}: did not restore the incoming vector snapshot")
+    return {"portable.bin": bytes.fromhex(encoded[0]), "vector.bin": vector}
 
 
 def main():
@@ -29,16 +34,22 @@ def main():
     targets = [name.removeprefix(":tck:") for name in args.targets]
     if args.write and len(set(targets)) < 2:
         parser.error("two different producers are required")
-    expected = args.received.read_bytes() if args.received else None
+    expected = None
     for target in targets:
-        actual = snapshot(target, bool(args.received))
+        actual = snapshots(target, bool(args.received))
         if expected is None:
-            expected = actual
-        if actual != expected:
-            raise SystemExit(f"{target}: portable snapshot bytes differ")
-        print(f"- `{target}` portable snapshot ({len(actual)} bytes) SHA-256 `{hashlib.sha256(actual).hexdigest()}`")
+            expected = actual if not args.received else {
+                name: (args.received if name == "portable.bin" else args.received.with_name(name)).read_bytes()
+                for name in actual
+            }
+        for name, payload in actual.items():
+            if payload != expected[name]:
+                raise SystemExit(f"{target}: {name} bytes differ")
+            print(f"- `{target}` {name} ({len(payload)} bytes) SHA-256 `{hashlib.sha256(payload).hexdigest()}`")
     if args.write:
-        args.write.write_bytes(expected)
+        for name, payload in expected.items():
+            path = args.write if name == "portable.bin" else args.write.with_name(name)
+            path.write_bytes(payload)
 
 
 if __name__ == "__main__":

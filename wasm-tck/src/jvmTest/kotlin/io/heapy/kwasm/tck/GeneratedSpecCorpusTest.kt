@@ -6,6 +6,7 @@ import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.wat.Sexpr
 import io.heapy.kwasm.wat.SexprReader
 import io.heapy.kwasm.wat.WatComposer
+import io.heapy.kwasm.wat.WatException
 import io.heapy.kwasm.wat.WatLexer
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -13,6 +14,7 @@ import java.nio.file.Path
 import kotlin.io.path.nameWithoutExtension
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -34,6 +36,10 @@ class GeneratedSpecCorpusTest {
     fun portableSnapshot(): Unit = runBlocking {
         val incoming = System.getProperty("kwasm.tck.snapshotInput")?.let { Files.readAllBytes(Path.of(it)) }
         verifyPortableSnapshot(incoming)
+        val input = System.getProperty("kwasm.tck.transferInput")?.let { Path.of(it) }
+        val output = System.getProperty("kwasm.tck.transferOutput")?.let { Path.of(it) }
+        val vectors = verifyVectorSnapshot(input?.let { Files.readAllBytes(it.resolve("vector.bin")) })
+        if (output != null) Files.write(output.resolve("vector.bin"), vectors)
     }
 
     @Test
@@ -42,6 +48,7 @@ class GeneratedSpecCorpusTest {
             ?: return@runBlocking
 
         println(summary.description())
+        println("kwasm alternatives: ${summary.alternatives} either command(s)")
         summary.requireSuccess()
     }
 
@@ -52,6 +59,31 @@ class GeneratedSpecCorpusTest {
         val summary = requireNotNull(executeConfiguredCorpus(properties, Path.of(sources).toRealPath()))
         summary.requireSuccess()
         println("kwasm WAT composer: ${summary.composedModules} module(s), ${summary.passed} commands passed")
+    }
+
+    @Test
+    fun simdMalformedTextReachesTheExpectedParser(): Unit {
+        val root = System.getProperty(GENERATED_DIRECTORY_PROPERTY)?.let { Path.of(it).toRealPath() } ?: return
+        val directory = root.resolve("simd")
+        if (!Files.isDirectory(directory)) return
+        var count = 0
+        Files.list(directory).use { paths ->
+            paths.filter { it.toString().endsWith(".json") }.forEach { path ->
+                val script = WastScript.parse(Files.readString(path))
+                val assets = confinedAssetLoader(root, path.parent)
+                for (command in script.commands) {
+                    if (command !is WastCommand.AssertMalformed || command.moduleType != "text") continue
+                    val text = assets.load(command.filename).decodeToString(throwOnInvalidSequence = true)
+                    val error = assertFailsWith<WatException>(text) { WatComposer.compose(text) }
+                    if (error.message?.startsWith("unknown instruction") == true) {
+                        assertEquals("unknown operator", command.text, text)
+                    }
+                    count++
+                }
+            }
+        }
+        // Positive counterparts for every assigned mnemonic are assembled in SimdDifferentialTest.
+        println("kwasm SIMD malformed text: $count command(s)")
     }
 
     @Test
@@ -134,6 +166,7 @@ private data class JvmCorpusSummary(
     val reports: List<TckReport>,
     val manifestFailures: List<ManifestFailure>,
     val composedModules: Int,
+    val alternatives: Int,
 ) {
     val manifests: Int get() = reports.size + manifestFailures.size
     val commands: Int get() = reports.sumOf { it.results.size }
@@ -218,6 +251,7 @@ private suspend fun executeConfiguredCorpus(
     val reports = mutableListOf<TckReport>()
     val manifestFailures = mutableListOf<ManifestFailure>()
     var composedModules = 0
+    var alternatives = 0
     manifests.forEach { manifest ->
         val relativeManifest = generatedRoot.relativize(manifest).toString().replace('\\', '/')
         try {
@@ -228,6 +262,7 @@ private suspend fun executeConfiguredCorpus(
             val script = WastScript.parse(
                 Files.readString(realManifest, StandardCharsets.UTF_8),
             )
+            alternatives += script.commands.count { it is WastCommand.AssertReturn && it.either.isNotEmpty() }
             val assets = confinedAssetLoader(generatedRoot, realManifest.parent)
             val replacements = if (sourceRoot == null) {
                 emptyMap()
@@ -258,7 +293,7 @@ private suspend fun executeConfiguredCorpus(
         }
     }
 
-    return JvmCorpusSummary(reports, manifestFailures, composedModules)
+    return JvmCorpusSummary(reports, manifestFailures, composedModules, alternatives)
 }
 
 /** Recompose only ordinary module definitions. Preserve WABT's binary and negative-test assets. */
