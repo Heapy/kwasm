@@ -106,6 +106,10 @@ private fun RegisterPlan.verifyVector(row: Int, map: InstructionState) {
     val pos = row * RegisterOp.WIDTH
     val codeWord = code[pos]
     val op = codeWord and 255
+    if (op == RegisterOp.VECTOR_KERNEL) {
+        verifyVectorKernel(row, map)
+        return
+    }
     if (op == RegisterOp.LOAD_VECTOR) {
         verifyVectorLoad(row, map)
         return
@@ -139,6 +143,28 @@ private fun RegisterPlan.verifyVector(row: Int, map: InstructionState) {
             else -> ScalarOp.SIMD_MEMORY
         })
     } else check(op == ScalarOp.SIMD && code[pos + 2] == sub)
+}
+
+private fun RegisterPlan.verifyVectorKernel(row: Int, map: InstructionState) {
+    val pos = row * RegisterOp.WIDTH
+    val binding = checkNotNull(kernels)[code[pos] ushr RegisterOp.PAYLOAD_SHIFT]
+    val spec = binding.spec
+    val site = sites[row]
+    val body = scopes[row].body
+    val pointer = code[pos + 1]
+    check(usesMemory && site.height >= 2 && site.after == site.offset + 5)
+    check(pointer in 0 until locals && map.locals[pointer] === ValType.I32)
+    check(operand(site, site.height - 2) == pointer && operand(site, site.height - 1) == pointer)
+    check((body[site.pc + 1] as Instr.LocalGet).index == pointer)
+    check((body[site.pc + 3] as Instr.Simd).operation === spec.operation)
+    fun checkAccess(delta: Int, op: Int, offset: Int) {
+        val access = body[site.pc + delta] as Instr.Simd.Memory
+        check(access.operation.subOpcode == op && access.memoryIndex == 0 && access.offset == offset.toULong())
+    }
+    checkAccess(0, 0, spec.left)
+    checkAccess(2, 0, spec.right)
+    checkAccess(4, 11, spec.output)
+    check(code[pos + 2] == spec.displacement)
 }
 
 private fun RegisterPlan.verifyVectorLoad(row: Int, map: InstructionState) {
@@ -301,7 +327,7 @@ private fun RegisterPlan.verifyChains() {
                 }
                 null
             }
-            op == RegisterOp.LOAD_VECTOR -> {
+            op == RegisterOp.LOAD_VECTOR || op == RegisterOp.VECTOR_KERNEL -> {
                 check(vectors)
                 pairs++
                 null
@@ -358,7 +384,7 @@ private fun RegisterPlan.canPublish(row: Int): Boolean {
     val b = code[pos + 2]
     fun exits(target: Int) = target <= row || target >= sites.size
     return when (word and 255) {
-        ScalarOp.SIMD_MEMORY, RegisterOp.V128_LOAD, RegisterOp.V128_STORE, RegisterOp.LOAD_VECTOR,
+        ScalarOp.SIMD_MEMORY, RegisterOp.V128_LOAD, RegisterOp.V128_STORE, RegisterOp.LOAD_VECTOR, RegisterOp.VECTOR_KERNEL,
         ScalarOp.CALL, ScalarOp.LOAD, ScalarOp.STORE, ScalarOp.CHECKED, RegisterOp.LOAD_TREE,
         in RegisterOp.PAIR_LOAD..RegisterOp.LOAD_WIDE -> true
         ScalarOp.END -> a != 0

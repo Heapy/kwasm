@@ -15,6 +15,8 @@ import io.heapy.kwasm.ir.RegisterPlan
 import io.heapy.kwasm.ir.ScalarGraph
 import io.heapy.kwasm.ir.ScalarLabel
 import io.heapy.kwasm.ir.ScalarOp
+import io.heapy.kwasm.ir.VectorCompiler
+import io.heapy.kwasm.ir.VectorKernel
 import io.heapy.kwasm.ir.inlinePlan
 import io.heapy.kwasm.ir.lower
 import io.heapy.kwasm.ir.lowerScalarBody
@@ -56,6 +58,7 @@ private class Scan(private val module: Module) {
     private var loadTrees = 0
     private var globalPlans = 0
     private var globalWriters = 0
+    private var kernels = 0
     private val words = IntArray(4)
     private val fused = IntArray(4)
     private val transfers = IntArray(4)
@@ -126,9 +129,36 @@ private class Scan(private val module: Module) {
             "$name functions=${module.functions.size} bodies=$bodies maps=$maps plans=$plans mixed=$mixed direct=$direct " +
                 "graphs=$graphs rows=$rows omitted=$omitted joins=$joins ssa=${ssaFingerprint.toULong().toString(16)} " +
                 "inlineCandidates=$inlineCandidates loadTrees=$loadTrees globalPlans=$globalPlans globalWriters=$globalWriters " +
-                "words=${words.joinToString(",")} fused=${fused.joinToString(",")} acc=${transfers.joinToString(",")} " +
+                "kernels=$kernels words=${words.joinToString(",")} fused=${fused.joinToString(",")} acc=${transfers.joinToString(",")} " +
                 "fingerprint=${fingerprint.toULong().toString(16)}",
         )
+    }
+
+    private fun checkKernels(fn: Int, body: Body, ir: ExecutableBody) {
+        val compiler = VectorCompiler { VectorKernel { _, _ -> error("planning only") } }
+        fun plan(cache: ExecutableBody?) = module.planRegisterBody(
+            fn, body.code, checkNotNull(body.kind), cache, foldExtraction = true, loopType = body.type,
+            superinstructions = true, vectorCompiler = compiler,
+        )
+        val eager = plan(ir)
+        val lazy = plan(null)
+        check((eager == null) == (lazy == null))
+        if (eager == null) return
+        checkNotNull(lazy)
+        val specs = eager.kernels?.map { it.spec }
+        check(specs == lazy.kernels?.map { it.spec })
+        if (specs == null) return
+        eager.verifyStackMaps(module, fn)
+        lazy.verifyStackMaps(module, fn)
+        check(eager.code.contentEquals(lazy.code) && eager.sites.size == lazy.sites.size)
+        for (row in eager.sites.indices) check(eager.sites[row] == lazy.sites[row])
+        kernels += specs.size
+        for (spec in specs) {
+            mix(spec.operation.subOpcode.toLong())
+            mix(spec.left.toLong())
+            mix(spec.right.toLong())
+            mix(spec.output.toLong())
+        }
     }
 
     private fun checkPlans(fn: Int, body: Body, ir: ExecutableBody) {
@@ -148,6 +178,7 @@ private class Scan(private val module: Module) {
             omitted += common.rows.count { it.omitted }
             joins += common.rows.count { it.entry != null }
         }
+        if (common != null && common.domain.vectors && common.usesMemory) checkKernels(fn, body, ir)
         val variants = arrayOfNulls<RegisterPlan>(4)
         for (i in variants.indices) {
             fun select(cache: ExecutableBody?) = module.planRegisterBody(

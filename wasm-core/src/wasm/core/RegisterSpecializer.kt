@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.ir.RegisterPlan
+import io.heapy.kwasm.ir.VectorCompiler
 import io.heapy.kwasm.ir.planRegisterBody
 import io.heapy.kwasm.ir.verifyStackMaps
 
@@ -14,6 +15,7 @@ private val EMPTY_SCRATCH = IntArray(0)
  * scratch frames. All exits publish the live slots before another plan runs.
  */
 internal class RegisterSpecializer {
+    var vectorCompiler: VectorCompiler? = null
     var slots = EMPTY_SCRATCH
         private set
     var callers = EMPTY_SCRATCH
@@ -23,7 +25,8 @@ internal class RegisterSpecializer {
     var siteWords = 0
         private set
     val scratchWords: Int get() = slots.size + callers.size
-    val usedWords: Int get() = codeWords + siteWords + scratchWords
+    private var kernelWords = 0
+    val usedWords: Int get() = codeWords + siteWords + scratchWords + kernelWords
     var entries: Long = 0
     var exits: Long = 0
     var attempts: Int = 0
@@ -47,6 +50,7 @@ internal class RegisterSpecializer {
             accumulator = USE_REGISTER_ACCUMULATOR, superinstructions = USE_REGISTER_SUPERINSTRUCTIONS,
             canonicalizeNaNs = instance.store.config.canonicalizeNaNs,
             vectorFusion = USE_VECTOR_FUSION,
+            vectorCompiler = vectorCompiler,
         ) ?: return null
         if (CHECK_VALIDATED_TYPED_STACK_TAGS) plan.verifyStackMaps(instance.module, frame.functionIndex)
         if (!reserve(plan, instance.store.config.limits)) return null
@@ -69,11 +73,16 @@ internal class RegisterSpecializer {
         val slotCount = maxOf(slots.size, plan.frameWords * depth)
         val callerCount = if (plan.recursive) maxOf(callers.size, depth) else callers.size
         val locations = plan.sites.size * (Long.SIZE_BYTES / Int.SIZE_BYTES)
-        if (codeWords + siteWords + plan.code.size + locations + slotCount + callerCount > MAX_REGISTER_PLAN_WORDS_PER_STORE) {
+        // Shape, operation and binding references. Compilers bound their own generated code caches.
+        val kernels = kernelWords + 12 * (plan.kernels?.size ?: 0)
+        if (codeWords + siteWords + plan.code.size + locations + slotCount + callerCount + kernels >
+            MAX_REGISTER_PLAN_WORDS_PER_STORE
+        ) {
             return false
         }
         if (slotCount > slots.size) slots = IntArray(slotCount)
         if (callerCount > callers.size) callers = IntArray(callerCount)
+        kernelWords = kernels
         codeWords += plan.code.size
         siteWords += locations
         return true

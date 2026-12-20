@@ -662,7 +662,7 @@ private inline fun RegisterPlan.run(
                 }
             }
             else -> {
-                if (vectorSlots && op in ScalarOp.SIMD..RegisterOp.LOAD_VECTOR) {
+                if (vectorSlots && op in ScalarOp.SIMD..RegisterOp.VECTOR_KERNEL) {
                     if (!tryVector(pc, slots, base, memory, op, dest, a, b)) {
                         return RegisterExit.atRow(depth, pc, charged)
                     }
@@ -744,7 +744,10 @@ private fun RegisterPlan.tryVector(
     }
     val mem = checkNotNull(memory)
     val address = slots[x].toUInt().toLong() + b
-    if (op == ScalarOp.SIMD_MEMORY) {
+    if (op == RegisterOp.VECTOR_KERNEL) {
+        if (address + 16 > mem.byteSize) return false
+        checkNotNull(kernels)[payload].kernel.run(mem.buffer, slots[x])
+    } else if (op == ScalarOp.SIMD_MEMORY) {
         val ins = scopes[pc].body[sites[pc].pc] as Simd.Memory
         if (address + ins.operation.memoryBytes > mem.byteSize) return false
         simdMemory(mem, address, ins, slots.wide(y, stride), slots.wide(y + 2 * stride, stride)) { low, high ->

@@ -20,6 +20,7 @@ internal fun Module.planRegisterBody(
     superinstructions: Boolean = false,
     canonicalizeNaNs: Boolean = false,
     vectorFusion: Boolean = true,
+    vectorCompiler: VectorCompiler? = null,
 ): RegisterPlan? {
     // Keep the register VM's compilation threshold out of the common IR. Short numeric
     // helpers can still repay lowering when they contain a chain or a guarded return.
@@ -31,6 +32,9 @@ internal fun Module.planRegisterBody(
     if (smallHelper && !graph.domain.vectors && graph.instructions < MIN_STRAIGHT_LINE_LENGTH && !graph.hasLoop && !graph.recursive &&
         graph.rows.none { it.opcode == ScalarOp.RESUME }
     ) return null
+    val kernels = if (vectorCompiler != null && graph.domain.vectors && graph.usesMemory) {
+        graph.scheduleVectorKernels(vectorCompiler)
+    } else null
     if (!graph.recursive) graph.joinArithmetic()
     if (accumulator || superinstructions) graph.scheduleChains(accumulator, superinstructions)
     if (superinstructions && vectorFusion && graph.domain.vectors && graph.usesMemory) graph.scheduleVectorLoads()
@@ -39,7 +43,7 @@ internal fun Module.planRegisterBody(
     val globals = graph.allocateGlobals() ?: return null
     val direct = !graph.domain.vectors && !graph.hasLoop && !graph.recursive && !graph.usesMemory &&
         globals.none { RegisterGlobal(it).written }
-    return graph.encode(direct, globals, canonicalizeNaNs)
+    return graph.encode(direct, globals, canonicalizeNaNs, kernels)
 }
 
 private val NO_GLOBALS = IntArray(0)
@@ -110,7 +114,9 @@ private fun ScalarGraph.compact() {
 }
 
 /** Allocate only the words that survive SSA lowering. All costs remain in source units. */
-private fun ScalarGraph.encode(directCall: Boolean, globals: IntArray, canonicalizeNaNs: Boolean): RegisterPlan {
+private fun ScalarGraph.encode(
+    directCall: Boolean, globals: IntArray, canonicalizeNaNs: Boolean, kernels: Array<VectorBinding>?,
+): RegisterPlan {
     val exits = rows.count { it.target === outer }
     // Put side exits after the normal end. The fast path keeps ordinary
     // branches, and only a taken exit restores the original instruction.
@@ -133,6 +139,14 @@ private fun ScalarGraph.encode(directCall: Boolean, globals: IntArray, canonical
         if (op == ScalarOp.RESUME) {
             code[pos] = ScalarOp.END
             code[pos + 1] = i + 1
+            continue
+        }
+        if (op == RegisterOp.VECTOR_KERNEL) {
+            // The payload is a binding index. It can alias the accumulator sentinel numerically.
+            superinstructions++
+            code[pos] = op or (row.destination shl RegisterOp.PAYLOAD_SHIFT)
+            code[pos + 1] = row.left
+            code[pos + 2] = row.right
             continue
         }
         if (op in RegisterOp.PAIR_I32..RegisterOp.LOAD_TREE || op == RegisterOp.LOAD_VECTOR) superinstructions++
@@ -233,7 +247,7 @@ private fun ScalarGraph.encode(directCall: Boolean, globals: IntArray, canonical
     }
     return RegisterPlan(
         code, sites, scopes, root.signature, locals, retained, stride, peak, instructions, usesMemory, recursive, mixed,
-        domain.vectors, canonicalizeNaNs, directCall, accumulatorTransfers, superinstructions, globals.size,
+        domain.vectors, canonicalizeNaNs, directCall, accumulatorTransfers, superinstructions, globals.size, kernels,
     )
 }
 

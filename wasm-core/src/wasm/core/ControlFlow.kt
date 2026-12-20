@@ -21,10 +21,7 @@ internal fun branch(store: Store, frame: GuestCallFrame, depth: Int): Boolean {
     if (store.config.checkpointMode == CheckpointMode.Enabled &&
         store.pollCheckpoint(beforeInstruction = false)
     ) return true
-    if (target.retryRegisters) {
-        target.retryRegisters = false
-        Interpreter.resumeLoop(store, frame, target)
-    }
+    if (target.retryRegisters) Interpreter.resumeLoop(store, frame, target)
     return false
 }
 

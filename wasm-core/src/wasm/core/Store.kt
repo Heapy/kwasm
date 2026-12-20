@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.ir.VectorCompiler
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -164,6 +165,14 @@ public class Store(
 
     /** Dispatch plans and primitive payload sizes in this store, excluding object headers and maps. */
     public fun codeCacheStats(): CodeCacheStats = inspectParked { code.stats() }
+
+    /** Bind an optional first-party compiler before this store starts planning guest code. */
+    @InternalKwasmApi
+    public fun installVectorCompiler(compiler: VectorCompiler): Unit = inspectParked {
+        val registers = code.registers
+        check(registers.attempts == 0 && registers.vectorCompiler == null)
+        registers.vectorCompiler = compiler
+    }
 
     /** Entries after the resource guards, including direct calls, since store creation. */
     @InternalKwasmApi

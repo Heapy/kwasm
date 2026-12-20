@@ -31,8 +31,10 @@ internal object Interpreter {
                 continue
             }
             if (!customCosts) {
-                if (control.pc == 0 && control.kind == ControlKind.Function && runRegisterEntry(store, frame, control)) {
-                    continue
+                if (control.pc == 0) {
+                    if (control.kind == ControlKind.Function && runRegisterEntry(store, frame, control)) continue
+                    // A suspended backedge has already selected its inputs and paid for its poll.
+                    if (control.retryRegisters && resumeLoop(store, frame, control)) continue
                 }
                 var paid = false
                 while (true) {
@@ -106,12 +108,13 @@ internal object Interpreter {
     }
 
     /** Rejoin only after the branch has selected its label arguments and completed its poll. */
-    internal fun resumeLoop(store: Store, frame: GuestCallFrame, target: GuestControlFrame) {
-        if (target.body.size < MIN_REGISTER_LOOP_SIZE) return
+    internal fun resumeLoop(store: Store, frame: GuestCallFrame, target: GuestControlFrame): Boolean {
+        target.retryRegisters = false
+        if (target.body.size < MIN_REGISTER_LOOP_SIZE) return false
         val parent = frame.controls[frame.controls.lastIndex - 1]
         val loop = parent.body[parent.pc - 1] as Loop
         check(loop.body === target.body)
-        runRegisterEntry(store, frame, target, loop.blockType)
+        return runRegisterEntry(store, frame, target, loop.blockType)
     }
 
     private fun runChecked(

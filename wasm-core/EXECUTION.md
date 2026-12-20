@@ -1,8 +1,9 @@
 # Execution and code generation
 
-JVM and Kotlin/Native run the same Kotlin interpreter. No tier emits host code
-today. The validated module and guest state are sufficient for recovery on
-either host. Executable plans are disposable.
+JVM and Kotlin/Native use the same portable interpreter and register VM.
+Only the [optional study](#optional-vector-kernels) generates host code.
+The validated module and guest state are sufficient for recovery on either
+host. Executable plans are disposable.
 
 ## Ownership
 
@@ -189,7 +190,8 @@ signal takes the same exit.
 After a pause or snapshot restore, execute from the saved PC. For each
 loop active in the top frame, reconsider register execution once on its
 first taken backedge, after the label arguments and poll have completed.
-A short refill can still force single stepping. A later pause grants a
+A suspension at that boundary can reenter at PC zero immediately, including
+after restoring an empty code cache. A short refill can still force single stepping. A later pause grants a
 new attempt. This hint belongs to the running control and is never saved.
 
 At a slow exit, restore the caller chain and reconstruct live operands from
@@ -249,12 +251,30 @@ Build a taken edge from the prefix below `stackBase` and the last
 all values except the condition. Check both edges against the destination
 maps before allocating slots.
 
-## Future backends
+## Optional vector kernels
 
-An optional JVM or Native code generator can consume the same control-flow
-and exit contracts. Keep host references in traceable slots across calls.
-Compare results, trap PCs, fuel, cancellation, pause points and snapshot
-replay with single stepping. Retain the interpreter on every host.
+The [study](../benchmarks/vector-study/) installs a trusted compiler before
+the first planning attempt. Production stores leave this hook empty. The
+[scheduler](src/io/heapy/kwasm/ir/VectorKernel.kt) recognizes two full
+loads, an integer lane operation and a full store at fixed displacements
+from the same i32 local. An intervening read of that local is the only
+allowed gap. All intermediates die inside the region. There is one entry,
+one memory and no internal checkpoint.
+
+The VM checks the largest end address as an unsigned sum in a Long before
+touching memory. Failure publishes the first load's stack map and PC,
+including its uncharged suffix. Success pays for all five guest operations.
+Both reads precede the store, even for overlapping unaligned addresses.
+SSA liveness must cover both the aliased operands at a fault and concrete
+stack copies used after a successful access.
+
+A binding consumes 12 words of the planning budget. The compiler owns its
+bounded code cache and must outlive the stores using it. A leaf receives
+the current byte array and base on every invocation. It cannot suspend,
+retain the address or call guest code. Other live values stay in VM banks.
+After a host call, growth or restore, the next entry rechecks the backing
+storage. Paged memory takes the interpreter path. Only guest state crosses
+the [snapshot boundary](#state-at-an-execution-boundary).
 
 Promote a region only when savings cover compilation, code size and exit costs.
 Measure cold CLI runs, alternating plugin stores, UI import traffic and suspended
