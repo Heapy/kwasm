@@ -61,7 +61,7 @@ internal fun simdHalf(
     c1: Long,
     canonicalize: Boolean,
 ): Long {
-    val op = ins.operation.subOpcode
+    val op = deterministicOperation(ins.operation.subOpcode)
     val a = if (upper) a1 else a0
     val b = if (upper) b1 else b0
     val c = if (upper) c1 else c0
@@ -148,6 +148,16 @@ internal fun simdHalf(
                 else -> 0x53 + 2 * (op - 0xd8)
             }
             -pureWideNumeric(scalar, a, b)
+        }
+        in 0x105..0x108 -> multiplyAdd(op, a, b, c, canonicalize)
+        0x112 -> packed(16) {
+            val i = it * 2
+            signedLane(a, 8, i) * signedLane(b, 8, i) + signedLane(a, 8, i + 1) * signedLane(b, 8, i + 1)
+        }
+        0x113 -> packed(32) {
+            var sum = lane(c, 32, it)
+            for (i in it * 4 until it * 4 + 4) sum += signedLane(a, 8, i) * signedLane(b, 8, i)
+            sum
         }
         0x5e, 0x5f, in 0x67..0x6a, 0x74, 0x75, 0x7a, 0x94, in 0xe0..0xff ->
             floatingHalf(op, upper, a0, a1, b, canonicalize)
@@ -249,4 +259,30 @@ private fun floatingHalf(op: Int, upper: Boolean, a0: Long, a1: Long, b: Long, c
             } else floatResult(pureWideNumeric(scalar, a, b), 64, canonicalize)
         }
     }
+}
+
+// Core deterministic profile, all implementation choices are zero. Keep the
+// original opcode in the IR, cost callback and snapshot location.
+private fun deterministicOperation(op: Int): Int = when (op) {
+    0x100 -> 0x0e
+    0x101, 0x102 -> op - 0x101 + 0xf8
+    0x103, 0x104 -> op - 0x103 + 0xfc
+    in 0x109..0x10c -> 0x52
+    0x10d, 0x10e -> op - 0x10d + 0xe8
+    0x10f, 0x110 -> op - 0x10f + 0xf4
+    0x111 -> 0x82
+    else -> op
+}
+
+private fun multiplyAdd(op: Int, a: Long, b: Long, c: Long, canonicalize: Boolean): Long {
+    val negate = op and 1 == 0
+    // Round at the specified lane width before adding. Fused multiply-add
+    // changes continuation results across machines that differ in FMA support.
+    if (op <= 0x106) return packed(32) {
+        val x = lane(a, 32, it) xor if (negate) 0x80000000L else 0L
+        val product = pureWideNumeric(0x94, x, lane(b, 32, it))
+        floatResult(pureWideNumeric(0x92, product, lane(c, 32, it)), 32, canonicalize)
+    }
+    val product = pureWideNumeric(0xa2, if (negate) a xor Long.MIN_VALUE else a, b)
+    return floatResult(pureWideNumeric(0xa0, product, c), 64, canonicalize)
 }

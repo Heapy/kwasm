@@ -54,8 +54,8 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 | Extended constant expressions | **MUST** | | <https://github.com/WebAssembly/extended-const> |
 | Multiple memories | **MUST** | | <https://github.com/WebAssembly/multi-memory> |
 | Branch hinting | **MUST (parse & ignore)** | Hints carry no semantics for an interpreter | <https://github.com/WebAssembly/branch-hinting> |
-| Memory64 (`i64` address type) | **SHOULD** | Not needed by Kotlin/Wasm; schedule M5+. Proposal repo archived after merge into core spec | <https://github.com/WebAssembly/memory64> (archived) |
-| Relaxed SIMD | **Deferred** | Follows v128 | <https://github.com/WebAssembly/relaxed-simd> |
+| Memory64 and Table64 (`i64` address type) | **MUST** | Use the selected index width for validation, imports and execution. Runtime allocation limits apply independently. | Core spec |
+| Relaxed SIMD | **MUST** | All 20 operations use the deterministic profile from entry through restore, with every implementation choice set to zero. | [Core numerics](https://webassembly.github.io/spec/core/exec/numerics.html#relaxed-operations) |
 | Threads / shared memory / atomics | **Deferred** | Interacts with KMP memory model; revisit post-1.0 | <https://github.com/WebAssembly/threads>, <https://github.com/WebAssembly/shared-everything-threads> |
 | Stack switching | **Out of scope** | The Runtime's own suspension mechanism covers the host-side use cases; guest-visible stack switching is not exposed | <https://github.com/WebAssembly/stack-switching> |
 | Custom `name` section | **SHOULD** | Parsed for diagnostics/stack traces | Core spec appendix |
@@ -138,7 +138,7 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[EXEC-8]` The host GC reclaims guest objects. The runtime MUST store numeric arrays in primitive storage and keep `i31ref` unboxed on the operand stack. Guest weak references and finalization are outside the current scope.
 
-`[EXEC-9]` `StoreConfig.canonicalizeNaNs` enables canonical `f32` and `f64` NaN results. It defaults to `false`. The portable snapshot codec requires `true`.
+`[EXEC-9]` `StoreConfig.canonicalizeNaNs` enables canonical `f32` and `f64` NaN results. It defaults to `false`. The portable snapshot codec requires `true`. Vector arithmetic uses the lane type specified by the opcode. Vector copies, selections, sign changes and storage preserve the other bits, including NaN payloads.
 
 `[EXEC-10]` A finite `ExecutionLimits.maxGcHeapBytes` MUST bound the reachable guest arrays, structs and exceptions across the store using the [portable charge model](README.md#wasmgc-memory-and-reference-lifetime). Aliases and cycles count once. Allocation beyond this limit traps with `GC_HEAP_EXHAUSTED`. Embedders can inspect live and cumulative allocations while execution is idle or parked.
 

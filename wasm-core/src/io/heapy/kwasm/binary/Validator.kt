@@ -1492,7 +1492,6 @@ private class Validator(
 
         private fun validateSimd(instruction: Simd, index: Int) {
             val op = instruction.operation
-            if (op.subOpcode >= 0x100) throw UnsupportedFeature("relaxed-simd", instructionLocation(index))
             if (op.laneCount != 0) {
                 val lane = if (instruction is Simd.Lane) instruction.lane else (instruction as Simd.Memory).lane
                 if (lane !in 0 until op.laneCount) invalidInstruction("invalid lane index $lane for $op", index)
