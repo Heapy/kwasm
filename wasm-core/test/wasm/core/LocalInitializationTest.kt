@@ -6,7 +6,6 @@ import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.ModuleBuilder
-import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.ValType
 import kotlin.test.Test
@@ -27,7 +26,7 @@ class LocalInitializationTest {
             )
             exports += Export("run", ExportDesc.Function(0))
         }.build(byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0))
-        ModuleValidator.validate(module, ModuleValidationLimits(allowInertV128Types = true))
+        ModuleValidator.validate(module)
         val instance = Instance(Store(), module, ResolvedImports())
         val first = instance.invoke("run").single() as Value.V128
         first.bytes.fill(42)

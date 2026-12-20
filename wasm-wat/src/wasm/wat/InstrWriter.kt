@@ -1,5 +1,9 @@
+@file:OptIn(io.heapy.kwasm.InternalKwasmApi::class)
+
 package io.heapy.kwasm.wat
 
+import io.heapy.kwasm.binary.SimdImmediate
+import io.heapy.kwasm.binary.SimdOperator
 import io.heapy.kwasm.wat.Sexpr.*
 
 /** Folded and unfolded instructions share the same immediate parser and binary encoding. */
@@ -118,6 +122,30 @@ internal class InstrWriter(
             MatchKind.TABLE_COPY, MatchKind.MEMORY_COPY -> if (next().isIndex()) {
                 pos++
                 requiredIndex()
+            }
+            MatchKind.SIMD -> when (checkNotNull(SimdOperator.fromCode(match.opcode)).immediate) {
+                SimdImmediate.CONSTANT -> {
+                    val width = vectorWidth(next().expectSymbol())
+                    pos++
+                    repeat(128 / width) {
+                        if (next() !is Sym) throw WatException("missing lane for v128.const")
+                        pos++
+                    }
+                }
+                SimdImmediate.SHUFFLE -> repeat(16) { requiredIndex() }
+                SimdImmediate.LANE -> requiredIndex()
+                SimdImmediate.MEMORY, SimdImmediate.MEMORY_LANE -> {
+                    val lane = match.opcode in 0x54..0x5b
+                    // A single index on a lane access is the lane, not the memory.
+                    val second = items.getOrNull(pos + 1)
+                    if (!lane || second.isIndex() || second.symbol?.startsWith("offset=") == true ||
+                        second.symbol?.startsWith("align=") == true
+                    ) optionalIndex()
+                    if (next().symbol?.startsWith("offset=") == true) pos++
+                    if (next().symbol?.startsWith("align=") == true) pos++
+                    if (lane) requiredIndex()
+                }
+                SimdImmediate.NONE -> Unit
             }
             MatchKind.LOAD_STORE -> {
                 optionalIndex()
@@ -239,6 +267,7 @@ internal class InstrWriter(
         when (m.kind) {
             MatchKind.PLAIN, MatchKind.REF_IS_NULL -> out.writeByte(m.opcode)
             MatchKind.SATURATING -> prefixed(m.opcode)
+            MatchKind.SIMD -> writeSimd(checkNotNull(SimdOperator.fromCode(m.opcode)), args)
             MatchKind.GC -> out.writeByte(0xfb).writeU32Int(m.opcode)
             MatchKind.GC_TYPE -> out.writeByte(0xfb).writeU32Int(m.opcode).writeU32Int(index(composer.typeIndices))
             MatchKind.STRUCT_FIELD, MatchKind.ARRAY_FIXED, MatchKind.ARRAY_COPY,
@@ -335,6 +364,41 @@ internal class InstrWriter(
         }
     }
 
+    private fun vectorWidth(shape: String): Int = when (shape) {
+        "i8x16" -> 8
+        "i16x8" -> 16
+        "i32x4", "f32x4" -> 32
+        "i64x2", "f64x2" -> 64
+        else -> throw WatException("invalid v128.const shape $shape")
+    }
+
+    private fun writeSimd(op: SimdOperator, args: List<Sexpr>) {
+        fun lane(arg: Sexpr) {
+            val index = parseNat(arg.expectSymbol())
+            if (index > 255uL) throw WatException("lane index out of byte range")
+            out.writeByte(index.toInt())
+        }
+        out.writeByte(0xfd).writeU32Int(op.subOpcode)
+        when (op.immediate) {
+            SimdImmediate.NONE -> Unit
+            SimdImmediate.CONSTANT -> {
+                val shape = args.first().expectSymbol()
+                val width = vectorWidth(shape)
+                for (i in 1 until args.size) {
+                    val text = args[i].expectSymbol()
+                    val bits = if (shape[0] == 'f') floatBits(text, width) else integerBits(text, width)
+                    repeat(width / 8) { out.writeByte((bits ushr (8 * it)).toInt()) }
+                }
+            }
+            SimdImmediate.SHUFFLE, SimdImmediate.LANE -> args.forEach { lane(it) }
+            SimdImmediate.MEMORY -> writeMemArg(op.alignment, args)
+            SimdImmediate.MEMORY_LANE -> {
+                writeMemArg(op.alignment, args.subList(0, args.lastIndex))
+                lane(args.last())
+            }
+        }
+    }
+
     private fun writeMemoryAccess(opcode: Int, args: List<Sexpr>) {
         val natural = when (opcode) {
             0x29, 0x2b, 0x37, 0x39 -> 3
@@ -342,6 +406,11 @@ internal class InstrWriter(
             0x2e, 0x2f, 0x32, 0x33, 0x3b, 0x3d -> 1
             else -> 0
         }
+        out.writeByte(opcode)
+        writeMemArg(natural, args)
+    }
+
+    private fun writeMemArg(natural: Int, args: List<Sexpr>) {
         var memory = 0
         var offset = 0uL
         var alignment = natural
@@ -357,7 +426,7 @@ internal class InstrWriter(
                 else -> memory = composer.memories.resolve(arg)
             }
         }
-        out.writeByte(opcode).writeU32Int(if (memory == 0) alignment else alignment or 0x40)
+        out.writeU32Int(if (memory == 0) alignment else alignment or 0x40)
         if (memory != 0) out.writeU32Int(memory)
         out.writeU64(offset)
     }
@@ -366,7 +435,7 @@ internal class InstrWriter(
 /** Instruction match descriptor produced by [matchMnemonic]. */
 internal data class Match(val text: String, val kind: MatchKind, val opcode: Int = 0)
 internal enum class MatchKind {
-    PLAIN, SATURATING, SELECT, I32_CONST, I64_CONST, F32_CONST, F64_CONST,
+    PLAIN, SATURATING, SIMD, SELECT, I32_CONST, I64_CONST, F32_CONST, F64_CONST,
     LOCAL_GET, LOCAL_SET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET,
     BR, BR_IF, BR_TABLE, CALL, CALL_INDIRECT, RETURN_CALL, RETURN_CALL_INDIRECT,
     REF_NULL, REF_FUNC, REF_IS_NULL, CALL_REF, THROW,
@@ -379,6 +448,7 @@ internal enum class MatchKind {
 
 private fun buildMnemonicTable(): Map<String, Match> {
     val t = mutableMapOf<String, Match>()
+    for (op in SimdOperator.entries) t[op.mnemonic] = Match(op.mnemonic, MatchKind.SIMD, op.subOpcode)
     fun plain(name: String, op: Int) { t[name] = Match(name, MatchKind.PLAIN, op) }
     // control
     plain("unreachable", 0x00); plain("nop", 0x01)

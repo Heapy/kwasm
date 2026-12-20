@@ -12,6 +12,7 @@ import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
 import io.heapy.kwasm.binary.RefType
+import io.heapy.kwasm.binary.SimdOperator
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.lower
@@ -24,6 +25,25 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class ExecutableBodyTest {
+    @Test
+    fun nineBitVectorSubcodesDoNotAliasEffectFlags() {
+        val codes = listOf(0x00, 0x100, 0x13, 0x113)
+        val source = FrozenInstructions.Builder().freeze(codes.map { code ->
+            val op = checkNotNull(SimdOperator.fromCode(code))
+            op.plain ?: Instr.Simd.Memory(op, 0, 4, 0uL)
+        })
+        val cached = ExecutableBody(source)
+        for (pc in source.indices) {
+            val op = cached[pc]
+            assertEquals(null.operation(source, pc), op)
+            assertEquals(0xfd, op.primaryOpcode)
+            assertEquals(codes[pc], op.subOpcode)
+            assertEquals(pc == 0, op.mayTrap)
+            assertFalse(op.needsRuntime || op.changesControl || op.callCheckpoint)
+            assertEquals(0, op.pureI32Arity)
+        }
+    }
+
     @Test
     fun cachedAndOnDemandLoweringAgreeAtEachSourcePc() {
         val nan = Float.fromBits(0xFFC12345u.toInt())

@@ -44,8 +44,8 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 
 | Feature | Level | Notes | Design doc |
 |---|---|---|---|
-| Wasm 1.0/2.0 core (numeric, control, memory, tables, multi-value, reference types, bulk memory, sign-ext, non-trapping conversions, mutable globals) | **MUST** | Full semantics, minus v128 (below) | Core spec |
-| Fixed-width SIMD `v128` (part of 2.0) | **Deferred** | Decoder MUST parse; validator MUST reject with `UnsupportedFeature("simd")`. Post-1.0. | Core spec §SIMD |
+| Wasm 1.0/2.0 core (numeric, control, memory, tables, multi-value, reference types, bulk memory, sign-ext, non-trapping conversions, mutable globals) | **MUST** | Full semantics | Core spec |
+| Fixed-width SIMD `v128` (part of 2.0) | **MUST** | All 236 assigned instructions, one logical slot per vector, little-endian lanes and raw-bit snapshot storage. | Core spec §SIMD |
 | Garbage collection (struct/array/i31, subtyping) | **MUST** | Required for Kotlin/Wasm guests | <https://github.com/WebAssembly/gc/blob/main/proposals/gc/MVP.md> |
 | Typed function references | **MUST** | Prerequisite of GC | <https://github.com/WebAssembly/function-references> |
 | Exception handling — standardized (`exnref`, `try_table`, `throw_ref`) | **MUST** | | <https://github.com/WebAssembly/exception-handling> |
@@ -68,7 +68,7 @@ The normative baseline is **WebAssembly 3.0** (the current "live" evergreen stan
 ### 3.3 Non-goals (v1)
 
 - Browser-engine delegation on JS targets (MAY come later as an internal backend, but feature parity — snapshots, fuel — requires the pure interpreter anyway).
-- Wasm threads, SIMD execution, sockets-level WASI.
+- Wasm threads and sockets-level WASI.
 - Being a general-purpose sandbox for hostile *host* code — the trust model is: host trusted, guest untrusted.
 
 ## 4. Architecture
@@ -106,7 +106,7 @@ Host adapters own external resource lifetimes and replay contracts.
 
 ### 5.1 Decoding `[DEC]`
 
-`[DEC-1]` The decoder MUST accept the full Wasm 3.0 binary grammar, including sections and opcodes of deferred features (v128, atomics), so that unsupported constructs produce precise *validation* diagnostics rather than parse errors.
+`[DEC-1]` The decoder MUST accept the full Wasm 3.0 binary grammar, including sections and opcodes of deferred features (atomics), so that unsupported constructs produce precise *validation* diagnostics rather than parse errors.
 
 `[DEC-2]` Malformed-module handling MUST match the spec's `assert_malformed` corpus: every malformed input in the test suite is rejected at decode time with a position-carrying error. Decoding MUST be total — no exceptions other than the documented error type escape, no unbounded allocation driven by declared (unverified) sizes: section size fields are treated as claims, capped against actual input length.
 

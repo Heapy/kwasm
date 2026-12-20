@@ -16,7 +16,6 @@ import io.heapy.kwasm.benchmarks.TypedNumericStackBenchmark
 import io.heapy.kwasm.benchmarks.instantiateCoreMark
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.bindgen.runtime.KwasmBindgenHostImportRegistry
 import io.heapy.kwasm.snapshot.KwasmSnapshot
@@ -55,7 +54,7 @@ public fun main(args: Array<String>): Unit = runBlocking {
         else -> error("unknown register workload $name")
     }
     val (module, decode) = measureTimedValue {
-        Module.decode(bytes, ModuleValidationLimits(allowInertV128Types = true))
+        Module.decode(bytes)
     }
     val (guest, create) = measureTimedValue { StudyGuest(name, module, reference) }
     try {

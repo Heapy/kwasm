@@ -6,7 +6,7 @@ import io.heapy.kwasm.binary.Instr.MemoryFill
 import io.heapy.kwasm.binary.Instr.MemoryInit
 import io.heapy.kwasm.ir.IrInstruction
 
-private fun effectiveAddress(address: ULong, offset: ULong): Long {
+internal fun effectiveAddress(address: ULong, offset: ULong): Long {
     val effective = address + offset
     if (effective < address || effective > Long.MAX_VALUE.toULong()) {
         throw ExecutionTrap.oobMemory(Long.MAX_VALUE, 1)

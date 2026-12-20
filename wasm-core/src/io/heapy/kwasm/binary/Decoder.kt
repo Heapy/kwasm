@@ -8,7 +8,7 @@ import io.heapy.kwasm.binary.Instr.*
  * Supports MVP plus: sign-extension ops, non-trapping float-to-int,
  * bulk-memory/data/element rework, reference-types, multi-value,
  * extended-const expressions, GC/typed references, exception handling, and
- * syntax-complete parsing of deferred SIMD/threads instructions.
+ * SIMD and syntax-complete parsing of deferred thread instructions.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
@@ -1045,50 +1045,19 @@ public class ModuleDecoder(
         )
     }
 
-    private fun readSimdInstr(r: ByteReader): Instr {
+    private fun readSimdInstr(r: ByteReader): Simd {
         val sub = readU32Int(r, "SIMD opcode")
-        val plainRange = 0x0E..0x113
-        return if (sub in 0x00..0x0B || sub in 0x5C..0x5D) {
-            val memarg = readMemArg(r)
-            RawImmediate(
-                0xFD,
-                longArrayOf(
-                    sub.toLong(),
-                    memarg.memoryIndex.toLong(),
-                    memarg.align.toLong(),
-                    memarg.offset.toLong(),
-                ),
-                ByteArray(0),
-            )
-        } else if (sub == 0x0C) {
-            RawImmediate(0xFD, longArrayOf(sub.toLong()), r.readBytes(16))
-        } else if (sub == 0x0D) {
-            val lanes = ByteArray(16) { r.readByte() }
-            RawImmediate(0xFD, longArrayOf(sub.toLong()), lanes)
-        } else if (sub in 0x15..0x22) {
-            RawImmediate(
-                0xFD,
-                longArrayOf(sub.toLong(), (r.readByte().toInt() and 0xFF).toLong()),
-                ByteArray(0),
-            )
-        } else if (sub in 0x54..0x5B) {
-            val memarg = readMemArg(r)
-            val lane = r.readByte().toInt() and 0xFF
-            RawImmediate(
-                0xFD,
-                longArrayOf(
-                    sub.toLong(),
-                    memarg.memoryIndex.toLong(),
-                    memarg.align.toLong(),
-                    memarg.offset.toLong(),
-                    lane.toLong(),
-                ),
-                ByteArray(0),
-            )
-        } else if (sub in plainRange && sub !in SIMD_RESERVED_OPCODES) {
-            RawImmediate(0xFD, longArrayOf(sub.toLong()), ByteArray(0))
-        } else {
-            r.fail("invalid SIMD opcode $sub")
+        val op = SimdOperator.fromCode(sub) ?: r.fail("invalid SIMD opcode $sub")
+        fun lane(): Int = r.readByte().toInt() and 0xff
+        return when (op.immediate) {
+            SimdImmediate.NONE -> checkNotNull(op.plain)
+            SimdImmediate.CONSTANT -> Simd.Constant(r.readI64Le(), r.readI64Le())
+            SimdImmediate.SHUFFLE -> Simd.Shuffle(r.readI64Le(), r.readI64Le())
+            SimdImmediate.LANE -> Simd.Lane(op, lane())
+            SimdImmediate.MEMORY, SimdImmediate.MEMORY_LANE -> {
+                val mem = readMemArg(r)
+                Simd.Memory(op, mem.memoryIndex, mem.align, mem.offset, if (op.laneCount == 0) -1 else lane())
+            }
         }
     }
 
@@ -1151,28 +1120,6 @@ public class ModuleDecoder(
             0x63,
         )
 
-        private val SIMD_RESERVED_OPCODES: Set<Int> = setOf(
-            0x9A,
-            0xA2,
-            0xA5,
-            0xA6,
-            0xAF,
-            0xB0,
-            0xB2,
-            0xB3,
-            0xB4,
-            0xBB,
-            0xC2,
-            0xC5,
-            0xC6,
-            0xCF,
-            0xD0,
-            0xD2,
-            0xD3,
-            0xD4,
-            0xE2,
-            0xEE,
-        )
 
         public fun decode(
             bytes: ByteArray,

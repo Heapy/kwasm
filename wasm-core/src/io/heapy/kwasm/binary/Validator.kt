@@ -27,15 +27,6 @@ public data class ModuleValidationLimits(
      * bounds decoder/validator metadata for hostile binaries before execution.
      */
     public val maxControlNesting: Long = 512L,
-    /**
-     * Permit `v128` in type declarations while SIMD instructions remain
-     * unsupported.
-     *
-     * Current Kotlin/Wasm/WASI compiler output retains inert `v128` fields in
-     * its linked runtime even when guest code executes no SIMD instruction.
-     * Keep this false for the strict non-SIMD validation profile.
-     */
-    public val allowInertV128Types: Boolean = false,
 )
 
 /** Pure validation entry point for the retained WebAssembly core model. */
@@ -65,7 +56,7 @@ internal fun Module.inspectInstructionStates(points: List<InstructionPoint>) {
     if (points.isEmpty()) return
     val only = points.singleOrNull()
     if (only != null && inspectedSite?.visit(only) == true) return
-    val limits = ModuleValidationLimits(maxControlNesting = Long.MAX_VALUE, allowInertV128Types = true)
+    val limits = ModuleValidationLimits(maxControlNesting = Long.MAX_VALUE)
     val validator = Validator(this, limits, ULong.MAX_VALUE)
     if (only != null) {
         val request = InstructionPoint(only.position) { state ->
@@ -590,6 +581,7 @@ private class Validator(
                 is I64Const -> stack.add(ValType.I64)
                 is F32Const -> stack.add(ValType.F32)
                 is F64Const -> stack.add(ValType.F64)
+                is Simd.Constant -> stack.add(ValType.V128)
                 is RefNull -> {
                     validateHeapType(instruction.heap, "$location instruction $instructionIndex")
                     stack.add(RefType(instruction.heap, nullable = true))
@@ -637,9 +629,6 @@ private class Validator(
     }
 
     private fun validateValueType(type: ValType, location: String, visibleTypes: Int = module.types.size) {
-        if (type === ValType.V128 && !limits.allowInertV128Types) {
-            throw UnsupportedFeature("simd", location)
-        }
         val heap = (type as? RefType)?.heap
         if (heap is HeapType.Index) requireIndex(heap.value, visibleTypes, "$location type")
     }
@@ -723,7 +712,6 @@ private class Validator(
     private fun invalid(message: String): Nothing = throw InvalidModule(message)
 
     private fun rejectRawFeature(instruction: RawImmediate, location: String): Nothing = when (instruction.opcode) {
-        0xFD -> throw UnsupportedFeature("simd", location)
         0xFE -> throw UnsupportedFeature("threads", location)
         else -> invalid("$location contains unknown raw instruction 0x${instruction.opcode.toString(16)}")
     }
@@ -771,6 +759,9 @@ private class Validator(
         is Indexed -> 3L
         is Load, is StoreInstruction -> 3L
         is Bulk -> 4L
+        is Simd.Constant, is Simd.Shuffle -> 6L
+        is Simd.Memory -> 6L
+        is Simd.Lane -> 3L
         is RawImmediate -> 2L + instruction.rawImmediates.size + instruction.rawBytes.size
         else -> 1L
     }
@@ -959,8 +950,8 @@ private class Validator(
                     repeat(instruction.arity) { pop(instruction.input) }
                     push(instruction.result)
                 }
+                is Simd -> validateSimd(instruction, instructionIndex)
                 is RawImmediate -> when (instruction.opcode) {
-                    0xFD -> throw UnsupportedFeature("simd", instructionLocation(instructionIndex))
                     0xFE -> throw UnsupportedFeature("threads", instructionLocation(instructionIndex))
                     else -> invalidInstruction("unknown raw instruction 0x${instruction.opcode.toString(16)}", instructionIndex)
                 }
@@ -1497,6 +1488,25 @@ private class Validator(
             validateAlignment(instruction.align, access.alignment, instructionIndex)
             validateMemoryOffset(instruction.memoryIndex, instruction.offset, instructionIndex)
             applySignature(listOf(memoryIndexType(instruction.memoryIndex, instructionIndex), access.type), emptyList())
+        }
+
+        private fun validateSimd(instruction: Simd, index: Int) {
+            val op = instruction.operation
+            if (op.subOpcode >= 0x100) throw UnsupportedFeature("relaxed-simd", instructionLocation(index))
+            if (op.laneCount != 0) {
+                val lane = if (instruction is Simd.Lane) instruction.lane else (instruction as Simd.Memory).lane
+                if (lane !in 0 until op.laneCount) invalidInstruction("invalid lane index $lane for $op", index)
+            }
+            if (instruction is Simd.Shuffle &&
+                (instruction.low or instruction.high) and 0xe0e0e0e0e0e0e0e0uL.toLong() != 0L
+            ) invalidInstruction("shuffle lane index exceeds 31", index)
+            popAll(op.inputs)
+            if (instruction is Simd.Memory) {
+                validateAlignment(instruction.align, op.alignment, index)
+                validateMemoryOffset(instruction.memoryIndex, instruction.offset, index)
+                pop(memoryIndexType(instruction.memoryIndex, index))
+            }
+            op.result?.let { push(it) }
         }
 
         private fun validateAlignment(actual: Int, maximum: Int, instructionIndex: Int) {

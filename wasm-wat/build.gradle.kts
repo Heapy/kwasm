@@ -23,6 +23,9 @@ kotlin {
     sourceSets {
         commonMain {
             kotlin.srcDir("src")
+            dependencies {
+                implementation(project(":core"))
+            }
         }
         commonTest {
             kotlin.srcDir("test")

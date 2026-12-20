@@ -32,7 +32,7 @@ internal class ConstExprEvaluator(
             is I64Const -> return Value.I64(ins.value)
             is F32Const -> return Value.F32(ins.value).canonicalizeNaN(canonicalize)
             is F64Const -> return Value.F64(ins.value).canonicalizeNaN(canonicalize)
-            is RefNull, is RefFunc, is GlobalGet -> return binding(ins).canonicalizeNaN(canonicalize)
+            is RefNull, is RefFunc, is GlobalGet, is Simd.Constant -> return binding(ins).canonicalizeNaN(canonicalize)
             else -> Unit
         }
         val stack = scratch ?: RuntimeValueStack(initialCapacity = 8).also { scratch = it }
@@ -54,6 +54,7 @@ internal class ConstExprEvaluator(
     }
 
     private fun binding(ins: Instr): Value = when (ins) {
+        is Simd.Constant -> vector(ins.low, ins.high)
         is RefNull -> nullValue(ins.heap, instance.module)
         is RefFunc -> Value.Ref.Func(ins.funcIndex, instance)
         is GlobalGet -> instance.globals[ins.index].value

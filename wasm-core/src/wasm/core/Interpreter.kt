@@ -283,6 +283,7 @@ internal object Interpreter {
             0xD4 -> if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
             0xFB -> execGc(instance, stack, op, body, pc)
             0xFC -> if (op.subOpcode < 8) execWideNumeric(op.opcode, stack) else execBulk(instance, body[pc] as Bulk, stack)
+            0xFD -> execSimd(instance, body[pc] as Simd, stack, instance.store.config.canonicalizeNaNs)
             else -> error("invalid linear operation")
         }
     }

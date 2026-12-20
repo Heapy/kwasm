@@ -11,7 +11,6 @@ import io.heapy.kwasm.Value
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.bindgen.WasmAbiArguments
 import io.heapy.kwasm.bindgen.WasmAbiCodec
 import io.heapy.kwasm.bindgen.WasmAbiValue
@@ -43,10 +42,7 @@ internal object CompilerGuest {
     ) {
         // Module.decode performs both binary decoding and the pure validation
         // phase, so no unvalidated compiler output reaches instantiation.
-        val module = Module.decode(
-            bytes,
-            ModuleValidationLimits(allowInertV128Types = true),
-        )
+        val module = Module.decode(bytes)
         val legacyExceptionInstructions =
             module.countInstructions { it is Instr.LegacyTry }
         val standardizedExceptionInstructions =

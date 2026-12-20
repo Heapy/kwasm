@@ -6,7 +6,6 @@ import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.wasi.WasiConfig
 import io.heapy.kwasm.wasi.WasiOutput
 import io.heapy.kwasm.wasi.WasiPreview1
@@ -52,13 +51,12 @@ fun main(args: Array<String>) {
 }
 
 private suspend fun runCommand(command: List<String>, stats: Boolean, errors: WasiOutput): Int {
-    val limits = ModuleValidationLimits(allowInertV128Types = true)
     val file = Path(command.first())
     val metadata = requireNotNull(SystemFileSystem.metadataOrNull(file)) { "cannot open $file" }
     require(metadata.isRegularFile) { "$file is not a regular file" }
     require(metadata.size <= limits.maxModuleSizeBytes) { "module exceeds ${limits.maxModuleSizeBytes} bytes" }
     val bytes = SystemFileSystem.source(file).buffered().use { it.readByteArray(metadata.size.toInt()) }
-    val module = Module.decode(bytes, limits)
+    val module = Module.decode(bytes)
     val wasi = WasiPreview1(WasiConfig(
         arguments = command,
         standardOutput = output(STDOUT_FILENO),

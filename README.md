@@ -14,9 +14,8 @@ snapshotted.
 > a stable release. The repository implements substantial decoder, validator,
 > interpreter, snapshot, WASI, bindgen, and TCK foundations, but it does not
 > yet claim complete WebAssembly 3.0 conformance. GC, typed references, both
-> exception encodings, tail calls, memory64, and multiple memories have
-> executable implementations; fixed and relaxed SIMD plus threads are decoded
-> and rejected as deferred features. CI contains pinned full-corpus,
+> exception encodings, tail calls, memory64, multiple memories and fixed-width SIMD
+> execute on both runtimes. Relaxed SIMD and threads are still deferred. CI contains pinned full-corpus,
 > cross-target, Kotlin/Wasm compiler/EH and nightly differential-fuzz checks.
 > The manual Performance workflow measures the iOS incremental footprint
 > and runs fixed-work, checksum-pinned Chasm/CoreMark comparisons on JVM

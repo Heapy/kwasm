@@ -28,18 +28,18 @@ import kotlinx.coroutines.runBlocking
 class HarnessTest {
     @Test
     fun validButUnsupportedOrOverBudgetModulesCannotPassAnInvalidAssertion(): Unit = runBlocking {
-        val simd = WatComposer.compose("""(module (func (param v128)))""")
+        val threads = byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 5, 4, 1, 3, 1, 1)
         val manyLocals = byteArrayOf(
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
             1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0,
             // One function with 50,001 i32 locals.
             10, 8, 1, 6, 1, 0xd1.toByte(), 0x86.toByte(), 3, 0x7f, 0x0b,
         )
-        assertFailsWith<UnsupportedFeature> { Module.decode(simd) }
+        assertFailsWith<UnsupportedFeature> { Module.decode(threads) }
         assertFailsWith<LimitExceeded> { Module.decode(manyLocals) }
-        val assets = mapOf("simd" to simd, "locals" to manyLocals)
+        val assets = mapOf("threads" to threads, "locals" to manyLocals)
         val script = WastScript("invalid.wast", listOf(
-            WastCommand.AssertInvalid(1, "simd", "type mismatch"),
+            WastCommand.AssertInvalid(1, "threads", "type mismatch"),
             WastCommand.AssertInvalid(2, "locals", "type mismatch"),
         ))
         val report = WastRunner(TckAssetLoader { assets.getValue(it) }).run(script)

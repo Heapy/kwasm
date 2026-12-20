@@ -3,7 +3,9 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.ByteReader
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr.Load
-import io.heapy.kwasm.binary.Instr.RawImmediate
+import io.heapy.kwasm.binary.Instr.Simd
+import io.heapy.kwasm.binary.SimdImmediate
+import io.heapy.kwasm.binary.SimdOperator
 import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.LimitExceeded
 import io.heapy.kwasm.binary.Module
@@ -115,18 +117,69 @@ class DecoderTest {
     }
 
     @Test
-    fun deferredSimdAndThreadsDecodeBeforeValidationRejectsThem() {
+    fun simdConstantsDecodeWhileAtomicFencesRemainUnsupported() {
         val simdBody =
             byteArrayOf(0xFD.toByte(), 0x0C) + ByteArray(16) + byteArrayOf(0x1A)
-        val simd = assertFailsWith<UnsupportedFeature> {
-            Module.decode(moduleWithFunction(simdBody))
-        }
-        assertEquals("simd", simd.feature)
+        Module.decode(moduleWithFunction(simdBody))
 
         val atomicFence = assertFailsWith<UnsupportedFeature> {
             Module.decode(moduleWithFunction(byteArrayOf(0xFE.toByte(), 0x03, 0x00)))
         }
         assertEquals("threads", atomicFence.feature)
+    }
+
+    @Test
+    fun simdOpcodeSpaceAndOperandLengthsFollowWg30() {
+        // Reserved holes in wg-3.0 interpreter/binary/decode.ml, arm 0xfd.
+        val holes = setOf(
+            0x9a, 0xa2, 0xa5, 0xa6, 0xaf, 0xb0, 0xb2, 0xb3, 0xb4, 0xbb,
+            0xc2, 0xc5, 0xc6, 0xcf, 0xd0, 0xd2, 0xd3, 0xd4, 0xe2, 0xee,
+        )
+        assertEquals((0..0x113).toSet() - holes, SimdOperator.entries.map { it.subOpcode }.toSet())
+        assertEquals(256, SimdOperator.entries.distinctBy { it.mnemonic }.size)
+        for (code in holes + listOf(0x114, 0x200, 0x10013, Int.MAX_VALUE)) {
+            assertFailsWith<WasmDecodeException> {
+                Module.decode(moduleWithFunction(byteArrayOf(0xfd.toByte()) + u32(code.toUInt())))
+            }
+        }
+        for (op in SimdOperator.entries) {
+            val size = when (op.immediate) {
+                SimdImmediate.CONSTANT, SimdImmediate.SHUFFLE -> 16
+                SimdImmediate.MEMORY -> 2
+                SimdImmediate.MEMORY_LANE -> 3
+                SimdImmediate.LANE -> 1
+                SimdImmediate.NONE -> continue
+            }
+            val prefix = byteArrayOf(0xfd.toByte()) + u32(op.subOpcode.toUInt())
+            for (i in 0 until size) assertFailsWith<WasmDecodeException>("$op, $i") {
+                Module.decode(moduleWithFunction(prefix + ByteArray(i)))
+            }
+        }
+    }
+
+    @Test
+    fun decodedVectorConstantDoesNotAliasTheBytes() {
+        val raw = byteArrayOf(0xfd.toByte(), 0x0c) + ByteArray(16) { it.toByte() } + byteArrayOf(0x1a)
+        val encoded = moduleWithFunction(raw)
+        val module = Module.decode(encoded)
+        encoded.fill(0)
+        val constant = assertIs<Simd.Constant>(module.functions.single().body.first())
+        assertEquals(0x0706050403020100L, constant.low)
+        assertEquals(0x0f0e0d0c0b0a0908L, constant.high)
+    }
+
+    @Test
+    fun bothExceptionEncodingsDeliverTheWholeVector(): Unit = runBlocking {
+        val types = section(1, byteArrayOf(2, 0x60, 1, 0x7b, 0, 0x60, 0, 1, 0x7b))
+        val header = WASM_HEADER + types + section(3, byteArrayOf(1, 1)) + section(13, byteArrayOf(1, 0, 0))
+        val bytes = ByteArray(16) { (it * 17).toByte() }
+        val body = byteArrayOf(0xfd.toByte(), 0x0c) + bytes + byteArrayOf(0x08, 0)
+        val standard = byteArrayOf(0x1f, 0x7b, 1, 0, 0, 0) + body + byteArrayOf(0x0b)
+        val legacy = byteArrayOf(0x06, 0x7b) + body + byteArrayOf(0x07, 0, 0x0b)
+        for (handler in listOf(standard, legacy)) {
+            val guest = Instance(Module.decode(header + codeSection(handler)))
+            assertEquals(listOf(Value.V128(bytes)), guest.invokeFunction(0))
+        }
     }
 
     @Test

@@ -92,11 +92,13 @@ public class ByteReader private constructor(
 
     public fun readF32(): Float = Float.fromBits(readU32Le().toInt())
 
-    public fun readF64(): Double {
+    public fun readF64(): Double = Double.fromBits(readI64Le())
+
+    internal fun readI64Le(): Long {
         val index = take(8)
         var bits = 0L
         for (i in 0 until 8) bits = bits or ((storage[index + i].toLong() and 0xFFL) shl (8 * i))
-        return Double.fromBits(bits)
+        return bits
     }
 
     /** Unsigned LEB128 up to 32 bits. */

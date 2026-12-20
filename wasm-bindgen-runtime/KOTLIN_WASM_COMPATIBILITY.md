@@ -82,7 +82,5 @@ After each full execution the test writes
 The local/CI gate independently requires all four compiler/EH markers, so a
 missing, mislabeled, skipped, or unexecuted row fails.
 
-The corpus uses `ModuleValidationLimits(allowInertV128Types = true)`: current
-Kotlin/Wasm retains `v128` fields in linked runtime types even when it emits no
-SIMD execution. SIMD instructions remain rejected, and the normal strict
-validation profile still rejects every `v128` declaration.
+Kotlin/Wasm guests use the default validation profile, including linked
+runtime types with `v128` fields and executable SIMD instructions.

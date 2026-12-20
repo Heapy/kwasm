@@ -189,7 +189,6 @@ internal data class NightlyFuzzConfiguration(
             maxTypes = 256,
             maxRecursionGroups = 256,
             maxControlNesting = 256,
-            allowInertV128Types = false,
         )
 
     companion object {

@@ -5,7 +5,6 @@ import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.binary.ValType.I32
 import io.heapy.kwasm.binary.ValType.I64
 import java.io.File
@@ -23,7 +22,7 @@ class WasmGeneratedBinaryContractTest {
         }.split(File.pathSeparator)
         assertEquals(2, binaries.size, "expected wasmJs and wasmWasi linked modules")
         val (js, wasi) = binaries.map {
-            Module.decode(File(it).readBytes(), ModuleValidationLimits(allowInertV128Types = true))
+            Module.decode(File(it).readBytes())
         }
 
         // Kotlin 2.5's JS loader supplies the memory. The identically named

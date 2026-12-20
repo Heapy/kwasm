@@ -626,30 +626,11 @@ class ValidatorTest {
     }
 
     @Test
-    fun rejectsSimdV128AndThreadsAtValidationTime() {
+    fun acceptsVectorsButRejectsThreads() {
         val v128 = module {
             types += FuncType(listOf(ValType.V128), emptyList())
         }
-        assertEquals("simd", assertFailsWith<UnsupportedFeature> { ModuleValidator.validate(v128) }.feature)
-        ModuleValidator.validate(
-            v128,
-            ModuleValidationLimits(allowInertV128Types = true),
-        )
-
-        val simdOpcode = module {
-            types += FuncType(emptyList(), emptyList())
-            functions += Function(0, emptyList(), listOf(RawImmediate(0xFD, longArrayOf(0), byteArrayOf())))
-        }
-        assertEquals("simd", assertFailsWith<UnsupportedFeature> { ModuleValidator.validate(simdOpcode) }.feature)
-        assertEquals(
-            "simd",
-            assertFailsWith<UnsupportedFeature> {
-                ModuleValidator.validate(
-                    simdOpcode,
-                    ModuleValidationLimits(allowInertV128Types = true),
-                )
-            }.feature,
-        )
+        ModuleValidator.validate(v128)
 
         val atomicOpcode = module {
             types += FuncType(emptyList(), emptyList())

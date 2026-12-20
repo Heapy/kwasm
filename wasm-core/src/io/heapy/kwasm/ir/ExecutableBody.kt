@@ -37,7 +37,7 @@ private const val INDEX_SHIFT = 20
 internal value class IrInstruction(val bits: Long) {
     val opcode: Int get() = bits.toInt() and 0xFFFF
     val primaryOpcode: Int get() = bits.toInt() and 0xFF
-    val subOpcode: Int get() = opcode ushr 8
+    val subOpcode: Int get() = if (primaryOpcode == 0xFD) immediate else opcode ushr 8
     val needsRuntime: Boolean get() = bits.toInt() and RUNTIME != 0
     val changesControl: Boolean get() = bits.toInt() and CONTROL != 0
     val callCheckpoint: Boolean get() = bits.toInt() and CALL != 0
@@ -105,6 +105,12 @@ private fun Instr.loweredEffects(): Int = when {
 }
 
 internal fun lower(instruction: Instr): IrInstruction {
+    // A relaxed subopcode would overlap RUNTIME in the low word. Keep the
+    // full index in the high word and fetch typed immediates at the source PC.
+    if (instruction is Instr.Simd) {
+        val descriptor = if (instruction.operation.mayTrap) 0xfd or TRAP else 0xfd
+        return IrInstruction((instruction.operation.subOpcode.toLong() shl 32) or descriptor.toLong())
+    }
     val opcode = instruction.opcode
     val effects = instruction.loweredEffects()
     if (effects and RUNTIME != 0) return IrInstruction(effects.toLong())

@@ -28,7 +28,7 @@ import io.heapy.kwasm.ir.visitStackMaps
 fun main(args: Array<String>) {
     // Like the TCK, accept legal memory64 and table64 declarations beyond host allocation limits.
     // This scan never instantiates the module.
-    val limits = ModuleValidationLimits(maxMemoryPages = Long.MAX_VALUE, allowInertV128Types = true)
+    val limits = ModuleValidationLimits(maxMemoryPages = Long.MAX_VALUE)
     for (path in args) {
         val module = ModuleDecoder(ByteReader(PlatformBinary.read(path)), limits).decodeWithTableLimit(ULong.MAX_VALUE)
         Scan(module).run(path.substringAfterLast('/'))

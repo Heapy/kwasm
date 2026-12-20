@@ -6,7 +6,6 @@ import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.snapshot.KwasmSnapshot
 import io.heapy.kwasm.snapshot.SnapshotHooks
 import io.heapy.kwasm.wasi.BufferWasiOutput
@@ -35,7 +34,6 @@ internal const val GUEST = "build/compileSync/wasmWasi/main/productionExecutable
 /** Park immediately before the first write so replay cannot duplicate a visible effect. */
 internal fun transferCommand(guest: ByteArray, incoming: ByteArray? = null): ByteArray = runBlocking {
     withTimeout(60_000L) {
-        val limits = ModuleValidationLimits(allowInertV128Types = true)
         val config = StoreConfig(canonicalizeNaNs = true, limits = ExecutionLimits(maxGcHeapBytes = 1_048_576))
         val output = BufferWasiOutput()
         val wasi = WasiConfig(
@@ -50,7 +48,7 @@ internal fun transferCommand(guest: ByteArray, incoming: ByteArray? = null): Byt
             writing.complete(Unit)
             awaitCancellation()
         }))
-        val parked = source.instantiate(Store(config), Module.decode(guest, limits))
+        val parked = source.instantiate(Store(config), Module.decode(guest))
         val job = async {
             parked.runStart()
             parked.invoke("_start")
@@ -69,7 +67,7 @@ internal fun transferCommand(guest: ByteArray, incoming: ByteArray? = null): Byt
         if (incoming != null) assertContentEquals(snapshot, incoming)
         val bytes = incoming ?: snapshot
         val destination = WasiPreview1(wasi)
-        val target = destination.instantiate(Store(config), Module.decode(guest, limits))
+        val target = destination.instantiate(Store(config), Module.decode(guest))
         try {
             KwasmSnapshot.restore(bytes, target, hooks)
             assertContentEquals(bytes, KwasmSnapshot.capture(target, hooks))

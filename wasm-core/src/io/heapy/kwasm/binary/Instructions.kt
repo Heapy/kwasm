@@ -294,7 +294,32 @@ public sealed class Instr {
     public object I31GetS : Gc() { override val opcode: Int = 0x1D_FB }
     public object I31GetU : Gc() { override val opcode: Int = 0x1E_FB }
 
-    /** SIMD / miscellaneous with raw immediate bytes for full fidelity. */
+    /** Full subopcode, including the ninth bit used by Relaxed SIMD. */
+    public sealed class Simd(public val operation: SimdOperator) : Instr() {
+        final override val opcode: Int get() = (operation.subOpcode shl 8) or 0xFD
+
+        public class Plain internal constructor(op: SimdOperator) : Simd(op) {
+            override fun toString(): String = operation.mnemonic
+        }
+
+        public data class Constant(public val low: Long, public val high: Long) :
+            Simd(checkNotNull(SimdOperator.fromCode(0x0c)))
+
+        public data class Shuffle(public val low: Long, public val high: Long) :
+            Simd(checkNotNull(SimdOperator.fromCode(0x0d)))
+
+        public class Lane internal constructor(op: SimdOperator, public val lane: Int) : Simd(op)
+
+        public class Memory internal constructor(
+            op: SimdOperator,
+            public val memoryIndex: Int,
+            public val align: Int,
+            public val offset: ULong,
+            public val lane: Int = -1,
+        ) : Simd(op)
+    }
+
+    /** Deferred thread operations. */
     public class RawImmediate(
         public override val opcode: Int,
         immediates: LongArray,
