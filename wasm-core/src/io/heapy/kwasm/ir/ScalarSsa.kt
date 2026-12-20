@@ -149,11 +149,11 @@ private fun ScalarGraph.removeDeadWrites() {
                         live[row.left] = true
                     }
                     if (op == ScalarOp.SIMD_MEMORY) {
-                        // An aliased operand may no longer occupy its stack position.
-                        // Mark the registers that a fault would actually publish.
+                        // A fault can recover a prefix from locals while a successful
+                        // continuation still needs its materialized stack copies.
                         val map = checkNotNull(row.recovery)
                         live.fill(true, 0, locals)
-                        live.fill(false, locals)
+                        live.fill(false, locals + row.height)
                         for (slot in 0 until row.height) live[map[slot].toInt() and 255] = true
                     }
                 }

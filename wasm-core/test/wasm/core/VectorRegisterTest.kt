@@ -104,6 +104,39 @@ class VectorRegisterTest {
         slow.store.cancel()
     }
 
+    @Test
+    fun successfulVectorAccessKeepsMaterializedResultsAsWellAsFaultAliases() = runBlocking {
+        val prefix = listOf(i, v, ValType.F32, ValType.F64, v, ValType.I64)
+        val operations = SimdOperator.entries.filter { it.memoryBytes != 0 }
+        val program = validatedModule {
+            memories += Memory(MemoryType(Limits(1u, null)))
+            for (op in operations) {
+                val params = prefix + i + op.inputs
+                types += FuncType(params, prefix + listOfNotNull(op.result))
+                functions += Function(types.lastIndex, emptyList(), params.indices.map(::LocalGet) + op.example())
+            }
+        }
+        val fast = instance(program, config)
+        val slow = instance(program, config.copy(instructionCosts = stepped))
+        try {
+            for ((index, op) in operations.withIndex()) {
+                fast.memories[0].store(0, data)
+                slow.memories[0].store(0, data)
+                val args = program.functionType(index).params.mapIndexed { n, type -> argument(type, n) }
+                val result = fast.invokeFunction(index, args)
+                assertEquals(args.take(prefix.size), result.take(prefix.size), op.mnemonic)
+                assertEquals(slow.invokeFunction(index, args), result, op.mnemonic)
+                assertEquals(index + 1L, fast.store.registerEntries, op.mnemonic)
+                assertEquals(slow.store.fuel, fast.store.fuel, op.mnemonic)
+                assertContentEquals(slow.memories[0].load(0, data.size), fast.memories[0].load(0, data.size))
+            }
+            assertEquals(0L, fast.store.registerExits)
+        } finally {
+            fast.store.cancel()
+            slow.store.cancel()
+        }
+    }
+
     private fun mixer(): Module = validatedModule {
         memories += Memory(MemoryType(Limits(1u, null)))
         globals += Global(GlobalType(v, Mutability.VAR), listOf(Simd.Constant(-9, 41)))
