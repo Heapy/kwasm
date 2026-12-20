@@ -26,19 +26,20 @@ internal class ScalarGraph(
     val constants = mutableListOf<ScalarRow>()
 }
 
-/** Record source types before folding. An intermediate float can be visible through reinterpret. */
-internal enum class ScalarDomain {
-    I32, INTEGERS, FLOATING;
+/** Keep vector width and scalar floating-point semantics even if a use is folded away. */
+internal enum class ScalarDomain(val vectors: Boolean = false, val floating: Boolean = false) {
+    I32, INTEGERS, FLOATING(floating = true), VECTOR(vectors = true), VECTOR_FLOAT(vectors = true, floating = true);
 
     fun include(type: ValType): ScalarDomain = when (type) {
         ValType.I32 -> this
         ValType.I64 -> if (this == I32) INTEGERS else this
-        ValType.F32, ValType.F64 -> FLOATING
-        else -> error("non-scalar type $type")
+        ValType.F32, ValType.F64 -> if (vectors) VECTOR_FLOAT else FLOATING
+        ValType.V128 -> if (floating) VECTOR_FLOAT else VECTOR
+        else -> error("non-numeric type $type")
     }
 }
 
-/** References and vectors stay in the guest frame. Two masks cover all 128 possible locals. */
+/** References stay in the guest frame. Two masks cover all 128 possible locals. */
 internal class RetainedLocals {
     private var low = 0L
     private var high = 0L
@@ -78,6 +79,10 @@ internal class ScalarRow(
     // Numeric inputs name definitions in the original row array until the backend compacts it.
     var leftName = 0
     var rightName = 0
+    var thirdName = 0
+    var third = 0
+    val simd: Instr.Simd get() = scope.body[pc] as Instr.Simd
+    val simdArity: Int get() = simd.operation.inputs.size + if (opcode == ScalarOp.SIMD_MEMORY) 1 else 0
     var lastReads = 0
     var offset = 0
     var entry: ScalarJoin? = null
@@ -174,6 +179,10 @@ internal object ScalarOp {
     const val NUMERIC = 17
     const val CHECKED = 18
     const val RESUME = 20 // planning only, encoded as an END that publishes its own source site
+
+    // A SIMD row retains the immutable literal, mask or memory descriptor at the original PC.
+    const val SIMD = 30
+    const val SIMD_MEMORY = 31
 
     // Absolute global index in left, scalar type in right. Only GLOBAL_SET is an effect.
     const val GLOBAL_GET = 0x23

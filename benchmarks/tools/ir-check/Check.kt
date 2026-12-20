@@ -19,7 +19,7 @@ import io.heapy.kwasm.ir.inlinePlan
 import io.heapy.kwasm.ir.lower
 import io.heapy.kwasm.ir.lowerScalarBody
 import io.heapy.kwasm.ir.planRegisterBody
-import io.heapy.kwasm.ir.scalarTag
+import io.heapy.kwasm.ir.registerTag
 import io.heapy.kwasm.ir.sourcePosition
 import io.heapy.kwasm.ir.verifyStackMaps
 import io.heapy.kwasm.ir.visitStackMaps
@@ -117,7 +117,7 @@ private class Scan(private val module: Module) {
                 mix(i.toLong())
                 mix(map.controls.size.toLong())
                 mix(if (map.reachable) 1 else 0)
-                for (operand in map.operands) mix(operand?.scalarTag?.toLong() ?: -1)
+                for (operand in map.operands) mix(operand?.registerTag?.toLong() ?: -1)
             }
             check(seen.all { it })
             maps += seen.size
@@ -231,7 +231,7 @@ private fun ScalarGraph.ssaDigest(): Long {
     var offset = 0
     for ((index, row) in rows.withIndex()) {
         // Positive SSA names are one-based definitions preceding this use.
-        check(row.leftName <= index && row.rightName <= index)
+        check(row.leftName <= index && row.rightName <= index && row.thirdName <= index)
         check(row.height in 0..peak && row.pc in 0..row.scope.body.size)
         check(row.offset == offset && row.cost >= 0)
         offset = if (row.opcode == ScalarOp.CALL) 0 else row.after
@@ -245,6 +245,27 @@ private fun ScalarGraph.ssaDigest(): Long {
         add(row.right)
         add(row.leftName)
         add(row.rightName)
+        if (row.opcode == ScalarOp.SIMD || row.opcode == ScalarOp.SIMD_MEMORY) {
+            add(row.thirdName)
+            add(row.third)
+            add(row.simd.opcode)
+            fun literal(word: Long) {
+                add(word.toInt())
+                add((word ushr 32).toInt())
+            }
+            when (val ins = row.simd) {
+                is Instr.Simd.Constant -> { literal(ins.low); literal(ins.high) }
+                is Instr.Simd.Shuffle -> { literal(ins.low); literal(ins.high) }
+                is Instr.Simd.Lane -> add(ins.lane)
+                is Instr.Simd.Memory -> {
+                    add(ins.memoryIndex)
+                    add(ins.align)
+                    literal(ins.offset.toLong())
+                    add(ins.lane)
+                }
+                is Instr.Simd.Plain -> Unit
+            }
+        }
         add(row.lastReads)
         add(if (row.omitted) 1 else 0)
         add(row.entry?.lastBackedge ?: -2)

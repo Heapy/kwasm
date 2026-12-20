@@ -63,6 +63,7 @@ internal object Scalar {
     const val I64: Byte = 2
     const val F32: Byte = 3
     const val F64: Byte = 4
+    const val V128: Byte = 7
 }
 
 internal val ValType.scalarTag: Byte get() = when (this) {
@@ -72,6 +73,9 @@ internal val ValType.scalarTag: Byte get() = when (this) {
     ValType.F64 -> Scalar.F64
     else -> Scalar.NONE
 }
+
+/** Vectors have a single logical tag but never fit a scalar literal or template. */
+internal val ValType.registerTag: Byte get() = if (this === ValType.V128) Scalar.V128 else scalarTag
 
 private val scalarEffects = IntArray(256) { opcode ->
     when (opcode) {

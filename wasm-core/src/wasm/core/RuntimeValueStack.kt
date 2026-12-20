@@ -11,6 +11,7 @@ import io.heapy.kwasm.ir.Scalar.F32
 import io.heapy.kwasm.ir.Scalar.F64
 import io.heapy.kwasm.ir.Scalar.I32
 import io.heapy.kwasm.ir.Scalar.I64
+import io.heapy.kwasm.ir.Scalar.V128
 import io.heapy.kwasm.ir.scalarTag
 
 /**
@@ -562,7 +563,6 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
         const val MAX_TEMPLATE_BYTES = 64 * 1024
         const val OBJECT: Byte = 5
         const val I31: Byte = 6
-        const val V128: Byte = 7
     }
 }
 

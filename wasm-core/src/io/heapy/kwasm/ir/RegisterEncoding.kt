@@ -26,7 +26,8 @@ internal fun Module.planRegisterBody(
     val smallHelper = short && !body.hasMultiplePureOperators()
     if (smallHelper && body.none { it.mayContainLoopOrCall() }) return null
     val graph = lowerScalarBody(functionIndex, body, kind, code, foldExtraction, loopType) ?: return null
-    if (canonicalizeNaNs && graph.domain == ScalarDomain.FLOATING) return null
+    if (graph.domain.vectors) return null
+    if (canonicalizeNaNs && graph.domain.floating) return null
     if (smallHelper && graph.instructions < MIN_STRAIGHT_LINE_LENGTH && !graph.hasLoop && !graph.recursive &&
         graph.rows.none { it.opcode == ScalarOp.RESUME }
     ) return null

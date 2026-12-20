@@ -195,7 +195,7 @@ macOS ARM64 и симуляторе iOS ARM64. Не допускаются пр�
   Сравнить существующий объектный путь с двумя `Long` на логический слот и ленивым массивом старших слов.
   Проверить копирование перекрывающихся диапазонов и повторное использование слотов. Сравнить память и
   время скалярных гостей на JVM и Native. [Измерения и выбор](benchmarks/SIMD.md#stack-storage).
-- [ ] **20. Расширить [граф](wasm-core/src/io/heapy/kwasm/ir/ScalarGraph.kt), [построение](wasm-core/src/io/heapy/kwasm/ir/ScalarLowering.kt) и [SSA](wasm-core/src/io/heapy/kwasm/ir/ScalarSsa.kt).**
+- [x] **20. Расширить [граф](wasm-core/src/io/heapy/kwasm/ir/ScalarGraph.kt), [построение](wasm-core/src/io/heapy/kwasm/ir/ScalarLowering.kt) и [SSA](wasm-core/src/io/heapy/kwasm/ir/ScalarSsa.kt).**
   Присваивать всем 128 битам одно имя SSA. Учесть три входа у `v128.bitselect` и `f32x4.relaxed_madd`,
   типы аргументов блоков, константы, последние чтения и обе ветви перехода. Проверить совпадение графов с
   кэшем и без него через [ir-check](benchmarks/tools/ir-check/Check.kt). Не переносить эффекты и ловушки

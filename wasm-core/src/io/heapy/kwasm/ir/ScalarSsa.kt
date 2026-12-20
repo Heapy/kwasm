@@ -128,6 +128,36 @@ private fun ScalarGraph.removeDeadWrites() {
                 live.fill(true, 0, top)
                 live.fill(false, top)
             }
+            op == ScalarOp.SIMD_MEMORY || op == ScalarOp.SIMD -> {
+                // Memory operations can trap even when the value is dead. Keep the
+                // complete pre-operation state available for replay at this PC.
+                if (op == ScalarOp.SIMD && !live[dest]) {
+                    row.omitted = true
+                } else {
+                    if (row.simd.operation.result != null) live[dest] = false
+                    val arity = row.simdArity
+                    if (arity > 2) {
+                        if (consumed(row.third)) row.lastReads = 4
+                        live[row.third] = true
+                    }
+                    if (arity > 1) {
+                        if (consumed(row.right)) row.lastReads = row.lastReads or 2
+                        live[row.right] = true
+                    }
+                    if (arity > 0) {
+                        if (consumed(row.left)) row.lastReads = row.lastReads or 1
+                        live[row.left] = true
+                    }
+                    if (op == ScalarOp.SIMD_MEMORY) {
+                        // An aliased operand may no longer occupy its stack position.
+                        // Mark the registers that a fault would actually publish.
+                        val map = checkNotNull(row.recovery)
+                        live.fill(true, 0, locals)
+                        live.fill(false, locals)
+                        for (slot in 0 until row.height) live[map[slot].toInt() and 255] = true
+                    }
+                }
+            }
             op == ScalarOp.END -> {
                 live.fill(false)
                 if (row.scope.kind == ControlKind.Loop) live.fill(true, 0, locals + row.height)
@@ -270,6 +300,24 @@ private class ScalarSsa(
                 row.left = (op shl 8) or register(dest)
                 row.right = register(row.right)
                 bind(dest, result)
+            }
+            ScalarOp.SIMD, ScalarOp.SIMD_MEMORY -> {
+                if (row.opcode == ScalarOp.SIMD_MEMORY) snapshot(row)
+                val count = row.simdArity
+                // Resolve all inputs before reusing the first stack slot for the result.
+                if (count > 0) {
+                    row.leftName = values[dest]
+                    row.left = register(dest)
+                }
+                if (count > 1) {
+                    row.rightName = values[dest + 1]
+                    row.right = register(dest + 1)
+                }
+                if (count > 2) {
+                    row.thirdName = values[dest + 2]
+                    row.third = register(dest + 2)
+                }
+                if (row.simd.operation.result != null) bind(dest, result)
             }
             ScalarOp.LOAD -> {
                 row.leftName = values[row.left ushr 8]

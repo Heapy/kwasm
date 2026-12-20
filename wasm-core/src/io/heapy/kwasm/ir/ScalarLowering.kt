@@ -34,11 +34,11 @@ internal fun Module.lowerScalarBody(
     val signature = if (loop) scalarSignature(loopType) ?: return null else type
     val root = ScalarScope(body, null, 0, kind, 0, signature)
     if (maxOf(root.parameters, root.results) > MAX_REGISTERS - localCount) return null
-    // Block signatures are scalar by construction. A function may retain opaque locals,
-    // but every result handed to another control must still have a scalar representation.
+    // Block signatures are numeric by construction. A function may retain opaque locals,
+    // but every result handed to another control must still have a numeric representation.
     var domain = ScalarDomain.I32
     for (result in signature.results) {
-        if (result.scalarTag == Scalar.NONE) return null
+        if (result.registerTag == Scalar.NONE) return null
         domain = domain.include(result)
     }
     if (loop) for (param in signature.params) domain = domain.include(param)
@@ -46,7 +46,7 @@ internal fun Module.lowerScalarBody(
     fun inspectLocals(types: List<ValType>, localBase: Int) {
         for ((i, t) in types.withIndex()) {
             if (t == ValType.I32) continue
-            if (t.scalarTag != Scalar.NONE) domain = domain.include(t)
+            if (t.registerTag != Scalar.NONE) domain = domain.include(t)
             else {
                 val mask = retained ?: RetainedLocals().also { retained = it }
                 mask.add(localBase + i)
@@ -62,10 +62,10 @@ private val emptySignature = FuncType(emptyList(), emptyList())
 
 private fun Module.scalarSignature(type: BlockType): FuncType? = when (type) {
     BlockType.Empty -> emptySignature
-    is BlockType.Single -> if (type.type.scalarTag == Scalar.NONE) null else FuncType(emptyList(), listOf(type.type))
+    is BlockType.Single -> if (type.type.registerTag == Scalar.NONE) null else FuncType(emptyList(), listOf(type.type))
     is BlockType.TypeIndex -> functionTypeByTypeIndex(type.index).takeIf { signature ->
         signature.params.size <= MAX_REGISTERS && signature.results.size <= MAX_REGISTERS &&
-            signature.params.all { it.scalarTag != Scalar.NONE } && signature.results.all { it.scalarTag != Scalar.NONE }
+            signature.params.all { it.registerTag != Scalar.NONE } && signature.results.all { it.registerTag != Scalar.NONE }
     }
 }
 
@@ -215,7 +215,7 @@ private class ScalarLowering(
                     height -= count
                 }
                 in 0x42..0x44 -> {
-                    domain = if (first.opcode == 0x42) domain.include(ValType.I64) else ScalarDomain.FLOATING
+                    domain = domain.include(if (first.opcode == 0x42) ValType.I64 else ValType.F64)
                     val bits = when (val literal = body[pc]) {
                         is Instr.I64Const -> literal.value
                         is Instr.F64Const -> literal.value.toRawBits()
@@ -224,6 +224,21 @@ private class ScalarLowering(
                     emit(scope, pc, ScalarOp.CONST, top, bits.toInt(), (bits ushr 32).toInt())
                     height++
                 }
+                0xFD -> {
+                    val ins = body[pc] as Instr.Simd
+                    val memory = ins is Instr.Simd.Memory
+                    if (ins is Instr.Simd.Memory) {
+                        if (ins.memoryIndex != 0 || ins.offset > Int.MAX_VALUE.toULong()) return false
+                        usesMemory = true
+                    }
+                    val arity = ins.operation.inputs.size + if (memory) 1 else 0
+                    if (available < arity) return false
+                    domain = domain.include(ValType.V128)
+                    val op = if (memory) ScalarOp.SIMD_MEMORY else ScalarOp.SIMD
+                    emit(scope, pc, op, top - arity)
+                    height -= arity
+                    if (ins.operation.result != null) height++
+                }
                 0x21, 0x22 -> {
                     if (first.immediate !in 0 until locals || available < 1) return false
                     emit(scope, pc, ScalarOp.MOVE, first.immediate, top - 1)
@@ -231,7 +246,7 @@ private class ScalarLowering(
                 }
                 0x23, 0x24 -> {
                     val type = module.globalType(first.immediate).type
-                    val tag = type.scalarTag
+                    val tag = type.registerTag
                     if (tag == Scalar.NONE) return false
                     domain = domain.include(type)
                     if (first.opcode == 0x23) {
