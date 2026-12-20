@@ -34,7 +34,7 @@ class GeneratedSpecCorpusTest {
         verifyPortableSnapshot(incoming)
         val input = System.getProperty("kwasm.tck.transferInput")?.let { Path.of(it) }
         val output = System.getProperty("kwasm.tck.transferOutput")?.let { Path.of(it) }
-        verifyVectorTransfers(
+        verifySnapshotTransfers(
             input = { file -> input?.let { Files.readAllBytes(it.resolve(file)) } },
             output = { file, bytes -> if (output != null) Files.write(output.resolve(file), bytes) },
         )

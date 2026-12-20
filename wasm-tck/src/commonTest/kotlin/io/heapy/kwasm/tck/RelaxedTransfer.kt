@@ -87,11 +87,12 @@ private suspend fun captureRelaxed(source: Instance, stop: Stop): ByteArray = co
     }
 }
 
-internal suspend fun verifyVectorTransfers(
+internal suspend fun verifySnapshotTransfers(
     input: (String) -> ByteArray?,
     output: (String, ByteArray) -> Unit,
 ) = withTimeout(60_000L) {
     output("vector.bin", verifyVectorSnapshot(input("vector.bin")))
+    output("memory64.bin", verifyMemoryTransfer(input("memory64.bin")))
     val module = Module.decode(WatComposer.compose(relaxed))
     val baseline = Store(relaxedConfig(9))
     try {

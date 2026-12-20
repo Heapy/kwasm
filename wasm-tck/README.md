@@ -19,7 +19,7 @@ python3 scripts/pinned_wasm.py /path/to/spec/test/core build/spec-core-wg3
 
 For a directory containing only the 97 top-level scripts, keep the
 `wg-3.0` converter profile. The `wg-3.0-core` profile also includes the
-95 scripts from the five supported subdirectories.
+161 scripts from the seven proposal subdirectories in the pinned suite.
 
 The WABT issue list is specific to the pinned corpus. Without an
 explicit baseline, every discovered script must be accepted by the configured
@@ -253,8 +253,9 @@ and a 64 KiB memory page at a fuel stop. Supply the containing directory
 with `-Pkwasm.tck.transferInput` on a receiving host. CI compares the actual
 bytes in `wasm-tck/build/transfer/<task>` and checks for a successful restore.
 Three more files exercise a Relaxed SIMD calculation across a requested pause,
-fuel exhaustion and a suspended import. A final Linux x64 job restores all
-five files captured on arm64.
+fuel exhaustion and a suspended import. `memory64.bin` carries a live address,
+a uniform 4 GiB range and one raw page. The resumed guest reads below and
+above 4 GiB. A final Linux x64 job restores all six files captured on arm64.
 
 For local diagnosis, `scripts/pinned_wasm.py` and `scripts/verify-pinned-results.py`
 accept `--corpus scalar`, `--corpus simd` and the default `--corpus core`.

@@ -127,6 +127,7 @@ class PinnedWasmTest(unittest.TestCase):
             directory = self.tck / "transfer" / target
             directory.mkdir(parents=True)
             (directory / "vector.bin").write_bytes(bytes(65887))
+            (directory / "memory64.bin").write_bytes(bytes(65999))
             for stop in ("pause", "fuel", "import"):
                 (directory / f"{stop}.bin").write_bytes(stop.encode())
         report("a", line)
@@ -141,7 +142,8 @@ class PinnedWasmTest(unittest.TestCase):
         report("b", "kwasm portable snapshot: restored external bytes\n" + line)
         verify("--received", "snapshot", "b", valid=False)
         report("b", "kwasm portable snapshot: restored external bytes\n"
-                    "kwasm vector snapshot: restored external bytes\n" +
+                    "kwasm vector snapshot: restored external bytes\n"
+                    "kwasm memory64 snapshot: restored external bytes\n" +
                     "".join(f"kwasm {stop}.bin snapshot: restored external bytes\n"
                             for stop in ("pause", "fuel", "import")) + line)
         vector = self.tck / "transfer/b/vector.bin"
@@ -150,9 +152,13 @@ class PinnedWasmTest(unittest.TestCase):
         vector.write_bytes(bytes(65887))
         verify("--received", "snapshot", "b", valid=True)
         verify("--received", "snapshot", "--reply-dir", "return", "b", valid=True)
-        for name in ("portable.bin", "vector.bin", "pause.bin", "import.bin", "fuel.bin"):
+        for name in ("portable.bin", "vector.bin", "memory64.bin", "pause.bin", "import.bin", "fuel.bin"):
             expected = self.root / ("snapshot" if name == "portable.bin" else name)
             self.assertEqual(expected.read_bytes(), (self.root / "return" / name).read_bytes())
+        memory = self.tck / "transfer/b/memory64.bin"
+        memory.write_bytes(bytes(65998) + b"x")
+        verify("--received", "snapshot", "b", valid=False)
+        memory.write_bytes(bytes(65999))
         (self.tck / "transfer/b/import.bin").write_bytes(b"other")
         verify("--received", "snapshot", "b", valid=False)
         (self.tck / "transfer/b/import.bin").write_bytes(b"import")

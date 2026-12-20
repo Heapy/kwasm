@@ -151,7 +151,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           tar -czf "$RUNNER_TEMP/arm64.tar.gz" \
-            artifacts/{portable,vector,pause,fuel,import}.bin \
+            artifacts/{portable,vector,memory64,pause,fuel,import}.bin \
             wasm-tck/build/bin/linuxArm64/debugTest/test.kexe \
             wasm-tck/build/bin/linuxX64/debugTest/test.kexe \
             wasm-tck/build/generated/tck
@@ -250,7 +250,7 @@ jobs:
           test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
           tar -xzf "$RUNNER_TEMP/arm64.tar.gz"
           mkdir -p "$KWASM_TCK_TRANSFER_OUTPUT"
-          for kind in portable vector pause fuel import; do
+          for kind in portable vector memory64 pause fuel import; do
             cmp "$RUNNER_TEMP/apple-evidence/artifacts/$kind.bin" "artifacts/$kind.bin"
           done
           wasm-tck/build/bin/linuxArm64/debugTest/test.kexe 2>&1 | tee artifacts/linux-arm64.log

@@ -16,12 +16,15 @@ def snapshots(target, received):
         raise SystemExit(f"{target}: missing, duplicate or invalid portable snapshot")
     if received and lines.count("kwasm portable snapshot: restored external bytes") != 1:
         raise SystemExit(f"{target}: did not restore the incoming snapshot")
-    vector = Path("wasm-tck/build/transfer", target, "vector.bin").read_bytes()
-    if not 65536 < len(vector) <= 131072:
-        raise SystemExit(f"{target}: invalid vector snapshot size")
-    if received and lines.count("kwasm vector snapshot: restored external bytes") != 1:
-        raise SystemExit(f"{target}: did not restore the incoming vector snapshot")
-    results = {"portable.bin": bytes.fromhex(encoded[0]), "vector.bin": vector}
+    results = {"portable.bin": bytes.fromhex(encoded[0])}
+    for kind in ("vector", "memory64"):
+        name = f"{kind}.bin"
+        payload = Path("wasm-tck/build/transfer", target, name).read_bytes()
+        if not 65536 < len(payload) <= 131072:
+            raise SystemExit(f"{target}: invalid {kind} snapshot size")
+        if received and lines.count(f"kwasm {kind} snapshot: restored external bytes") != 1:
+            raise SystemExit(f"{target}: did not restore the incoming {kind} snapshot")
+        results[name] = payload
     for stop in ("pause", "fuel", "import"):
         name = f"{stop}.bin"
         payload = Path("wasm-tck/build/transfer", target, name).read_bytes()

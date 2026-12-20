@@ -42,7 +42,7 @@ class GeneratedSpecCorpusNativeTest {
         verifyPortableSnapshot(incoming)
         val input = environment("KWASM_TCK_TRANSFER_INPUT")
         val output = environment("KWASM_TCK_TRANSFER_OUTPUT")
-        verifyVectorTransfers(
+        verifySnapshotTransfers(
             input = { file -> input?.let { readNativeBytes("$it/$file") } },
             output = { file, bytes -> if (output != null) writeNativeBytes("$output/$file", bytes) },
         )
