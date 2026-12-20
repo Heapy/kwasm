@@ -136,7 +136,7 @@ changed time by −18.1% [−40.2, +12.1] versus Vector API and +3.0%
 Clang template contained `add.4s`. All leaf allocation probes returned
 0 / 0 / 0. No iOS timing or device result is inferred from macOS.
 
-### Repeat on the audited runtime
+### Repeat measurements
 
 The [Linux x64 rerun](https://github.com/Heapy/kwasm/actions/runs/50651822668/job/156294887700)
 at [51b30ae](https://github.com/Heapy/kwasm/commit/51b30aed4ef95d84e87b97a3f93712b5b4f7e16a)
@@ -156,8 +156,20 @@ and increased warm time by 6.1% [2.4, 10.0] versus the VM. Relative to the
 precompiled operation, generation changed JVM time by −4.7% [−22.1, +16.6]
 and Native time by +2.5% [−3.1, +8.6]. All four runtime and target pairs
 in the two reruns passed the five tests and the allocation probes again
-reported 0 / 0 / 0 on both desktop hosts. Neither Apple CI run replicated
-the clear NEON benefit on the local M4 Max. Keep platform selection explicit.
+reported 0 / 0 / 0 on both desktop hosts.
+
+Each revision below ran eight more rounds on Linux and on macOS.
+Each entry compares warm mixer time with that job's portable VM.
+
+| Revision | Linux x64 Vector API | Linux x64 SSE2 | macOS Vector API | macOS NEON |
+|---|---:|---:|---:|---:|
+| `2ff628d` | [−65.4%](https://github.com/Heapy/kwasm/actions/runs/50657969384/job/156314128139) [−66.3, −64.5] | −23.6% [−25.0, −22.1] | [−67.7%](https://github.com/Heapy/kwasm/actions/runs/50657969384/job/156314128190) [−71.2, −63.8] | −26.9% [−34.0, −18.9] |
+| `3cfa35c` | [−64.0%](https://github.com/Heapy/kwasm/actions/runs/50659595391/job/156319182682) [−64.2, −63.9] | −19.9% [−20.6, −19.2] | [−67.5%](https://github.com/Heapy/kwasm/actions/runs/50659595391/job/156319182678) [−73.3, −60.3] | −26.1% [−34.6, −16.5] |
+
+These two Apple jobs reproduced the local NEON benefit. The first two
+Apple jobs had intervals spanning zero. Across the four jobs, the median
+macOS Native VM time ranged from 83.46 to 106.02 µs per call. Keep
+platform selection explicit and measure on the deployment hardware.
 
 ### Evidence and limits
 
