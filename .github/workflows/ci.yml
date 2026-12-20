@@ -244,3 +244,63 @@ jobs:
           path: |
             **/build/test-results/**/*.xml
             **/build/reports/tests/**
+
+  vector-study:
+    if: github.event_name == 'workflow_dispatch'
+    name: Optional vector backends / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linuxX64
+            tests: :vector-study:jvmTest :vector-study:linuxX64Test :vector-study:compileKotlinLinuxArm64
+            release: :vector-study:linkReleaseExecutableLinuxX64
+          - runner: macos-26
+            target: macosArm64
+            tests: >-
+              :vector-study:macosArm64Test :vector-study:iosSimulatorArm64Test
+              :vector-study:compileKotlinIosArm64
+            release: :vector-study:linkReleaseExecutableMacosArm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6.4.1
+      - name: Check stack maps and transfers
+        shell: bash
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -euo pipefail
+          read -r -a tests <<< "$TESTS"
+          ./gradlew --stacktrace -Pkwasm.vectorStudy=true -Pkwasm.validatedStackChecks=true "${tests[@]}"
+          python3 scripts/verify_target_tests.py "${tests[@]}"
+      - name: Check vector instructions and measure release kernels
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE: ${{ matrix.release }}
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/clang
+          study=benchmarks/vector-study
+          ./gradlew --stacktrace -Pkwasm.vectorStudy=true :vector-study:stageJvm "$RELEASE"
+          native="$study/build/bin/$TARGET/releaseExecutable/vector-study.kexe"
+          bash "$study/assembly.sh" "$native"
+          python3 "$study/hotspot.py" --java "$JAVA_HOME/bin/java"
+          python3 "$study/study.py" "$study/build/results" --java "$JAVA_HOME/bin/java" --native "$native"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: vector-study-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            benchmarks/vector-study/build/test-results/**/*.xml
+            benchmarks/vector-study/build/assembly/*.asm
+            benchmarks/vector-study/build/results/*

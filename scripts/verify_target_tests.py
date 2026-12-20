@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 
 PROJECT_DIRS = {
     "benchmarks": "benchmarks",
+    "vector-study": "benchmarks/vector-study",
     "samples-wasi-cli": "samples/wasi-cli",
     "test-support-wat": "wasm-wat",
 }
