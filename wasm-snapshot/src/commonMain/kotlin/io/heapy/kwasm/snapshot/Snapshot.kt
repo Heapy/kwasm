@@ -18,10 +18,11 @@ import io.heapy.kwasm.binary.Module
 /** Allocation and structural ceilings applied before decoding untrusted bytes. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public data class SnapshotLimits(
-    public val maxSnapshotBytes: Int = 1 shl 30,
-    public val maxSectionBytes: Int = 1 shl 30,
+    public val maxSnapshotBytes: Long = 1L shl 30,
+    public val maxSectionBytes: Long = 1L shl 30,
     public val maxSections: Int = 64,
     public val maxMemories: Int = 1_000,
+    public val maxMemoryRuns: Int = 1_000_000,
     public val maxTotalMemoryBytes: Long = 1L shl 32,
     public val maxTables: Int = 1_000,
     public val maxTableElements: Int = 10_000_000,
@@ -47,6 +48,7 @@ public data class SnapshotLimits(
         require(maxSectionBytes > 0)
         require(maxSections in 1..65_535)
         require(maxMemories >= 0)
+        require(maxMemoryRuns >= 0)
         require(maxTotalMemoryBytes >= 0)
         require(maxTables >= 0)
         require(maxTableElements >= 0)
@@ -95,6 +97,30 @@ public interface SnapshotHooks : HostSnapshotHooks {
      */
     public fun rehydrateHostExternRef(key: ByteArray): Any? =
         rehydrateExternRef(key)
+}
+
+/**
+ * A stable, seekable snapshot, such as a file written with [KwasmSnapshot.captureTo].
+ * [readAt] fills up to length bytes starting at the requested position. Return the number
+ * read, or zero at EOF. Reads may occur out of order. Never retain the supplied buffer or
+ * change the source or target store during restoration.
+ */
+@io.heapy.kwasm.ExperimentalKwasmApi
+public class SnapshotSource private constructor(
+    public val size: Long,
+    internal val array: ByteArray?,
+    internal val readAt: ((Long, ByteArray, Int, Int) -> Int)?,
+) {
+    public constructor(
+        size: Long,
+        readAt: (position: Long, buffer: ByteArray, offset: Int, length: Int) -> Int,
+    ) : this(size, null, readAt)
+
+    internal constructor(bytes: ByteArray) : this(bytes.size.toLong(), bytes, null)
+
+    init {
+        require(size >= 0)
+    }
 }
 
 /** Header fields available without decoding the state sections. */
@@ -148,9 +174,26 @@ public object KwasmSnapshot {
         require(offset in 0..destination.size) { "offset is outside the destination" }
         val capacity = destination.size - offset
         if (capacity == 0) throw SnapshotStateException("no space for a snapshot in the destination")
-        val bounded = if (capacity < limits.maxSnapshotBytes) limits.copy(maxSnapshotBytes = capacity) else limits
+        val bounded = if (capacity < limits.maxSnapshotBytes) limits.copy(maxSnapshotBytes = capacity.toLong()) else limits
         val output = SnapshotBinary.Destination(destination, offset)
         capture(instance, hooks, bounded, output)
+        return output.written.toInt()
+    }
+
+    /**
+     * Write the same bytes as [capture] in chunks of at most 64 KiB. Consume each slice
+     * synchronously without retaining or modifying it or mutating the store during capture.
+     * The encoder checks limits before the first write.
+     * A failing sink can leave a partial stream. Publish it only after this call returns.
+     */
+    public fun captureTo(
+        instance: Instance,
+        hooks: SnapshotHooks? = null,
+        limits: SnapshotLimits = SnapshotLimits(),
+        write: (bytes: ByteArray, offset: Int, length: Int) -> Unit,
+    ): Long {
+        val output = SnapshotBinary.Destination(write = write)
+        capture(instance, hooks, limits, output)
         return output.written
     }
 
@@ -177,7 +220,13 @@ public object KwasmSnapshot {
     public fun inspect(
         bytes: ByteArray,
         limits: SnapshotLimits = SnapshotLimits(),
-    ): SnapshotHeader = SnapshotBinary.inspect(bytes, limits)
+    ): SnapshotHeader = inspect(SnapshotSource(bytes), limits)
+
+    /** Read the header and check section bounds without loading the complete snapshot. */
+    public fun inspect(
+        source: SnapshotSource,
+        limits: SnapshotLimits = SnapshotLimits(),
+    ): SnapshotHeader = SnapshotBinary.inspect(source, limits)
 
     /**
      * Restore into an already-created instance. Keep [bytes] unchanged during this call.
@@ -191,11 +240,19 @@ public object KwasmSnapshot {
         instance: Instance,
         hooks: SnapshotHooks? = null,
         limits: SnapshotLimits = SnapshotLimits(),
+    ): Instance = restore(SnapshotSource(bytes), instance, hooks, limits)
+
+    /** Restore an existing instance from a seekable source without a contiguous input array. */
+    public fun restore(
+        source: SnapshotSource,
+        instance: Instance,
+        hooks: SnapshotHooks? = null,
+        limits: SnapshotLimits = SnapshotLimits(),
     ): Instance {
         requireSnapshotConfiguration(instance.store)
-        return instance.store.restoreSnapshotBytes(bytes, hooks) { readMemory ->
+        return instance.store.restoreSnapshotBytes(source.array, hooks) { readMemory ->
             val decoded = SnapshotBinary.decode(
-                bytes, hooks, limits, readMemory, instance.module, instance.imports.aliases,
+                source, hooks, limits, readMemory, instance.module, instance.imports.aliases,
                 instance.store.snapshotStorageAllowance(instance),
             ) { header, config, _ ->
                 verifyCompatibility(header, config, instance.module, instance.store)
@@ -227,11 +284,21 @@ public object KwasmSnapshot {
         imports: ResolvedImports = ResolvedImports(),
         hooks: SnapshotHooks? = null,
         limits: SnapshotLimits = SnapshotLimits(),
+    ): Instance = restore(SnapshotSource(bytes), module, store, imports, hooks, limits)
+
+    /** Restore private storage directly. The same import rules apply as for the byte-array overload. */
+    public fun restore(
+        source: SnapshotSource,
+        module: Module,
+        store: Store,
+        imports: ResolvedImports = ResolvedImports(),
+        hooks: SnapshotHooks? = null,
+        limits: SnapshotLimits = SnapshotLimits(),
     ): Instance {
         requireSnapshotConfiguration(store)
-        return store.restoreSnapshotBytes(bytes, hooks) { readMemory ->
+        return store.restoreSnapshotBytes(source.array, hooks) { readMemory ->
             val decoded = SnapshotBinary.decode(
-                bytes, hooks, limits, readMemory, module, imports.aliases,
+                source, hooks, limits, readMemory, module, imports.aliases,
                 store.snapshotStorageAllowance(null),
             ) { header, config, hostCount ->
                 verifyCompatibility(header, config, module, store)

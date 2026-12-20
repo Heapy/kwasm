@@ -219,25 +219,32 @@ public class ArrayObject @InternalKwasmApi constructor(
         }
     }
 
-    /** Write directly into the final snapshot buffer, always little-endian. */
+    /** Copy an element-aligned range in little-endian order. */
     @InternalKwasmApi
-    public fun writeSnapshotBytes(bytes: ByteArray, offset: Int) {
-        require(isNumeric && offset >= 0 && size.toLong() * kind.width <= bytes.size - offset)
+    public fun writeSnapshotBytes(
+        bytes: ByteArray,
+        offset: Int,
+        from: Int = 0,
+        length: Int = size * kind.width - from,
+    ) {
+        val width = kind.width
+        require(isNumeric && from >= 0 && length >= 0 && from.toLong() + length <= size.toLong() * width)
+        require(from % width == 0 && length % width == 0 && offset in 0..bytes.size - length)
+        val start = from / width
+        val count = length / width
         when (kind) {
-            SlotKind.I8, SlotKind.V128 -> (data as ByteArray).copyInto(bytes, offset)
-            SlotKind.I16 -> (data as ShortArray).forEachIndexed { i, value ->
-                bytes[offset + i * 2] = value.toByte()
-                bytes[offset + i * 2 + 1] = (value.toInt() shr 8).toByte()
+            SlotKind.I8, SlotKind.V128 -> (data as ByteArray).copyInto(bytes, offset, from, from + length)
+            SlotKind.I16 -> {
+                val shorts = data as ShortArray
+                repeat(count) { i -> bytes.writeHalfWord(offset + i * 2, shorts[start + i].toInt()) }
             }
             SlotKind.I32, SlotKind.F32 -> {
-                (data as IntArray).forEachIndexed { i, bits ->
-                    bytes.writeWord(offset + i * 4, bits)
-                }
+                val ints = data as IntArray
+                repeat(count) { i -> bytes.writeWord(offset + i * 4, ints[start + i]) }
             }
             SlotKind.I64, SlotKind.F64 -> {
-                (data as LongArray).forEachIndexed { i, bits ->
-                    bytes.writeDoubleWord(offset + i * 8, bits)
-                }
+                val longs = data as LongArray
+                repeat(count) { i -> bytes.writeDoubleWord(offset + i * 8, longs[start + i]) }
             }
             SlotKind.REF -> error("reference arrays have no byte representation")
         }

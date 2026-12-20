@@ -141,7 +141,8 @@ public class KwasmBindgenHostImportRegistry(
         )
         val request =
             try {
-                memory.readRegion(requestPointer.toLong(), requestSize) { bytes, offset, length ->
+                limits.request.checkRequestLength(requestSize)
+                memory.readRegion(requestPointer.toUInt().toLong(), requestSize) { bytes, offset, length ->
                     WasmGuestRuntimeRequestCodec.decodeRegion(bytes, offset, length, limits.request)
                 }
             } catch (failure: WasmGuestRuntimeProtocolException) {
@@ -226,12 +227,7 @@ public class KwasmBindgenHostImportRegistry(
         length: Int,
         contractElement: String,
     ) {
-        if (
-            pointer < 0 ||
-            length < 0 ||
-            pointer > byteSize ||
-            length > byteSize - pointer
-        ) {
+        if (length < 0 || pointer.toUInt().toLong() + length > byteSize) {
             invalid(
                 contractElement,
                 "region [${pointer.toUInt()}, " +
@@ -377,7 +373,7 @@ public class KwasmBindgenHostImportRegistry(
                     length = resultCapacity,
                     contractElement = WasmGuestRuntimeAbi.HOST_FINISH_IMPORT,
                 )
-                memory.store(resultPointer.toLong(), retained)
+                memory.store(resultPointer.toUInt().toLong(), retained)
                 publish(current, current.without(callId, retained.size))
                 listOf(Value.I32(retained.size))
             }

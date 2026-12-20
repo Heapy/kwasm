@@ -231,7 +231,7 @@ class I32MemoryTest {
         })
         val memory = guest.memories.single()
         assertEquals(4, memory.grow(1))
-        val end = memory.byteSize
+        val end = memory.byteSize.toInt()
         assertEquals(6, memory.capacityPages)
         assertEquals(listOf(Value.I32(43)), guest.invokeI32(end - 4))
         assertTrue(guest.store.code.registers.usedWords > 0)

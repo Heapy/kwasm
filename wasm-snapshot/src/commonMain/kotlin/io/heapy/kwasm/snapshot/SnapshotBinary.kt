@@ -17,6 +17,7 @@ import io.heapy.kwasm.RuntimeControlSnapshot
 import io.heapy.kwasm.RuntimeFrameSnapshot
 import io.heapy.kwasm.RuntimeHostSnapshot
 import io.heapy.kwasm.RuntimeInstanceSnapshot
+import io.heapy.kwasm.RuntimeMemoryRun
 import io.heapy.kwasm.RuntimeMemorySnapshot
 import io.heapy.kwasm.RuntimePendingImportSnapshot
 import io.heapy.kwasm.RuntimeStoreSnapshot
@@ -67,11 +68,12 @@ internal object SnapshotBinary {
     private val FLAG_EXTERNALIZED_GUEST_REFS: ULong = 1uL shl 9
     private val FLAG_ELEMENT_VALUES: ULong = 1uL shl 10
     private val FLAG_HOST_RETURN: ULong = 1uL shl 11
+    private val FLAG_SPARSE_MEMORY: ULong = 1uL shl 12
     private val KNOWN_FLAGS: ULong =
         FLAG_CANONICAL_NANS or FLAG_PENDING_IMPORT or FLAG_EXECUTION_STACKS or
             FLAG_EXTERN_REFS or FLAG_HEAP_GRAPH or FLAG_HOST_EXTERN_REFS or
             FLAG_CONVERTED_REFS or FLAG_CAUGHT_EXCEPTIONS or FLAG_HOST_STATE or
-            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES or FLAG_HOST_RETURN
+            FLAG_EXTERNALIZED_GUEST_REFS or FLAG_ELEMENT_VALUES or FLAG_HOST_RETURN or FLAG_SPARSE_MEMORY
 
     private const val SECTION_CONFIGURATION = 1
     private const val SECTION_MEMORIES = 2
@@ -86,8 +88,12 @@ internal object SnapshotBinary {
     private const val SECTION_HOST_STATE = 11
     private const val REQUIRED_SECTION_COUNT = 8
 
-    class Destination(val bytes: ByteArray, val offset: Int) {
-        var written: Int = 0
+    class Destination(
+        val bytes: ByteArray? = null,
+        val offset: Int = 0,
+        val write: ((ByteArray, Int, Int) -> Unit)? = null,
+    ) {
+        var written: Long = 0
     }
 
     fun encode(
@@ -107,6 +113,9 @@ internal object SnapshotBinary {
         externs.throwIfMissing()
 
         var flags = FLAG_CANONICAL_NANS
+        val sparse = directMemories?.any { it.byteSize > MemoryInstance.MAX_CONTIGUOUS_BYTES }
+            ?: state.instance.memories.any { it.runs != null }
+        if (sparse) flags = flags or FLAG_SPARSE_MEMORY
         if (state.hostCall != null) flags = flags or FLAG_HOST_RETURN
         if (state.pendingImport != null) flags = flags or FLAG_PENDING_IMPORT
         if (state.frames.isNotEmpty() || state.valueStack().isNotEmpty()) {
@@ -128,7 +137,9 @@ internal object SnapshotBinary {
             (if (hasCaughtExceptions) 1 else 0)
         checkSectionCount(otherSections, limits)
 
-        val writer = SnapshotWriter(limits.maxSnapshotBytes, limits.maxSectionBytes)
+        val maximum = if (destination?.write == null) minOf(Int.MAX_VALUE.toLong(), limits.maxSnapshotBytes)
+            else limits.maxSnapshotBytes
+        val writer = SnapshotWriter(maximum, limits.maxSectionBytes)
         writer.bytes(magic)
         writer.u16(KwasmSnapshot.FORMAT_VERSION)
         val flagsOffset = writer.mark()
@@ -165,15 +176,32 @@ internal object SnapshotBinary {
             }
         }
         writer.section(SECTION_MEMORIES) {
-            if (directMemories == null) {
-                u32(state.instance.memories.size)
-                for (memory in state.instance.memories) bytePayload(memory.size, memory::copyInto)
-            } else {
-                u32(directMemories.size)
-                for (memory in directMemories) {
-                    bytePayload(memory.byteSize) { output, offset ->
-                        memory.loadInto(0, output, offset, memory.byteSize)
+            val count = directMemories?.size ?: state.instance.memories.size
+            u32(count)
+            var remainingRuns = limits.maxMemoryRuns
+            repeat(count) { index ->
+                val live = directMemories?.get(index)
+                if (live != null && live.byteSize <= MemoryInstance.MAX_CONTIGUOUS_BYTES) {
+                    bytePayload(live.byteSize.toInt()) { output, offset, start, length ->
+                        live.loadInto(start.toLong(), output, offset, length)
                     }
+                    return@repeat
+                }
+                val memory = live?.snapshotMemory() ?: state.instance.memories[index]
+                val runs = memory.runs
+                if (runs == null) {
+                    bytePayload(memory.size, memory::copyInto)
+                    return@repeat
+                }
+                if (runs.size > remainingRuns) throw SnapshotStateException("memory run count exceeds limit")
+                remainingRuns -= runs.size
+                i64(memory.byteSize)
+                u32(runs.size)
+                for (run in runs) {
+                    i64(run.first)
+                    i64(run.count)
+                    u8(run.fill.toInt() and 255)
+                    run.data?.let { rawPayload(MemoryInstance.PAGE_SIZE, it::copyInto) }
                 }
             }
         }
@@ -286,7 +314,7 @@ internal object SnapshotBinary {
         return writer.finish(destination)
     }
 
-    fun inspect(bytes: ByteArray, limits: SnapshotLimits): SnapshotHeader {
+    fun inspect(bytes: SnapshotSource, limits: SnapshotLimits): SnapshotHeader {
         val parsed = parseHeader(bytes, limits)
         repeat(parsed.header.sectionCount) {
             parsed.reader.u16("section id")
@@ -299,7 +327,7 @@ internal object SnapshotBinary {
     }
 
     fun decode(
-        bytes: ByteArray,
+        bytes: SnapshotSource,
         hooks: SnapshotHooks?,
         limits: SnapshotLimits,
         readMemory: ((Int, Int) -> RuntimeMemorySnapshot)? = null,
@@ -439,7 +467,9 @@ internal object SnapshotBinary {
         configReader.requireEof("configuration section")
 
         val storageLimits = limits.boundStorage(policy)
-        val memories = decodeMemories(memoriesPayload!!, storageLimits, readMemory, storage)
+        val memories = decodeMemories(
+            memoriesPayload!!, storageLimits, readMemory, storage, header.featureFlags and FLAG_SPARSE_MEMORY != 0uL,
+        )
         val externs = ExternDecoder(hooks)
         val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy, module) }
             ?: DecodedGraph.empty()
@@ -510,13 +540,13 @@ internal object SnapshotBinary {
         return DecodedSnapshot(header, configuration, state, hostStates)
     }
 
-    private fun parseHeader(bytes: ByteArray, limits: SnapshotLimits): ParsedHeader {
+    private fun parseHeader(bytes: SnapshotSource, limits: SnapshotLimits): ParsedHeader {
         if (bytes.size > limits.maxSnapshotBytes) {
             throw SnapshotFormatException(
                 "snapshot has ${bytes.size} bytes; limit is ${limits.maxSnapshotBytes}",
             )
         }
-        val reader = SnapshotReader(bytes)
+        val reader = SnapshotReader(SnapshotInput(bytes))
         val actualMagic = reader.bytes(magic.size, "magic")
         if (!actualMagic.contentEquals(magic)) {
             throw SnapshotFormatException("bad snapshot magic")
@@ -561,13 +591,16 @@ internal object SnapshotBinary {
         limits: SnapshotLimits,
         readMemory: ((Int, Int) -> RuntimeMemorySnapshot)?,
         available: StorageAllowance?,
+        sparse: Boolean,
     ): List<RuntimeMemorySnapshot> {
+        var remainingRuns = limits.maxMemoryRuns
+        var sawSparse = false
         val count = reader.count("memory", limits.maxMemories, 8)
         var total = 0L
         val memories = ArrayList<RuntimeMemorySnapshot>(count)
         repeat(count) { index ->
-            val size = reader.length("memory $index bytes", limits.maxSectionBytes)
-            total = checkedAdd(total, size.toLong(), "total memory byte count")
+            val size = reader.i64("memory $index bytes")
+            total = checkedAdd(total, size, "total memory byte count")
             if (total > limits.maxTotalMemoryBytes) {
                 throw SnapshotFormatException(
                     "total memory bytes $total exceed limit ${limits.maxTotalMemoryBytes}",
@@ -576,8 +609,35 @@ internal object SnapshotBinary {
             if (available != null && total / MemoryInstance.PAGE_SIZE > available.memoryPages) {
                 throw SnapshotStateException("the target store has only ${available.memoryPages} memory pages available")
             }
-            memories += reader.memory(size, "memory $index bytes", readMemory)
+            if (size <= MemoryInstance.MAX_CONTIGUOUS_BYTES) {
+                memories += reader.memory(size.toInt(), "memory $index bytes", readMemory)
+                return@repeat
+            }
+            if (!sparse || size % MemoryInstance.PAGE_SIZE != 0L) {
+                throw SnapshotFormatException("invalid sparse memory $index size or missing feature flag")
+            }
+            sawSparse = true
+            val pages = size / MemoryInstance.PAGE_SIZE
+            val runCount = reader.count("memory $index run", remainingRuns, 17)
+            remainingRuns -= runCount
+            val runs = ArrayList<RuntimeMemoryRun>(runCount)
+            var end = 0L
+            repeat(runCount) {
+                val first = reader.i64("first page")
+                val length = reader.i64("page count")
+                val fill = reader.u8("page fill").toByte()
+                if (first < end || length <= 0 || length > pages - first || (fill == 0.toByte() && length != 1L)) {
+                    throw SnapshotFormatException("invalid page range in memory $index")
+                }
+                val data = if (fill == 0.toByte()) {
+                    reader.memory(MemoryInstance.PAGE_SIZE, "page data", readMemory)
+                } else null
+                runs += RuntimeMemoryRun(first, length, fill, data)
+                end = first + length
+            }
+            memories += RuntimeMemorySnapshot.segmented(size, runs)
         }
+        if (sawSparse != sparse) throw SnapshotFormatException("inconsistent sparse memory flag")
         reader.requireEof("memories section")
         return memories
     }
@@ -890,6 +950,9 @@ internal object SnapshotBinary {
             if (heapBytes > policy.maxGcHeapBytes) {
                 throw SnapshotFormatException("heap node $index exceeds the guest heap limit")
             }
+            if (size.toLong() * width > Int.MAX_VALUE && width > 1) {
+                throw SnapshotFormatException("heap node $index exceeds the numeric payload limit")
+            }
             minimumBytes += size.toLong() * width
             if (minimumBytes > available) {
                 throw SnapshotFormatException("heap node $index does not fit in the heap section")
@@ -1022,7 +1085,7 @@ internal object SnapshotBinary {
         val memories = instance.snapshotMemories
         val tables = instance.snapshotTables
         checkStorageLimits(
-            memories.size, memories.sumOf { it.byteSize.toLong() },
+            memories.size, { memories[it].byteSize },
             tables.size, tables.sumOf { it.size.toLong() },
             limits,
         )
@@ -1036,7 +1099,7 @@ internal object SnapshotBinary {
 
     private fun checkStorageLimits(
         memoryCount: Int,
-        memoryBytes: Long,
+        memorySize: (Int) -> Long,
         tableCount: Int,
         tableElements: Long,
         limits: SnapshotLimits,
@@ -1044,13 +1107,17 @@ internal object SnapshotBinary {
         if (memoryCount > limits.maxMemories) {
             throw SnapshotStateException("memory count $memoryCount exceeds limit ${limits.maxMemories}")
         }
-        if (memoryBytes > limits.maxTotalMemoryBytes) {
-            throw SnapshotStateException(
-                "total memory bytes $memoryBytes exceed limit ${limits.maxTotalMemoryBytes}",
-            )
+        var memoryBytes = 0L
+        var sectionBytes = 4L + memoryCount * 8L
+        repeat(memoryCount) {
+            val size = memorySize(it)
+            if (size > limits.maxTotalMemoryBytes - memoryBytes) {
+                throw SnapshotStateException("total memory bytes exceed limit ${limits.maxTotalMemoryBytes}")
+            }
+            memoryBytes += size
+            // Sparse runs are counted exactly by the writer after freezing the pages.
+            sectionBytes += if (size > MemoryInstance.MAX_CONTIGUOUS_BYTES) 4L else size
         }
-        // The memory section has a u32 count followed by u64 lengths and data.
-        val sectionBytes = 4L + memoryCount * 8L + memoryBytes
         if (sectionBytes > limits.maxSectionBytes) {
             throw SnapshotStateException(
                 "memory section has $sectionBytes bytes; limit is ${limits.maxSectionBytes}",
@@ -1078,7 +1145,7 @@ internal object SnapshotBinary {
     ) {
         checkStorageLimits(
             directMemories?.size ?: state.instance.memories.size,
-            directMemories?.sumOf { it.byteSize.toLong() } ?: state.instance.memories.sumOf { it.size.toLong() },
+            { directMemories?.get(it)?.byteSize ?: state.instance.memories[it].byteSize },
             state.instance.tables.size, state.instance.tables.sumOf { it.size.toLong() },
             limits.boundStorage(policy),
         )
@@ -1159,7 +1226,7 @@ internal object SnapshotBinary {
         hooks: SnapshotHooks?,
         limits: SnapshotLimits,
         otherSections: Int,
-        remaining: Int,
+        remaining: Long,
         supplied: List<RuntimeHostSnapshot>?,
     ): List<RuntimeHostSnapshot> {
         // The section header is two u16 fields and one u64 payload length.
@@ -1227,23 +1294,27 @@ internal object SnapshotBinary {
 private fun valuePath(prefix: String, index: Int): String =
     if (index < 0) prefix else "$prefix $index"
 
+private fun interface PayloadReader {
+    fun copyInto(buffer: ByteArray, offset: Int, from: Int, length: Int)
+}
+
 private class SnapshotWriter(
-    private val maximumSize: Int,
-    private val maximumSectionSize: Int,
+    private val maximumSize: Long,
+    private val maximumSectionSize: Long,
 ) {
     // Defer both detached and parked linear memories until the final size is known.
     private class Payload(
         val position: Int,
         val size: Int,
-        val copyInto: (ByteArray, Int) -> Unit,
+        val reader: PayloadReader,
     )
 
     private val payloads = mutableListOf<Payload>()
-    private var payloadBytes = 0
-    private var buffer = ByteArray(minOf(256, maximumSize))
+    private var payloadBytes = 0L
+    private var buffer = ByteArray(minOf(256L, maximumSize).toInt())
     private var size = 0
-    private val encodedSize: Int get() = size + payloadBytes
-    val remaining: Int get() = maximumSize - encodedSize
+    private val encodedSize: Long get() = size + payloadBytes
+    val remaining: Long get() = maximumSize - encodedSize
 
     // Offsets always refer to the metadata buffer, independent of deferred payload sizes.
     fun mark(): Int = size
@@ -1297,12 +1368,12 @@ private class SnapshotWriter(
         size += value.size
     }
 
-    fun bytePayload(length: Int, copyInto: (ByteArray, Int) -> Unit) {
+    fun bytePayload(length: Int, copyInto: PayloadReader) {
         u64(length.toULong())
         rawPayload(length, copyInto)
     }
 
-    fun rawPayload(length: Int, copyInto: (ByteArray, Int) -> Unit) {
+    fun rawPayload(length: Int, copyInto: PayloadReader) {
         if (length == 0) return
         checkSize(length)
         payloads += Payload(size, length, copyInto)
@@ -1460,7 +1531,13 @@ private class SnapshotWriter(
 
     fun finish(destination: SnapshotBinary.Destination?): ByteArray {
         if (destination == null && payloads.isEmpty()) return buffer.copyOf(size)
-        val output = destination?.bytes ?: ByteArray(encodedSize)
+        val sink = destination?.write
+        if (sink != null) {
+            writeChunks(sink)
+            destination.written = encodedSize
+            return ByteArray(0)
+        }
+        val output = destination?.bytes ?: ByteArray(encodedSize.toInt())
         var from = 0
         var to = destination?.offset ?: 0
         check(encodedSize <= output.size - to)
@@ -1468,12 +1545,37 @@ private class SnapshotWriter(
             buffer.copyInto(output, to, from, payload.position)
             to += payload.position - from
             from = payload.position
-            payload.copyInto(output, to)
+            payload.reader.copyInto(output, to, 0, payload.size)
             to += payload.size
         }
         buffer.copyInto(output, to, from, size)
         destination?.written = encodedSize
         return output
+    }
+
+    /** Payload offsets are always aligned to the element width, including 16-byte vectors. */
+    private fun writeChunks(write: (ByteArray, Int, Int) -> Unit) {
+        val chunk = MemoryInstance.PAGE_SIZE
+        val scratch = ByteArray(minOf(chunk, payloads.maxOfOrNull { it.size } ?: 0))
+        var from = 0
+        fun metadata(until: Int) {
+            while (from < until) {
+                val count = minOf(chunk, until - from)
+                write(buffer, from, count)
+                from += count
+            }
+        }
+        for (payload in payloads) {
+            metadata(payload.position)
+            var copied = 0
+            while (copied < payload.size) {
+                val count = minOf(chunk, payload.size - copied)
+                payload.reader.copyInto(scratch, 0, copied, count)
+                write(scratch, 0, count)
+                copied += count
+            }
+        }
+        metadata(size)
     }
 
     fun patchU64(position: Int, value: ULong) {
@@ -1492,12 +1594,13 @@ private class SnapshotWriter(
 
     private fun ensure(additional: Int) {
         checkSize(additional)
+        if (size > Int.MAX_VALUE - additional) throw SnapshotStateException("snapshot metadata exceeds Int range")
         val required = size + additional
         if (required <= buffer.size) return
         var capacity = maxOf(buffer.size, 1)
         while (capacity < required) {
             val doubled = capacity.toLong() * 2
-            capacity = minOf(maximumSize.toLong(), maxOf(required.toLong(), doubled)).toInt()
+            capacity = minOf(maximumSize, Int.MAX_VALUE.toLong(), maxOf(required.toLong(), doubled)).toInt()
             if (capacity < required) {
                 throw SnapshotStateException(
                     "encoded snapshot exceeds maximum size $maximumSize",
@@ -1508,26 +1611,64 @@ private class SnapshotWriter(
     }
 }
 
+/** One bounded I/O window shared by the section directory and all payload readers. */
+private class SnapshotInput(private val source: SnapshotSource) {
+    val size = source.size
+    val buffer = source.array ?: ByteArray(minOf(size, MemoryInstance.PAGE_SIZE.toLong()).toInt())
+    private var start = 0L
+    private var end = source.array?.size?.toLong() ?: 0L
+
+    /** The caller already checked the complete slice against its own section. */
+    fun offset(at: Long, length: Int): Int {
+        if (at < start || at > end - length) {
+            val read = checkNotNull(source.readAt)
+            val limit = minOf(buffer.size.toLong(), size - at).toInt()
+            var done = 0
+            while (done < limit) {
+                val count = read(at + done, buffer, done, limit - done)
+                if (count !in 1..limit - done) throw SnapshotFormatException("incomplete snapshot read at byte " + (at + done))
+                done += count
+            }
+            start = at
+            end = at + done
+        }
+        return (at - start).toInt()
+    }
+
+    operator fun get(at: Long): Byte = buffer[offset(at, 1)]
+}
+
 private class SnapshotReader(
-    private val bytes: ByteArray,
-    private val start: Int = 0,
-    private val end: Int = bytes.size,
+    private val input: SnapshotInput,
+    private var position: Long = 0,
+    private val end: Long = input.size,
 ) {
-    private var position: Int = start
-    val remaining: Int get() = end - position
+    val remaining: Long get() = end - position
+
+    private inline fun visit(length: Int, consume: (Int, Int, Int) -> Unit) {
+        var done = 0
+        while (done < length) {
+            val count = minOf(length - done, input.buffer.size)
+            consume(input.offset(position, count), done, count)
+            position += count
+            done += count
+        }
+    }
 
     fun numericArray(slots: ArrayObject, label: String) {
-        val length = slots.size * slots.storage.numericWidth // bounded by the descriptor pass
+        val width = slots.storage.numericWidth
+        val length = slots.size * width // bounded by the descriptor pass
         requireBytes(length, label)
-        slots.readBytes(bytes, position, 0, slots.size)
-        position += length
+        visit(length) { from, done, count ->
+            slots.readBytes(input.buffer, from, done / width, count / width)
+        }
     }
 
     fun u8(label: String): Int = readU8 { label }
 
     private inline fun readU8(label: () -> String): Int {
         requireBytes(1, label)
-        return bytes[position++].toInt() and 0xFF
+        return input[position++].toInt() and 0xFF
     }
 
     fun boolean(label: String): Boolean = when (val value = u8(label)) {
@@ -1540,7 +1681,7 @@ private class SnapshotReader(
         requireBytes(2, label)
         var value = 0
         repeat(2) { shift ->
-            value = value or ((bytes[position++].toInt() and 0xFF) shl (shift * 8))
+            value = value or ((input[position++].toInt() and 0xFF) shl (shift * 8))
         }
         return value
     }
@@ -1551,7 +1692,7 @@ private class SnapshotReader(
         requireBytes(4, label)
         var value = 0u
         repeat(4) { shift ->
-            value = value or ((bytes[position++].toUInt() and 0xFFu) shl (shift * 8))
+            value = value or ((input[position++].toUInt() and 0xFFu) shl (shift * 8))
         }
         return value
     }
@@ -1580,7 +1721,7 @@ private class SnapshotReader(
         requireBytes(8, label)
         var value = 0uL
         repeat(8) { shift ->
-            value = value or ((bytes[position++].toULong() and 0xFFuL) shl (shift * 8))
+            value = value or ((input[position++].toULong() and 0xFFuL) shl (shift * 8))
         }
         return value
     }
@@ -1591,7 +1732,9 @@ private class SnapshotReader(
         if (it < 0L) throw SnapshotFormatException("negative $label limit")
     }
 
-    fun length(label: String, maximum: Int): Int {
+    fun length(label: String, maximum: Int): Int = length(label, maximum.toLong()).toInt()
+
+    fun length(label: String, maximum: Long): Long {
         val value = u64(label)
         if (value > maximum.toULong()) {
             throw SnapshotFormatException("$label $value exceeds limit $maximum")
@@ -1601,7 +1744,7 @@ private class SnapshotReader(
                 "$label $value exceeds remaining $remaining bytes at byte $position",
             )
         }
-        return value.toInt()
+        return value.toLong()
     }
 
     fun count(label: String, maximum: Int, minimumEncodedBytes: Int): Int {
@@ -1609,7 +1752,7 @@ private class SnapshotReader(
         if (count > maximum) {
             throw SnapshotFormatException("$label count $count exceeds limit $maximum")
         }
-        if (minimumEncodedBytes > 0 && count.toLong() * minimumEncodedBytes > remaining.toLong()) {
+        if (minimumEncodedBytes > 0 && count.toLong() * minimumEncodedBytes > remaining) {
             throw SnapshotFormatException(
                 "$label count $count cannot fit in remaining $remaining bytes",
             )
@@ -1623,16 +1766,20 @@ private class SnapshotReader(
         readMemory: ((Int, Int) -> RuntimeMemorySnapshot)? = null,
     ): RuntimeMemorySnapshot {
         requireBytes(length, label)
-        val result = readMemory?.invoke(position, position + length)
-            ?: RuntimeMemorySnapshot(bytes, position, position + length)
+        if (length > input.buffer.size) return RuntimeMemorySnapshot(bytes(length, label))
+        val offset = input.offset(position, length)
+        val result = readMemory?.invoke(offset, offset + length)
+            ?: RuntimeMemorySnapshot(input.buffer, offset, offset + length)
         position += length
         return result
     }
 
     fun bytes(length: Int, label: String): ByteArray {
         requireBytes(length, label)
-        val result = bytes.copyOfRange(position, position + length)
-        position += length
+        val result = ByteArray(length)
+        visit(length) { from, done, count ->
+            input.buffer.copyInto(result, done, from, from + count)
+        }
         return result
     }
 
@@ -1642,22 +1789,23 @@ private class SnapshotReader(
             throw SnapshotFormatException("$label length $length exceeds limit $maximumBytes")
         }
         requireBytes(length, label)
+        val offset = input.offset(position, length)
+        position += length
         return try {
-            bytes.decodeToString(position, position + length, throwOnInvalidSequence = true)
-                .also { position += length }
+            input.buffer.decodeToString(offset, offset + length, throwOnInvalidSequence = true)
         } catch (failure: CharacterCodingException) {
             throw SnapshotFormatException("$label is not valid UTF-8", failure)
         }
     }
 
-    fun slice(length: Int, label: String): SnapshotReader {
+    fun slice(length: Long, label: String): SnapshotReader {
         requireBytes(length, label)
-        val result = SnapshotReader(bytes, position, position + length)
+        val result = SnapshotReader(input, position, position + length)
         position += length
         return result
     }
 
-    fun skip(length: Int, label: String) {
+    fun skip(length: Long, label: String) {
         requireBytes(length, label)
         position += length
     }
@@ -1676,7 +1824,7 @@ private class SnapshotReader(
     }
 
     fun requireEof(label: String) {
-        if (remaining != 0) {
+        if (remaining != 0L) {
             throw SnapshotFormatException(
                 "$label has $remaining trailing bytes at byte $position",
             )
@@ -1782,9 +1930,11 @@ private class SnapshotReader(
         }
     }
 
-    private fun requireBytes(length: Int, label: String) = requireBytes(length) { label }
+    private fun requireBytes(length: Int, label: String) = requireBytes(length.toLong()) { label }
 
-    private inline fun requireBytes(length: Int, label: () -> String) {
+    private fun requireBytes(length: Long, label: String) = requireBytes(length) { label }
+
+    private inline fun requireBytes(length: Long, label: () -> String) {
         if (length < 0 || length > remaining) {
             throw SnapshotFormatException(
                 "truncated ${label()} at byte $position: need $length bytes, have $remaining",
@@ -1883,7 +2033,9 @@ private class SnapshotGraphEncoder(
         nodes.forEachIndexed { nodeIndex, node ->
             if (node is ArrayObject && node.isNumeric) {
                 val size = node.size.toLong() * node.storage.numericWidth
-                if (size > writer.remaining) throw SnapshotStateException("heap node $nodeIndex exceeds snapshot size limit")
+                if (size > writer.remaining || size > Int.MAX_VALUE) {
+                    throw SnapshotStateException("heap node $nodeIndex exceeds snapshot size limit")
+                }
                 writer.rawPayload(size.toInt(), node::writeSnapshotBytes)
             } else {
                 val prefix = "heap node $nodeIndex value"

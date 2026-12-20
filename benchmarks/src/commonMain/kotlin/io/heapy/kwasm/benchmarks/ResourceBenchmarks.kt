@@ -49,10 +49,10 @@ public open class LinearMemoryBenchmark {
     private fun grow(delta: Int): Int {
         val memory = MemoryInstance(type)
         repeat(32 / delta) { i ->
-            check(memory.grow(delta) == i * delta)
-            memory.storeByte((memory.byteSize - 1).toLong(), i)
+            check(memory.grow(delta.toLong()) == i.toLong() * delta)
+            memory.storeByte(memory.byteSize - 1, i)
         }
-        return memory.byteSize
+        return memory.byteSize.toInt()
     }
 
     @TearDown public fun cleanup() { guest.store.cancel() }

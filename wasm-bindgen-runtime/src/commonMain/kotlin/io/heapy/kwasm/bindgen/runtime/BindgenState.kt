@@ -85,7 +85,7 @@ internal class BindgenStateReader(
         }
     }
 
-    private fun u32(label: String): UInt =
+    fun u32(label: String): UInt =
         u8(label).toUInt() or
             (u8(label).toUInt() shl 8) or
             (u8(label).toUInt() shl 16) or

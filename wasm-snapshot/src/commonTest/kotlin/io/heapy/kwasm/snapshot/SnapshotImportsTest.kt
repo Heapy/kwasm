@@ -233,7 +233,7 @@ class SnapshotImportsTest {
                     assertSame(guest, target.instance)
                     assertEquals(0, target.pendingImport?.functionIndex)
                     assertEquals(listOf(Value.I32(77)), target.pendingImport?.arguments)
-                    assertEquals(listOf(2, 2, 3), (0..2).map { target.memoryByteSize(it) / 65_536 })
+                    assertEquals(listOf(2L, 2L, 3L), (0..2).map { target.memoryByteSize(it) / 65_536 })
                     assertEquals(listOf(1uL, 1uL, 1uL), guest.memories.map { it.sizeInPages })
                     if (reject) throw SnapshotStateException("host validation rejected the call")
                     assertEquals(false, target.isImportPending)

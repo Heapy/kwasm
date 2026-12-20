@@ -22,7 +22,7 @@ class MemoryAccessTest {
     @Test
     fun rangeCopiesCheckBothEndsWithoutPartialWrites() {
         val memory = MemoryInstance(type)
-        val end = memory.byteSize.toLong()
+        val end = memory.byteSize
         val host = byteArrayOf(91, 1, 2, 3, 92)
         memory.store(end - 3, host, 1, 3)
         memory.store(end, host, host.size, 0)
@@ -46,7 +46,7 @@ class MemoryAccessTest {
     @Test
     fun unalignedScalarAccessIsLittleEndianWithAtomicBoundsChecks() {
         val memory = MemoryInstance(type)
-        val end = memory.byteSize.toLong()
+        val end = memory.byteSize
         memory.storeI64(1, 0xFFEEDDCCBBAA9988uL.toLong())
         assertEquals(0xBBAA, memory.loadU16(3))
         assertEquals(0xDDCCBBAAu.toInt(), memory.loadI32(3))
@@ -82,9 +82,9 @@ class MemoryAccessTest {
             move(0, 1, 4)
             val expected = byteArrayOf(1, 2, 3, 4, 4)
             assertContentEquals(expected, memory.load(0, 5))
-            move(memory.byteSize, memory.byteSize, 0)
-            assertFailsWith<ExecutionTrap> { move(0, memory.byteSize - 1, 2) }
-            assertFailsWith<ExecutionTrap> { move(memory.byteSize - 1, 0, 2) }
+            move(memory.byteSize.toInt(), memory.byteSize.toInt(), 0)
+            assertFailsWith<ExecutionTrap> { move(0, memory.byteSize.toInt() - 1, 2) }
+            assertFailsWith<ExecutionTrap> { move(memory.byteSize.toInt() - 1, 0, 2) }
             assertFailsWith<ExecutionTrap> { move(0, 0, -1) }
             assertContentEquals(expected, memory.load(0, 5))
             assertEquals(0, memory.loadByte(memory.byteSize - 1L))

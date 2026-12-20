@@ -44,7 +44,7 @@ public open class Snapshot64MiBBenchmark {
         pause.awaitPaused()
         sourceStore.awaitSnapshotCapturable()
         encodedSnapshot = KwasmSnapshot.capture(sourceInstance)
-        check(sourceInstance.memories.single().byteSize == CAPTURED_MEMORY_BYTES)
+        check(sourceInstance.memories.single().byteSize == CAPTURED_MEMORY_BYTES.toLong())
     }
 
     @Benchmark
@@ -58,7 +58,7 @@ public open class Snapshot64MiBBenchmark {
             module = module,
             store = Store(SNAPSHOT_CONFIG),
         )
-        return restored.memories.single().byteSize
+        return restored.memories.single().byteSize.toInt()
     }
 
     @TearDown

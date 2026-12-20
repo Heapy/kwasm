@@ -336,14 +336,19 @@ guest calls. A call that would exceed it traps with `CALL_STACK_EXHAUSTED`.
 Tail calls release the previous frame before reserving locals for the next
 one. Snapshot restore requires the same limits.
 
-`ExecutionLimits.maxMemoryPages` and `maxTableElements` bound actual storage
-across the entire store. Both default to `Long.MAX_VALUE`. Validation limits
-apply to module declarations. Instantiation checks all initial sizes before
-allocating local storage. Both host and guest growth return `-1` on refusal.
-`store.storageStats()` reports live pages and table slots alongside
-backing capacity. Quotas count logical sizes. Linear memory reserves up to
-50% extra space during growth. Spare capacity and temporary copies during
-resizing add to host memory use.
+`ExecutionLimits.maxMemoryPages` and `maxTableElements` bound logical storage
+across the entire store. Both default to `Long.MAX_VALUE`. Validation accepts
+up to 65,536 pages for wasm32 and 2⁴⁸ for memory64. The runtime can address
+2⁴⁷ − 1 pages in aggregate so byte counts fit in signed `Long`. Instantiation
+checks initial sizes before allocating storage. Growth returns `-1` on refusal.
+
+Up to 256 MiB, a memory uses one array and can reserve up to 50% extra
+space on growth. Larger memories use ordered ranges of 64 KiB pages.
+Untouched pages read as zero. Whole pages of a repeated byte share a
+range. Partial writes allocate backing pages on demand. Set an explicit
+quota for large guests since later writes can still exhaust host memory.
+`store.storageStats()` reports logical pages separately from backing pages,
+excluding range metadata, temporary copies and snapshots.
 
 For guest-to-host bindgen calls, `StoreConfig.maxPendingHostResults` and
 `maxPendingHostBytes` bound the number and payload bytes of results awaiting
@@ -360,7 +365,10 @@ and `store` transfer ranges between guest memory and a host buffer without
 temporary slices. Scalar operations such as `loadI32` and `storeI64` use
 little-endian order and support unaligned addresses. A buffer borrowed
 from `memory.borrowBytes()` covers exactly the live range and expires on
-growth or restore. Borrowing can trim spare capacity and copy the buffer.
+nonzero growth or restore. Borrowing can trim spare capacity and copy the
+buffer. It throws above `MemoryInstance.MAX_CONTIGUOUS_BYTES`. Use `Long` for
+`byteSize`, page deltas, offsets and bulk lengths. Each host array slice is
+still bounded by `Int`.
 
 The per-array limit defaults to 10,000,000 elements. A larger guest GC
 allocation traps with `ARRAY_TOO_LARGE`. Set `maxGcHeapBytes` to cap the
@@ -607,6 +615,21 @@ buffer exclusively available during capture. Use only the returned range.
 A shorter snapshot leaves any old data beyond that range intact. If the
 snapshot does not fit, the encoder raises `SnapshotStateException` without
 writing to the buffer. Host callbacks can run before the size is known.
+
+For files, `KwasmSnapshot.captureTo(instance) { bytes, offset, length -> … }`
+delivers slices of at most 64 KiB and returns a `Long` byte count. Consume each
+slice before returning and keep the guest unchanged. Discard partial output
+if the sink fails. Pass a `SnapshotSource(size) { position, buffer, offset, length -> … }`
+to `inspect` or `restore` for seekable input. Return the number of bytes read.
+A whole file need not fit in a Kotlin array. Metadata still has an `Int` ceiling.
+
+Format 5 flag 12 marks sparse memory. In the memory section, each logical
+byte length above 256 MiB precedes a u32 run count. Each run stores its
+first page and page count as little-endian u64, then a fill byte. Zero
+introduces one raw page. Omitted pages are zero. `SnapshotLimits` separately
+caps run count (one million), logical bytes (4 GiB) and encoded file and
+section bytes (1 GiB each). Raise the relevant limits on both hosts for
+larger snapshots. Host participants see projected `Long` byte sizes.
 
 The target store must be idle or poisoned with its lifetime job still active.
 Cancelling an invocation leaves the store eligible for restore. Cancelling

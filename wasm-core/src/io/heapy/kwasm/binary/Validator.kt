@@ -15,7 +15,7 @@ public data class ModuleValidationLimits(
     public val maxFunctions: Long = 1_000_000L,
     public val maxFunctionBodySizeBytes: Long = 7_654_321L,
     public val maxLocalsPerFunction: Long = 50_000L,
-    public val maxMemoryPages: Long = 65_536L,
+    public val maxMemoryPages: Long = 1L shl 48,
     public val maxTableElements: Long = 10_000_000L,
     public val maxGlobals: Long = 1_000_000L,
     public val maxTypes: Long = 1_000_000L,

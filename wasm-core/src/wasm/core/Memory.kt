@@ -3,12 +3,7 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.MemoryType
 
-/**
- * A linear memory instance. Backed by a growable [ByteArray].
- *
- * WebAssembly linear memory is byte-addressable, little-endian, and grows in
- * 64 KiB pages. Scalar access supports unaligned addresses.
- */
+/** A little-endian linear memory with 64 KiB pages and unaligned scalar access. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class MemoryInstance(initial: MemoryType) {
     internal var budget: StorageBudget? = null
@@ -16,82 +11,112 @@ public class MemoryInstance(initial: MemoryType) {
     public val indexType: IndexType = initial.limits.indexType
     public val sizeInPages: ULong get() = (byteSize / PAGE_SIZE).toULong()
     public val maxPages: ULong? = initial.limits.max
-    private var bytes: ByteArray =
-        try {
-            ByteArray(initialByteSize(minimumPages))
-        } catch (failure: Error) {
-            throw InstantiationFailure(
-                "memory minimum $minimumPages pages cannot be allocated by this backend",
-                failure,
-            )
-        }
-
-    /** Guest-visible size. Unused capacity must never satisfy an address check. */
-    public var byteSize: Int = bytes.size
-        private set
-    internal val capacityPages: Int get() = bytes.size / PAGE_SIZE
-    internal val buffer: ByteArray get() = bytes
     private val pageLimit = minOf(
-        maxPages ?: DEFAULT_MAX_PAGES, HARD_MAX_PAGES, (Int.MAX_VALUE / PAGE_SIZE).toULong(),
-    ).toInt()
+        maxPages ?: ULong.MAX_VALUE,
+        if (indexType == IndexType.I32) 65_536uL else MAX_PAGES.toULong(),
+    ).toLong()
+
+    /** Logical size. Growth, quotas and bounds checks never use the backing capacity. */
+    public var byteSize: Long = 0
+        private set
+    private var bytes: ByteArray
+    private var pages: PagedMemory? = null
+    internal val contiguous: Boolean get() = pages == null
+    internal val capacityPages: Long get() = pages?.capacity ?: (bytes.size / PAGE_SIZE).toLong()
+    internal val buffer: ByteArray get() = bytes
+
+    init {
+        if (minimumPages > pageLimit.toULong()) {
+            throw InstantiationFailure("memory minimum $minimumPages pages exceeds the backend limit of $pageLimit")
+        }
+        byteSize = minimumPages.toLong() * PAGE_SIZE
+        if (byteSize > MAX_CONTIGUOUS_BYTES) {
+            pages = PagedMemory()
+            bytes = EMPTY
+        } else {
+            bytes = allocate(minimumPages.toInt())
+                ?: throw InstantiationFailure("memory minimum $minimumPages pages cannot be allocated by this backend")
+        }
+    }
 
     /**
-     * Borrow exactly the live range. This may trim spare capacity. Every successful
-     * nonzero grow or restore detaches earlier borrows. Prefer [loadInto] or [store]
-     * when crossing a suspension point or growing frequently.
+     * Borrow the live range of a contiguous memory, trimming spare capacity if necessary.
+     * Successful nonzero growth or restore invalidates the borrow. Use [loadInto] and [store]
+     * for larger memories or across a suspension point.
      */
     public fun borrowBytes(): ByteArray {
-        if (bytes.size != byteSize) replaceBuffer(bytes.copyOf(byteSize), byteSize)
+        check(contiguous) { "memory exceeds $MAX_CONTIGUOUS_BYTES contiguous bytes, use loadInto or store" }
+        if (bytes.size.toLong() != byteSize) replaceBuffer(bytes.copyOf(byteSize.toInt()), byteSize)
         return bytes
     }
 
-    /** Grow by [delta] pages. Returns the old page count, or -1 without mutation on failure. */
-    public fun grow(delta: Int): Int {
+    /** Return the old page count, or -1 without mutation if the request cannot be met. */
+    public fun grow(delta: Long): Long {
         val old = byteSize / PAGE_SIZE
-        if (delta == 0) return old
+        if (delta == 0L) return old
         val available = budget?.availableMemoryPages() ?: Long.MAX_VALUE
         if (delta < 0 || delta > pageLimit - old || delta > available) return -1
         val required = old + delta
         val newSize = required * PAGE_SIZE
-        if (newSize <= bytes.size) {
-            bytes.fill(0, byteSize, newSize)
+        if (pages != null) {
+            budget?.resizeMemory(delta, 0)
+            byteSize = newSize
+        } else if (newSize > MAX_CONTIGUOUS_BYTES) {
+            // Finish constructing the sparse image before detaching a host borrow.
+            val next = try {
+                PagedMemory().also { it.importBytes(bytes, byteSize.toInt()) }
+            } catch (_: OutOfMemoryError) {
+                return -1
+            }
+            replaceBuffer(EMPTY, newSize, next)
+        } else if (newSize <= bytes.size) {
+            bytes.fill(0, byteSize.toInt(), newSize.toInt())
             replaceBuffer(bytes, newSize)
         } else {
-            // Reserve at most half the old capacity, never beyond the declaration or
-            // the remaining store allowance. Allocation pressure can refuse just the spare.
-            val ceiling = old + minOf(available, (pageLimit - old).toLong()).toInt()
+            val ceiling = minOf(MAX_CONTIGUOUS_BYTES.toLong() / PAGE_SIZE, old + minOf(available, pageLimit - old))
             val preferred = minOf(ceiling, maxOf(required, capacityPages + capacityPages / 2))
-            val replacement = allocate(preferred)
-                ?: (if (preferred > required) allocate(required) else null)
+            val replacement = allocate(preferred.toInt())
+                ?: (if (preferred > required) allocate(required.toInt()) else null)
                 ?: return -1
-            bytes.copyInto(replacement, endIndex = byteSize)
+            bytes.copyInto(replacement, endIndex = byteSize.toInt())
             replaceBuffer(replacement, newSize)
         }
         return old
     }
 
-    private fun allocate(pages: Int): ByteArray? = try {
-        ByteArray(pages * PAGE_SIZE)
-    } catch (_: Error) {
+    private fun allocate(count: Int): ByteArray? = try {
+        ByteArray(count * PAGE_SIZE)
+    } catch (_: OutOfMemoryError) {
         null
     }
 
-    private fun replaceBuffer(replacement: ByteArray, newSize: Int) {
-        budget?.resizeMemory((newSize - byteSize) / PAGE_SIZE, replacement.size / PAGE_SIZE - capacityPages)
+    private fun replaceBuffer(replacement: ByteArray, newSize: Long, sparse: PagedMemory? = null) {
+        val newCapacity = sparse?.capacity ?: (replacement.size / PAGE_SIZE).toLong()
+        budget?.resizeMemory((newSize - byteSize) / PAGE_SIZE, newCapacity - capacityPages)
         bytes = replacement
+        pages = sparse
         byteSize = newSize
     }
 
+    private inline fun modify(storage: PagedMemory, operation: (PagedMemory) -> Unit) {
+        val before = storage.capacity
+        operation(storage)
+        val change = storage.capacity - before
+        if (change != 0L) budget?.resizeMemory(0, change)
+    }
+
     public fun checkRange(addr: Long, len: Int) {
-        if (len < 0 || addr < 0 || addr > byteSize.toLong() - len.toLong()) {
-            throw ExecutionTrap.oobMemory(addr, len)
-        }
+        if (len < 0 || addr < 0 || addr > byteSize - len) throw ExecutionTrap.oobMemory(addr, len)
+    }
+
+    public fun checkRange(addr: Long, len: Long) {
+        if (len < 0 || addr < 0 || addr > byteSize - len) throw ExecutionTrap.oobMemory(addr, len)
     }
 
     public fun load(addr: Long, len: Int): ByteArray {
         checkRange(addr, len)
-        val a = addr.toInt()
-        return bytes.copyOfRange(a, a + len)
+        val storage = pages ?: return bytes.copyOfRange(addr.toInt(), addr.toInt() + len)
+        return ByteArray(len).also { storage.loadInto(addr, it, 0, len) }
     }
 
     /** Copy a guest range into an existing host buffer. Check both ends before writing. */
@@ -103,10 +128,11 @@ public class MemoryInstance(initial: MemoryType) {
     ) {
         require(destinationOffset in 0..destination.size && length in 0..destination.size - destinationOffset)
         checkRange(addr, length)
-        bytes.copyInto(destination, destinationOffset, addr.toInt(), addr.toInt() + length)
+        val storage = pages
+        if (storage == null) bytes.copyInto(destination, destinationOffset, addr.toInt(), addr.toInt() + length)
+        else storage.loadInto(addr, destination, destinationOffset, length)
     }
 
-    /** Copy a host range into guest memory without slicing the input. */
     public fun store(
         addr: Long,
         data: ByteArray,
@@ -115,105 +141,121 @@ public class MemoryInstance(initial: MemoryType) {
     ) {
         require(sourceOffset in 0..data.size && length in 0..data.size - sourceOffset)
         checkRange(addr, length)
-        data.copyInto(bytes, addr.toInt(), sourceOffset, sourceOffset + length)
+        val storage = pages
+        if (storage == null) data.copyInto(bytes, addr.toInt(), sourceOffset, sourceOffset + length)
+        else modify(storage) { it.store(addr, data, sourceOffset, length) }
     }
 
     /** Internal codecs may read only [len] bytes at the supplied offset during this call. */
     @InternalKwasmApi
     public fun <T> readRegion(addr: Long, len: Int, read: (ByteArray, Int, Int) -> T): T {
         checkRange(addr, len)
-        return read(bytes, addr.toInt(), len)
+        return if (contiguous) read(bytes, addr.toInt(), len) else read(load(addr, len), 0, len)
     }
 
-    public fun fill(addr: Long, length: Int, value: Byte) {
+    public fun fill(addr: Long, length: Long, value: Byte) {
         checkRange(addr, length)
-        bytes.fill(value, addr.toInt(), addr.toInt() + length)
+        if (length == 0L) return
+        val storage = pages
+        if (storage == null) bytes.fill(value, addr.toInt(), (addr + length).toInt())
+        else modify(storage) { it.fill(addr, length, value) }
     }
 
-    /** Offsets and count have already been checked in the unsigned guest index space. */
-    internal fun copyFrom(source: MemoryInstance, src: Int, dst: Int, count: Int) {
-        source.bytes.copyInto(bytes, dst, src, src + count)
+    /** Both ranges must fit before the first write. Overlapping aliases follow memmove order. */
+    public fun copyFrom(source: MemoryInstance, src: Long, dst: Long, count: Long) {
+        source.checkRange(src, count)
+        checkRange(dst, count)
+        if (count == 0L || this === source && src == dst) return
+        val input = source.pages
+        when {
+            input == null -> store(dst, source.bytes, src.toInt(), count.toInt())
+            contiguous -> input.loadInto(src, bytes, dst.toInt(), count.toInt())
+            else -> input.copyTo(this, src, dst, count, this === source && src < dst && dst - src < count)
+        }
     }
 
     public fun loadByte(addr: Long): Int {
         checkRange(addr, 1)
-        return bytes[addr.toInt()].toInt() and 255
+        return pages?.loadByte(addr) ?: (bytes[addr.toInt()].toInt() and 255)
     }
 
     public fun loadU16(addr: Long): Int {
         checkRange(addr, 2)
-        return bytes.readHalfWord(addr.toInt())
+        return pages?.load(addr, 2)?.toInt() ?: bytes.readHalfWord(addr.toInt())
     }
 
     public fun loadI32(addr: Long): Int {
         checkRange(addr, 4)
-        return bytes.readWord(addr.toInt())
+        return pages?.load(addr, 4)?.toInt() ?: bytes.readWord(addr.toInt())
     }
 
     public fun loadI64(addr: Long): Long {
         checkRange(addr, 8)
-        return bytes.readDoubleWord(addr.toInt())
+        return pages?.load(addr, 8) ?: bytes.readDoubleWord(addr.toInt())
     }
 
     public fun storeByte(addr: Long, v: Int) {
         checkRange(addr, 1)
-        bytes[addr.toInt()] = v.toByte()
+        val storage = pages
+        if (storage == null) bytes[addr.toInt()] = v.toByte()
+        else modify(storage) { it.store(addr, 1, v.toLong()) }
     }
 
     public fun storeI16(addr: Long, v: Int) {
         checkRange(addr, 2)
-        bytes.writeHalfWord(addr.toInt(), v)
+        val storage = pages
+        if (storage == null) bytes.writeHalfWord(addr.toInt(), v)
+        else modify(storage) { it.store(addr, 2, v.toLong()) }
     }
 
     public fun storeI32(addr: Long, v: Int) {
         checkRange(addr, 4)
-        bytes.writeWord(addr.toInt(), v)
+        val storage = pages
+        if (storage == null) bytes.writeWord(addr.toInt(), v)
+        else modify(storage) { it.store(addr, 4, v.toLong()) }
     }
 
     public fun storeI64(addr: Long, v: Long) {
         checkRange(addr, 8)
-        bytes.writeDoubleWord(addr.toInt(), v)
+        val storage = pages
+        if (storage == null) bytes.writeDoubleWord(addr.toInt(), v)
+        else modify(storage) { it.store(addr, 8, v) }
     }
+
+    @InternalKwasmApi
+    public fun snapshotMemory(): RuntimeMemorySnapshot =
+        pages?.snapshot(byteSize) ?: RuntimeMemorySnapshot(bytes, 0, byteSize.toInt())
 
     internal fun validateSnapshotMemory(snapshot: RuntimeMemorySnapshot) {
-        if (snapshot.size % PAGE_SIZE != 0) {
-            throw SnapshotStateException(
-                "memory byte length ${snapshot.size} is not a multiple of the $PAGE_SIZE-byte page size",
-            )
+        val size = snapshot.byteSize
+        if (size % PAGE_SIZE != 0L) {
+            throw SnapshotStateException("memory byte length $size is not a multiple of the $PAGE_SIZE-byte page size")
         }
-        val pages = (snapshot.size / PAGE_SIZE).toULong()
-        val maximum = maxPages ?: DEFAULT_MAX_PAGES
-        if (pages < minimumPages || pages > maximum || pages > HARD_MAX_PAGES) {
-            throw SnapshotStateException(
-                "memory snapshot has $pages pages; permitted range is " +
-                    "$minimumPages..${minOf(maximum, HARD_MAX_PAGES)}",
-            )
+        val count = size / PAGE_SIZE
+        if (count < minimumPages.toLong() || count > pageLimit) {
+            throw SnapshotStateException("memory snapshot has $count pages, permitted range is $minimumPages..$pageLimit")
         }
     }
 
-    /** Only an unpublished instance can reuse its private initial allocation. */
     internal fun prepareSnapshotBytes(snapshot: RuntimeMemorySnapshot, freshInstance: Boolean): PreparedStorage {
+        val runs = snapshot.runs
+        if (runs != null || snapshot.byteSize > MAX_CONTIGUOUS_BYTES) {
+            val replacement = PagedMemory()
+            if (runs != null) replacement.restore(runs)
+            else replacement.importBytes(snapshot.bytes(), snapshot.size)
+            return PreparedStorage { replaceBuffer(EMPTY, snapshot.byteSize, replacement) }
+        }
         val replacement = if (freshInstance && bytes.size == snapshot.size) {
             bytes.also { snapshot.copyInto(it, 0) }
-        } else {
-            snapshot.bytes()
-        }
-        return PreparedStorage { replaceBuffer(replacement, replacement.size) }
+        } else snapshot.bytes()
+        return PreparedStorage { replaceBuffer(replacement, snapshot.byteSize) }
     }
 
     public companion object {
-        public const val PAGE_SIZE: Int = 65536
-        public val DEFAULT_MAX_PAGES: ULong = 65536uL
-        public val HARD_MAX_PAGES: ULong = 65536uL
+        public const val PAGE_SIZE: Int = 65_536
+        public const val MAX_CONTIGUOUS_BYTES: Int = 256 * 1024 * 1024
+        /** Byte addresses, logical sizes and store-wide byte counters must fit a signed Long. */
+        public const val MAX_PAGES: Long = Long.MAX_VALUE / PAGE_SIZE
+        private val EMPTY = ByteArray(0)
     }
-}
-
-private fun initialByteSize(pages: ULong): Int {
-    if (pages > (Int.MAX_VALUE / MemoryInstance.PAGE_SIZE).toULong()) {
-        throw InstantiationFailure(
-            "memory minimum $pages pages exceeds the contiguous backend limit; " +
-                "this runtime backend supports at most ${Int.MAX_VALUE} contiguous bytes",
-        )
-    }
-    return (pages * MemoryInstance.PAGE_SIZE.toULong()).toInt()
 }

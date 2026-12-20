@@ -150,6 +150,34 @@ class BindgenCallTest {
     }
 
     @Test
+    fun highWasm32AllocationsSurviveSuspensionAndRelease(): Unit = runBlocking {
+        val high = Module.decode(WatComposer.compose("""
+            (module
+              (import "h" "pause" (func))
+              (memory (export "memory") 65536)
+              (func (export "__kwasm_bindgen_alloc_v1") (param i32) (result i32) i32.const 0x8000ffff)
+              (func (export "__kwasm_bindgen_free_v1") (param i32 i32)
+                local.get 0 i32.const 0 i32.store8)
+              (func (export "__kwasm_bindgen_invoke_v1") (param i32 i32) (result i64)
+                call 0 i32.const -1 i32.const 42 i32.store8 i64.const 0x1ffffffff))
+        """.trimIndent()))
+        val source = instance(module = high) { awaitCancellation() }
+        val run = async { call(source.asBindgenHostInvoker()) }
+        val bytes = try {
+            withTimeout(10_000) { source.store.awaitSnapshotCapturable() }
+            KwasmSnapshot.capture(source)
+        } finally {
+            run.cancelAndJoin()
+        }
+        val target = KwasmSnapshot.restore(bytes, high, Store(source.store.config), instance(module = high).imports)
+        val memory = target.memories.single()
+        assertEquals(0x4b, memory.loadByte(0x8000_ffffL))
+        assertContentEquals(byteArrayOf(42), target.asBindgenHostInvoker().resume())
+        assertEquals(0, memory.loadByte(0x8000_ffffL))
+        assertEquals(0, memory.loadByte(0xffff_ffffL))
+    }
+
+    @Test
     fun restoresTheOuterCallAndReleasesResultThenRequestExactlyOnce(): Unit = runBlocking {
         withTimeout(10_000) {
             val control = instance()

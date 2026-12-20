@@ -695,19 +695,19 @@ public class Store(
 
     /**
      * Read linear memory and passive data directly from [bytes] for the
-     * duration of synchronous restoration. The codec validates segment data
+     * duration of synchronous restoration. A seekable source passes null. The codec validates segment data
      * against the module and copies linear memory at installation. Views
      * expire on return or failure.
      * Always detach before a host hook or participant could change the input.
      */
     @io.heapy.kwasm.InternalKwasmApi
     public fun restoreSnapshotBytes(
-        bytes: ByteArray,
+        bytes: ByteArray?,
         hooks: HostSnapshotHooks?,
         restore: (readMemory: ((Int, Int) -> RuntimeMemorySnapshot)?) -> Instance,
     ): Instance {
         requireRestoreTarget()
-        if (hooks != null || participants.hasState) return restore(null)
+        if (bytes == null || hooks != null || participants.hasState) return restore(null)
         val input = RuntimeMemorySnapshot.RestoreInput(bytes)
         return try {
             restore(input::read)

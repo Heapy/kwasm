@@ -41,7 +41,7 @@ internal class GuestMemory(
         return count
     }
 
-    fun zero(address: Long, length: Int) = access { fill(address, length, 0) }
+    fun zero(address: Long, length: Int) = access { fill(address, length.toLong(), 0) }
     fun writeU8(address: Long, value: Int) = access { storeByte(address, value) }
     fun writeU16(address: Long, value: Int) = access { storeI16(address, value) }
     fun writeU32(address: Long, value: UInt) = access { storeI32(address, value.toInt()) }

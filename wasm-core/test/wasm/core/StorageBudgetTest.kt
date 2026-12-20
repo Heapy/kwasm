@@ -60,7 +60,7 @@ class StorageBudgetTest {
         val page = MemoryInstance.PAGE_SIZE
         val old = memory.borrowBytes()
         old[0] = 77
-        repeat(4) { assertEquals(it + 1, memory.grow(1)) }
+        repeat(4) { assertEquals(it + 1L, memory.grow(1)) }
         old[0] = 0
         assertEquals(77, memory.loadByte(0))
         assertEquals(5L, store.storageStats().memoryPages)
@@ -71,7 +71,7 @@ class StorageBudgetTest {
         assertFailsWith<ExecutionTrap> { memory.storeByte(end, 123) }
         assertFailsWith<ExecutionTrap> { memory.readRegion(end, 1) { _, _, _ -> error("invalid read") } }
         val allocation = memory.buffer
-        allocation[memory.byteSize] = 123
+        allocation[memory.byteSize.toInt()] = 123
         assertEquals(5, memory.grow(1))
         assertSame(allocation, memory.buffer)
         assertEquals(0, memory.loadByte(end))

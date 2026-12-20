@@ -4,6 +4,7 @@ import io.heapy.kwasm.ArrayObject
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.InstantiationFailure
 import io.heapy.kwasm.LinkException
+import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.TrapKind
 import io.heapy.kwasm.UncaughtWasmException
@@ -245,8 +246,8 @@ public class WastRunner(
     }
 
     private companion object {
-        val allocationLimits = ModuleValidationLimits()
-        val specLimits = ModuleValidationLimits(maxMemoryPages = Long.MAX_VALUE)
+        val specLimits = ModuleValidationLimits()
+        val allocationLimits = specLimits.copy(maxMemoryPages = MemoryInstance.MAX_PAGES)
     }
 
     private fun assertMalformedText(bytes: ByteArray) {

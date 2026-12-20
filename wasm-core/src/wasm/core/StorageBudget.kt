@@ -29,7 +29,7 @@ public class StorageAllowance internal constructor(
 
 /** Only scalar counters and limits. Retaining a memory must not retain its store or siblings. */
 internal class StorageBudget(limits: ExecutionLimits, val heapGuard: HeapGuard?) {
-    private val pageLimit = limits.maxMemoryPages
+    private val pageLimit = minOf(limits.maxMemoryPages, MemoryInstance.MAX_PAGES)
     private val elementLimit = limits.maxTableElements
     private var memories = 0
     private var pages = 0L
@@ -119,7 +119,7 @@ internal class StorageBudget(limits: ExecutionLimits, val heapGuard: HeapGuard?)
     fun availableMemoryPages(): Long = if (restoring) 0 else pageLimit - pages
     fun availableTableElements(): Long = if (restoring) 0 else elementLimit - elements
 
-    fun resizeMemory(delta: Int, capacityDelta: Int) {
+    fun resizeMemory(delta: Long, capacityDelta: Long) {
         pages += delta
         memoryCapacity += capacityDelta
         revision++
@@ -143,9 +143,15 @@ internal class StorageBudget(limits: ExecutionLimits, val heapGuard: HeapGuard?)
 
     fun validateRestore(target: Instance, snapshot: RuntimeInstanceSnapshot) {
         val available = available(target)
-        val bytes = snapshot.memories.sumOf { it.size.toLong() }
-        val slots = snapshot.tables.sumOf { it.size.toLong() }
-        if (bytes / MemoryInstance.PAGE_SIZE > available.memoryPages || slots > available.tableElements) {
+        var remaining = available.memoryPages
+        for (memory in snapshot.memories) {
+            val pages = memory.byteSize / MemoryInstance.PAGE_SIZE
+            if (pages > remaining) {
+                throw SnapshotStateException("restored storage exceeds the store's remaining memory or table budget")
+            }
+            remaining -= pages
+        }
+        if (snapshot.tables.sumOf { it.size.toLong() } > available.tableElements) {
             throw SnapshotStateException("restored storage exceeds the store's remaining memory or table budget")
         }
     }

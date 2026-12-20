@@ -80,14 +80,8 @@ internal fun execMemoryGrow(
 ) {
     val memory = instance.memories[memoryIndex]
     when (memory.indexType) {
-        IndexType.I32 -> stack.addLastI32(memory.grow(stack.removeLastI32()))
-        IndexType.I64 -> {
-            val requested = stack.removeLastI64().toULong()
-            val result =
-                if (requested > Int.MAX_VALUE.toULong()) -1
-                else memory.grow(requested.toInt())
-            stack.addLastI64(result.toLong())
-        }
+        IndexType.I32 -> stack.addLastI32(memory.grow(stack.removeLastI32().toUInt().toLong()).toInt())
+        IndexType.I64 -> stack.addLastI64(memory.grow(stack.removeLastI64()))
     }
 }
 
@@ -107,15 +101,15 @@ internal fun execMemoryCopy(instance: Instance, ins: MemoryCopy, stack: RuntimeV
         source > src.byteSize.toULong() ||
         count > src.byteSize.toULong() - source
     ) {
-        throw ExecutionTrap.oobMemory(source.saturatedLong(), count.saturatedInt())
+        throw ExecutionTrap.oobMemory(source.saturatedLong(), count.saturatedLong())
     }
     if (
         destination > dst.byteSize.toULong() ||
         count > dst.byteSize.toULong() - destination
     ) {
-        throw ExecutionTrap.oobMemory(destination.saturatedLong(), count.saturatedInt())
+        throw ExecutionTrap.oobMemory(destination.saturatedLong(), count.saturatedLong())
     }
-    dst.copyFrom(src, source.toInt(), destination.toInt(), count.toInt())
+    dst.copyFrom(src, source.toLong(), destination.toLong(), count.toLong())
 }
 
 internal fun execMemoryFill(instance: Instance, ins: MemoryFill, stack: RuntimeValueStack) {
@@ -127,9 +121,9 @@ internal fun execMemoryFill(instance: Instance, ins: MemoryFill, stack: RuntimeV
         destination > mem.byteSize.toULong() ||
         count > mem.byteSize.toULong() - destination
     ) {
-        throw ExecutionTrap.oobMemory(destination.saturatedLong(), count.saturatedInt())
+        throw ExecutionTrap.oobMemory(destination.saturatedLong(), count.saturatedLong())
     }
-    mem.fill(destination.toLong(), count.toInt(), v)
+    mem.fill(destination.toLong(), count.toLong(), v)
 }
 
 internal fun execMemoryInit(instance: Instance, ins: MemoryInit, stack: RuntimeValueStack) {
@@ -145,7 +139,7 @@ internal fun execMemoryInit(instance: Instance, ins: MemoryInit, stack: RuntimeV
         destination > mem.byteSize.toULong() ||
         count > mem.byteSize.toULong() - destination
     ) {
-        throw ExecutionTrap.oobMemory(destination.saturatedLong(), count.saturatedInt())
+        throw ExecutionTrap.oobMemory(destination.saturatedLong(), count.saturatedLong())
     }
     mem.store(destination.toLong(), seg.rawInit, source.toInt(), count.toInt())
 }

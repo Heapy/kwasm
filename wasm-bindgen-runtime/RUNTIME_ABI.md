@@ -44,9 +44,10 @@ The `i64` dispatch result packs two unsigned wasm32 fields:
 - bits 0–31: result pointer;
 - bits 32–63: result byte length.
 
-The current `MemoryInstance` backend is contiguous and Int-indexed, so pointer
-or length values above `Int.MAX_VALUE` are rejected even though they fit an
-unsigned wasm32 field.
+The runtime interprets pointers as unsigned wasm32 addresses, including after
+snapshot restore. Request and result buffers must fit in a host byte array,
+so individual lengths and capacities are limited to `Int.MAX_VALUE`. Version 1
+uses wasm32 pointers even when a host also runs memory64 modules.
 
 ## Request envelope
 

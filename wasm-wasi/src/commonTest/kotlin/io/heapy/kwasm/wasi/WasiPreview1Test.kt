@@ -244,7 +244,7 @@ class WasiPreview1Test {
         val memory = memory()
         val fs = InMemoryFileSystem()
         val wasi = WasiTestHost(memory, WasiConfig(preopens = listOf(WasiPreopen("/", fs.root))))
-        val end = memory.byteSize
+        val end = memory.byteSize.toInt()
         memory.borrowBytes().fill(0x55)
         for ((buffer, result) in listOf(1 to end - 3, end - 23 to 1, -1 to 3)) {
             assertEquals(
@@ -598,13 +598,24 @@ class WasiPreview1Test {
     }
 
     @Test
+    fun fullWasm32MemoryAcceptsUnsignedPointersUpToTheLastByte() {
+        val memory = MemoryInstance(MemoryType(Limits(65_536u, null)))
+        val wasi = WasiTestHost(memory, WasiConfig(random = WasiRandom { it.fill(0x55) }))
+        val end = 1L shl 32
+        assertEquals(0, call(wasi, "random_get", i32(-7), i32(7)))
+        assertEquals(WasiErrno.FAULT.code, call(wasi, "random_get", i32(-7), i32(8)))
+        assertContentEquals(ByteArray(7) { 0x55 }, memory.load(end - 7, 7))
+        assertEquals(0, memory.loadByte(0))
+    }
+
+    @Test
     fun badPointersReturnFaultAndProcExitCarriesUnsignedCode() {
         val memory = memory()
         val wasi = WasiTestHost(memory)
 
         assertEquals(
             WasiErrno.FAULT.code,
-            call(wasi, "random_get", i32(memory.byteSize - 1), i32(2)),
+            call(wasi, "random_get", i32(memory.byteSize.toInt() - 1), i32(2)),
         )
         assertEquals(0, call(wasi, "sched_yield"))
         val exit = assertFailsWith<WasiProcessExit> {

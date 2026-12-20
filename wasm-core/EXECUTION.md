@@ -88,6 +88,11 @@ lane or memory descriptor. Preserve a potentially faulting load even when
 its result is dead. Its recovery map names the original operands, including
 any aliases to locals.
 
+Plans with direct memory operations require contiguous wasm32 memory zero.
+Check that condition at every entry before consuming operands. A successful
+growth can switch the instance to [paged storage](src/wasm/core/PagedMemory.kt).
+The interpreter handles that case and memory64 with 64-bit bounds checks.
+
 A stack operand may share a local's register until that local changes. Keep
 the original read if both versions are live. Reuse an arithmetic expression
 only while its inputs and its result register still name the same values.

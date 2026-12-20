@@ -10,6 +10,7 @@ import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeAbi
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeLimits
+import io.heapy.kwasm.bindgen.WasmGuestRuntimeProtocolException
 import io.heapy.kwasm.bindgen.WasmGuestRuntimeRequestCodec
 import io.heapy.kwasm.bindgen.WasmHostInvoker
 import io.heapy.kwasm.withHostCall
@@ -21,6 +22,13 @@ public class KwasmBindgenContractException(
     public val contractElement: String,
     detail: String,
 ) : IllegalStateException("Invalid kwasm bindgen contract for $contractElement: $detail")
+
+/** Reject an impossible envelope before copying a non-contiguous guest region. */
+internal fun WasmGuestRuntimeLimits.checkRequestLength(length: Int) {
+    val maximum = WasmGuestRuntimeAbi.REQUEST_HEADER_SIZE.toLong() +
+        maxBoundaryNameBytes + maxFunctionNameBytes + maxArgumentsBytes
+    if (length > maximum) throw WasmGuestRuntimeProtocolException("request exceeds $maximum bytes")
+}
 
 /** Both directions of a call must use the same wasm32 memory. */
 internal fun Instance.requireBindgenMemory(contractElement: String? = null): MemoryInstance {
@@ -124,9 +132,10 @@ public class KwasmInstanceHostInvoker(
     /** Complete a restored dispatch, copy its result and release both guest allocations. */
     public suspend fun resume(): ByteArray = instance.withHostCall(PROTOCOL, resume = true) {
         val reader = BindgenStateReader(checkNotNull(restoredPayload))
-        val request = GuestRegion(reader.nonNegativeInt("request pointer"), reader.positiveInt("request length"))
+        val request = GuestRegion(reader.u32("request pointer"), reader.positiveInt("request length"))
         reader.requireEnd()
         requireRegionInMemory(request, "restored request")
+        limits.checkRequestLength(request.length)
         memory.readRegion(request.pointer.toLong(), request.length) { bytes, offset, length ->
             WasmGuestRuntimeRequestCodec.validateRegion(bytes, offset, length, limits)
         }
@@ -142,9 +151,9 @@ public class KwasmInstanceHostInvoker(
         val region = allocate(request.size, "request allocation")
         return complete(region) {
             memory.store(region.pointer.toLong(), request)
-            dispatch(invokeFunction, listOf(Value.I32(region.pointer), Value.I32(region.length))) {
+            dispatch(invokeFunction, listOf(Value.I32(region.pointer.toInt()), Value.I32(region.length))) {
                 val state = BindgenStateWriter(8)
-                state.u32(region.pointer)
+                state.u32(region.pointer.toInt())
                 state.u32(region.length)
                 state.result()
             }
@@ -198,14 +207,14 @@ public class KwasmInstanceHostInvoker(
             arguments = listOf(Value.I32(size)),
             contractElement = WasmGuestRuntimeAbi.ALLOCATE_EXPORT,
         )
-        val region = GuestRegion(pointer = pointer, length = size)
+        val region = GuestRegion(pointer = pointer.toUInt(), length = size)
         requireRegionInMemory(region, contractElement)
         return region
     }
 
     private suspend fun release(region: GuestRegion) {
         val results = freeFunction.invoke(
-            arguments = listOf(Value.I32(region.pointer), Value.I32(region.length)),
+            arguments = listOf(Value.I32(region.pointer.toInt()), Value.I32(region.length)),
         )
         if (results.isNotEmpty()) {
             throw KwasmBindgenContractException(
@@ -226,12 +235,6 @@ public class KwasmInstanceHostInvoker(
                 contractElement,
                 "expected one i32 result, received ${results.describe()}",
             )
-        if (result.v < 0) {
-            throw KwasmBindgenContractException(
-                contractElement,
-                "returned pointer ${result.v.toUInt()} outside this backend's address space",
-            )
-        }
         return result.v
     }
 
@@ -239,27 +242,18 @@ public class KwasmInstanceHostInvoker(
         val bits = packed.toULong()
         val pointer = bits and UINT32_MASK
         val length = bits shr 32
-        if (pointer > Int.MAX_VALUE.toULong()) {
-            throw KwasmBindgenContractException(
-                WasmGuestRuntimeAbi.INVOKE_EXPORT,
-                "returned pointer $pointer outside this backend's address space",
-            )
-        }
         if (length > Int.MAX_VALUE.toULong()) {
             throw KwasmBindgenContractException(
                 WasmGuestRuntimeAbi.INVOKE_EXPORT,
                 "returned length $length outside this backend's address space",
             )
         }
-        return GuestRegion(pointer.toInt(), length.toInt())
+        return GuestRegion(pointer.toUInt(), length.toInt())
     }
 
     private fun requireRegionInMemory(region: GuestRegion, contractElement: String) {
         val byteSize = memory.byteSize
-        if (
-            region.pointer > byteSize ||
-            region.length > byteSize - region.pointer
-        ) {
+        if (region.endExclusive > byteSize) {
             throw KwasmBindgenContractException(
                 contractElement,
                 "region [${region.pointer}, ${region.endExclusive}) exceeds " +
@@ -309,7 +303,7 @@ public class KwasmInstanceHostInvoker(
     }
 
     private data class GuestRegion(
-        val pointer: Int,
+        val pointer: UInt,
         val length: Int,
     ) {
         val endExclusive: Long

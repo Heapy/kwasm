@@ -164,7 +164,7 @@ class SnapshotTest {
             assertFailsWith<SnapshotStateException> { KwasmSnapshot.captureInto(source, byteArrayOf()) }
             assertFailsWith<SnapshotStateException> { KwasmSnapshot.captureInto(source, memory) }
             assertContentEquals(ByteArray(memory.size) { 21 }, memory)
-            val limit = SnapshotLimits(maxSnapshotBytes = dst.size - 1)
+            val limit = SnapshotLimits(maxSnapshotBytes = dst.size.toLong() - 1)
             assertFailsWith<SnapshotStateException> { KwasmSnapshot.captureInto(source, dst, limits = limit) }
             assertContentEquals(saved, dst)
             assertEquals(dst.size, KwasmSnapshot.captureInto(source, dst))
@@ -273,7 +273,7 @@ class SnapshotTest {
         store.awaitSnapshotCapturable()
         try {
             // u32 count, three u16 names and u64 lengths, five UTF-8 bytes and the payloads.
-            val sectionBytes = 4 + 3 * (2 + 8) + 5 + 1024 + 64
+            val sectionBytes = 4L + 3 * (2 + 8) + 5 + 1024 + 64
             val exact = SnapshotLimits(
                 maxHostParticipants = 3, maxHostParticipantIdBytes = 3,
                 maxHostParticipantStateBytes = 1024, maxSectionBytes = sectionBytes,
@@ -298,9 +298,9 @@ class SnapshotTest {
             reject(exact.copy(maxHostParticipantStateBytes = 1023), "a")
             reject(exact.copy(maxSectionBytes = sectionBytes - 65), "a")
             reject(exact.copy(maxSectionBytes = sectionBytes - 1), "a", "b")
-            reject(exact.copy(maxSnapshotBytes = encoded.size - 1), "a", "b")
-            reject(exact.copy(maxSnapshotBytes = encoded.size - 65), "a")
-            reject(exact.copy(maxSnapshotBytes = encoded.size - 1024 - 64 - 1))
+            reject(exact.copy(maxSnapshotBytes = encoded.size.toLong() - 1), "a", "b")
+            reject(exact.copy(maxSnapshotBytes = encoded.size.toLong() - 65), "a")
+            reject(exact.copy(maxSnapshotBytes = encoded.size.toLong() - 1024 - 64 - 1))
             val destination = ByteArray(encoded.size) { 57 }
             calls.clear()
             assertFailsWith<SnapshotStateException> {
@@ -312,7 +312,7 @@ class SnapshotTest {
             assertEquals(encoded.size, KwasmSnapshot.captureInto(instance, destination, limits = exact))
             assertEquals(listOf("a", "b", "cπ"), calls)
             assertContentEquals(encoded, destination)
-            val full = exact.copy(maxSnapshotBytes = encoded.size)
+            val full = exact.copy(maxSnapshotBytes = encoded.size.toLong())
             assertContentEquals(encoded, KwasmSnapshot.capture(instance, limits = full))
             assertContentEquals(encoded, KwasmSnapshot.capture(instance, limits = exact))
             encoded.fill(0)
@@ -874,26 +874,26 @@ class SnapshotTest {
         assertContentEquals(encoded, KwasmSnapshot.capture(instance, integerHooks()))
         val detached = store.captureSnapshotState(instance)
         val payload = sectionPayloadOffset(encoded, 2)
-        val size = 4 + 8 * 3 + first.size + third.size
-        assertEquals(size.toLong(), littleU64(encoded, payload - 8))
+        val size = 4L + 8 * 3 + first.size + third.size
+        assertEquals(size, littleU64(encoded, payload - 8))
         assertEquals(first.size.toLong(), littleU64(encoded, payload + 4))
         val firstStart = payload + 12
         val firstEnd = firstStart + first.size
         assertContentEquals(first, encoded.copyOfRange(firstStart, firstEnd))
         assertEquals(0L, littleU64(encoded, firstEnd))
         assertEquals(third.size.toLong(), littleU64(encoded, firstEnd + 8))
-        assertContentEquals(third, encoded.copyOfRange(firstEnd + 16, payload + size))
-        assertEquals(payload + size + 12, sectionPayloadOffset(encoded, 3))
+        assertContentEquals(third, encoded.copyOfRange(firstEnd + 16, payload + size.toInt()))
+        assertEquals(payload + size.toInt() + 12, sectionPayloadOffset(encoded, 3))
 
         val exact = SnapshotLimits(
-            maxSnapshotBytes = encoded.size,
+            maxSnapshotBytes = encoded.size.toLong(),
             maxSections = KwasmSnapshot.inspect(encoded).sectionCount,
             maxSectionBytes = size,
             maxTotalMemoryBytes = first.size.toLong() + third.size,
         )
         assertContentEquals(encoded, KwasmSnapshot.capture(instance, limits = exact))
         for (limit in listOf(
-            exact.copy(maxSnapshotBytes = encoded.size - 1),
+            exact.copy(maxSnapshotBytes = encoded.size.toLong() - 1),
             exact.copy(maxSectionBytes = size - 1),
             exact.copy(maxTotalMemoryBytes = exact.maxTotalMemoryBytes - 1),
             exact.copy(maxMemories = 2),
@@ -1006,7 +1006,7 @@ class SnapshotTest {
         val source = instance.memories.single()
         assertEquals(1, source.grow(1))
         val last = source.byteSize - 1
-        source.storeByte(last.toLong(), 91)
+        source.storeByte(last, 91)
         val pause = store.requestPause()
         val invocation = async { instance.invoke("run") }
         pause.awaitPaused()
@@ -1014,21 +1014,21 @@ class SnapshotTest {
         val bytes = KwasmSnapshot.capture(instance)
         pause.resume()
         assertEquals(listOf(Value.I32(2)), invocation.await())
-        source.storeByte(last.toLong(), 0)
+        source.storeByte(last, 0)
 
         val target = Instance(snapshotStore(), module, ResolvedImports())
         val memory = target.memories.single()
         assertEquals(1, memory.grow(1))
         val oldView = memory.borrowBytes()
-        oldView[last] = 23
+        oldView[last.toInt()] = 23
         KwasmSnapshot.restore(bytes, target)
         val fresh = KwasmSnapshot.restore(bytes, module, snapshotStore())
         bytes.fill(0)
-        assertEquals(23, oldView[last].toInt())
+        assertEquals(23, oldView[last.toInt()].toInt())
         oldView.fill(0)
-        assertEquals(91, memory.loadByte(last.toLong()))
-        memory.storeByte(last.toLong(), 0)
-        assertEquals(91, fresh.memories.single().loadByte(last.toLong()))
+        assertEquals(91, memory.loadByte(last))
+        memory.storeByte(last, 0)
+        assertEquals(91, fresh.memories.single().loadByte(last))
         assertEquals(listOf(Value.I32(2)), target.resume())
         assertEquals(listOf(Value.I32(2)), fresh.resume())
     }

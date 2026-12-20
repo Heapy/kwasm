@@ -301,6 +301,24 @@ class KwasmBindgenHostImportsTest {
     }
 
     @Test
+    fun wasm32AddressesUseAllBitsAndRequestBoundsPrecedeReading(): Unit = runBlocking {
+        val registry = KwasmBindgenHostImportRegistry(
+            listOf(WasmImportBinding("test:imports", "call", false) { byteArrayOf(3, 5) }),
+        )
+        val caller = fixtureInstance(registry)
+        val memory = caller.memories.single()
+        assertEquals(1L, memory.grow(65_535))
+        val request = WasmGuestRuntimeRequestCodec.encode("test:imports", "call", byteArrayOf())
+        val at = 0x8001_fff8L
+        memory.store(at, request)
+        assertSuspendFailsWith<KwasmBindgenContractException> { invokeBegin(caller, 0, Int.MAX_VALUE) }
+        val call = invokeBegin(caller, at.toInt(), request.size).toInt()
+        assertSuspendFailsWith<KwasmBindgenContractException> { invokeFinish(caller, call, -1, 2) }
+        assertEquals(2, invokeFinish(caller, call, -2, 2))
+        assertContentEquals(byteArrayOf(3, 5), memory.load(0xffff_fffeL, 2))
+    }
+
+    @Test
     fun finishChecksTheEntireDeclaredCapacityBeforeWritingOrConsuming(): Unit = runBlocking {
         val registry = KwasmBindgenHostImportRegistry(
             listOf(WasmImportBinding("test:imports", "call", false) { byteArrayOf(3, 5) }),
@@ -309,7 +327,7 @@ class KwasmBindgenHostImportsTest {
         val memory = requireNotNull(caller.exportedMemory(WasmGuestRuntimeAbi.MEMORY_EXPORT))
         val request = WasmGuestRuntimeRequestCodec.encode("test:imports", "call", byteArrayOf())
         val pending = begin(caller, memory, request)
-        val pointer = memory.byteSize - 3
+        val pointer = memory.byteSize.toInt() - 3
         memory.store(pointer.toLong(), byteArrayOf(6, 7, 8))
         for (capacity in listOf(4, Int.MAX_VALUE)) {
             assertSuspendFailsWith<KwasmBindgenContractException> {

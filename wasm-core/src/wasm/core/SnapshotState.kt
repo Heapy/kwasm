@@ -52,7 +52,7 @@ public interface HostSnapshotParticipant {
 public class HostRestoreTarget internal constructor(execution: PreparedExecution) {
     public val instance: Instance = execution.instance
     private val pending = execution.pendingImport
-    private val sizes = IntArray(instance.memories.size)
+    private val sizes = LongArray(instance.memories.size)
 
     init {
         val aliases = instance.imports.aliases.memories
@@ -60,7 +60,7 @@ public class HostRestoreTarget internal constructor(execution: PreparedExecution
         var next = 0
         for (index in sizes.indices) {
             val first = aliases[index]
-            sizes[index] = if (first == null) memories[next++].size else sizes[first]
+            sizes[index] = if (first == null) memories[next++].byteSize else sizes[first]
         }
     }
 
@@ -72,7 +72,7 @@ public class HostRestoreTarget internal constructor(execution: PreparedExecution
     public val isImportPending: Boolean get() = pending != null && instance.store.isPendingImport(pending)
 
     /** Guest-visible size after commit, addressed by the module's memory index. */
-    public fun memoryByteSize(index: Int): Int = sizes[index]
+    public fun memoryByteSize(index: Int): Long = sizes[index]
 }
 
 /**
@@ -136,13 +136,29 @@ public class RuntimeHostSnapshot(
     public fun payload(): ByteArray = contents.bytes()
 
     /** Copy directly to an encoded snapshot without exposing the participant's storage. */
-    public fun copyInto(destination: ByteArray, destinationOffset: Int) {
-        contents.copyInto(destination, destinationOffset)
+    public fun copyInto(destination: ByteArray, destinationOffset: Int, from: Int = 0, length: Int = size - from) {
+        contents.copyInto(destination, destinationOffset, from, length)
     }
 }
 
 /** [start] and the entire [expected] range were checked by the reader. */
 internal expect fun snapshotRangeMatches(input: ByteArray, start: Int, expected: ByteArray): Boolean
+
+/** A uniform nonzero range or one raw 64 KiB page. Empty regions are implicit. */
+@io.heapy.kwasm.ExperimentalKwasmApi
+@io.heapy.kwasm.InternalKwasmApi
+public class RuntimeMemoryRun(
+    public val first: Long,
+    public val count: Long,
+    public val fill: Byte,
+    public val data: RuntimeMemorySnapshot? = null,
+) {
+    init {
+        require(first >= 0 && count > 0)
+        if (data == null) require(fill != 0.toByte())
+        else require(fill == 0.toByte() && count == 1L && data.runs == null && data.size == MemoryInstance.PAGE_SIZE)
+    }
+}
 
 /**
  * Linear memory and data carried between the runtime and the snapshot codec.
@@ -155,26 +171,50 @@ public class RuntimeMemorySnapshot private constructor(
     private val owned: ByteArray?,
     private val input: RestoreInput?,
     private val start: Int,
-    public val size: Int,
+    public val byteSize: Long,
+    public val runs: List<RuntimeMemoryRun>? = null,
 ) {
+    /** Byte count of a single contiguous payload, including passive data segments. */
+    public val size: Int get() {
+        check(runs == null) { "segmented memory has no contiguous payload" }
+        return byteSize.toInt()
+    }
+
     public constructor(bytes: ByteArray) : this(bytes, 0, bytes.size)
 
     public constructor(bytes: ByteArray, startIndex: Int, endIndex: Int) :
-        this(bytes.copyOfRange(startIndex, endIndex), null, 0, endIndex - startIndex)
+        this(bytes.copyOfRange(startIndex, endIndex), null, 0, (endIndex - startIndex).toLong())
 
     // Module data is immutable. A drop replaces the segment and never modifies its bytes.
-    internal constructor(segment: DataSegment) : this(segment.rawInit, null, 0, segment.rawInit.size)
+    internal constructor(segment: DataSegment) : this(segment.rawInit, null, 0, segment.rawInit.size.toLong())
 
     internal class RestoreInput(private var source: ByteArray?) {
         val bytes: ByteArray get() = checkNotNull(source) { "snapshot restore input is closed" }
 
         fun read(start: Int, end: Int): RuntimeMemorySnapshot {
             require(start >= 0 && end >= start && end <= bytes.size)
-            return RuntimeMemorySnapshot(null, this, start, end - start)
+            return RuntimeMemorySnapshot(null, this, start, (end - start).toLong())
         }
 
         fun close() {
             source = null
+        }
+    }
+
+    public companion object {
+        internal fun frozenPage(data: ByteArray): RuntimeMemorySnapshot =
+            RuntimeMemorySnapshot(data, null, 0, data.size.toLong())
+
+        /** Require sorted, nonoverlapping runs, each covering complete guest pages. */
+        public fun segmented(byteSize: Long, runs: List<RuntimeMemoryRun>): RuntimeMemorySnapshot {
+            require(byteSize > MemoryInstance.MAX_CONTIGUOUS_BYTES && byteSize % MemoryInstance.PAGE_SIZE == 0L)
+            val pages = byteSize / MemoryInstance.PAGE_SIZE
+            var end = 0L
+            for (run in runs) {
+                require(run.first >= end && run.count in 1..(pages - run.first))
+                end = run.first + run.count
+            }
+            return RuntimeMemorySnapshot(null, null, 0, byteSize, runs.frozen())
         }
     }
 
@@ -190,8 +230,9 @@ public class RuntimeMemorySnapshot private constructor(
     public fun bytes(): ByteArray = contents.copyOfRange(start, start + size)
 
     /** Copy into a caller-owned buffer without exposing the captured bytes. */
-    public fun copyInto(destination: ByteArray, destinationOffset: Int) {
-        contents.copyInto(destination, destinationOffset, start, start + size)
+    public fun copyInto(destination: ByteArray, destinationOffset: Int, from: Int = 0, length: Int = size - from) {
+        require(from in 0..size && length in 0..size - from)
+        contents.copyInto(destination, destinationOffset, start + from, start + from + length)
     }
 }
 

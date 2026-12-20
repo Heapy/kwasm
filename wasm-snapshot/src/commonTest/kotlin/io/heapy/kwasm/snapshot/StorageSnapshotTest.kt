@@ -60,7 +60,7 @@ class StorageSnapshotTest {
         capture: (Instance) -> T,
     ): T = withTimeout(10_000) {
         val source = Instance(store(), module, imports(park = true))
-        source.memories.single().grow(pages - 1)
+        source.memories.single().grow(pages - 1L)
         source.tables.single().grow(slots - 1, Value.NULL_FUNC)
         val running = async { source.invoke("run") }
         try {
@@ -83,7 +83,7 @@ class StorageSnapshotTest {
         val bytes = try {
             withTimeout(10_000) { source.store.awaitSnapshotCapturable() }
             val detached = source.store.captureSnapshotState(source)
-            assertEquals(memory.byteSize, detached.instance.memories.single().size)
+            assertEquals(memory.byteSize, detached.instance.memories.single().byteSize)
             KwasmSnapshot.capture(source).also {
                 assertEquals(6L, source.store.storageStats().memoryCapacityPages)
             }

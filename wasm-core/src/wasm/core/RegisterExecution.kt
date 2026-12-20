@@ -37,6 +37,9 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
         (limits.maxValueStackSlots - control.stackBase) / peak,
     )
     if (depthLimit < 1) return false
+    val memory = if (usesMemory) frame.instance.memories[0] else null
+    // A cached i32 plan may be reused after memory.grow changed the backing storage.
+    if (memory != null && !memory.contiguous) return false
     val enabled = store.config.checkpointMode == CheckpointMode.Enabled
     if (enabled && store.meter.remaining <= frameCost) return false
     if (globalCount != 0 && !readGlobals(slots, frame.instance)) return false
@@ -52,7 +55,6 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
         }
         stack.truncate(control.stackBase)
     }
-    val memory = if (usesMemory) frame.instance.memories[0] else null
     val interval = store.config.checkpointInterval
     val signals = store.controller.signals
     val initial = interval - store.meter.remaining

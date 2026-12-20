@@ -113,7 +113,9 @@ public class ExecutionTrap(
         public fun invalidConversion(): ExecutionTrap =
             ExecutionTrap(TrapKind.INVALID_CONVERSION_TO_INTEGER)
 
-        public fun oobMemory(addr: Long, len: Int): ExecutionTrap =
+        public fun oobMemory(addr: Long, len: Int): ExecutionTrap = oobMemory(addr, len.toLong())
+
+        public fun oobMemory(addr: Long, len: Long): ExecutionTrap =
             ExecutionTrap(TrapKind.OUT_OF_BOUNDS_MEMORY_ACCESS, "address=$addr, length=$len")
 
         public fun oobTable(index: Int, size: Int): ExecutionTrap =
