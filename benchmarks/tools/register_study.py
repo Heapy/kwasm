@@ -42,7 +42,7 @@ def write(path, data):
     path.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n")
 
 
-def build(root, offline, kotlin_guest=None, shared_dispatch=False):
+def build(root, offline, kotlin_guest=None, shared_dispatch=False, only_c=False, guests=None):
     target = {
         ("Darwin", "arm64"): "macosArm64",
         ("Linux", "aarch64"): "linuxArm64",
@@ -52,15 +52,19 @@ def build(root, offline, kotlin_guest=None, shared_dispatch=False):
     gradle = ["./gradlew", "--console=plain", "-Pkotlin.compiler.execution.strategy=in-process"]
     if offline:
         gradle.append("--offline")
-    coremark = subprocess.check_output(["scripts/prepare-benchmark-upstreams.sh"], text=True).strip()
-    tasks = [":benchmark-guest:compileProductionExecutableKotlinWasmWasi"]
-    if kotlin_guest is None:
-        tasks.append(":bindgen-api:compileTestDevelopmentExecutableKotlinWasmWasi")
-    subprocess.run(gradle + tasks, check=True)
-    shutil.copyfile(coremark, root / "coremark.wasm")
-    shutil.copyfile(GUEST, root / "guest.wasm")
-    shutil.copyfile(kotlin_guest or KOTLIN, root / "kotlin.wasm")
-    modes = ("shared",) if shared_dispatch else VARIANTS
+    if guests:
+        for name in ("coremark.wasm", "guest.wasm", "kotlin.wasm"):
+            shutil.copyfile(guests / name, root / name)
+    else:
+        coremark = subprocess.check_output(["scripts/prepare-benchmark-upstreams.sh"], text=True).strip()
+        tasks = [":benchmark-guest:compileProductionExecutableKotlinWasmWasi"]
+        if kotlin_guest is None:
+            tasks.append(":bindgen-api:compileTestDevelopmentExecutableKotlinWasmWasi")
+        subprocess.run(gradle + tasks, check=True)
+        shutil.copyfile(coremark, root / "coremark.wasm")
+        shutil.copyfile(GUEST, root / "guest.wasm")
+        shutil.copyfile(kotlin_guest or KOTLIN, root / "kotlin.wasm")
+    modes = ("C",) if only_c else ("shared",) if shared_dispatch else VARIANTS
     for mode in modes:
         print(f"Building {mode}", flush=True)
         subprocess.run(gradle + [
@@ -444,9 +448,13 @@ def main():
     stage = commands.add_parser("build")
     stage.add_argument("binaries", type=Path)
     stage.add_argument("--offline", action="store_true")
-    stage.add_argument("--shared-dispatch", action="store_true",
+    selection = stage.add_mutually_exclusive_group()
+    selection.add_argument("--only-c", action="store_true", help="Build just C for a paired comparison")
+    selection.add_argument("--shared-dispatch", action="store_true",
                        help="Use one D dispatcher per host and switch only the register instruction schedule")
-    stage.add_argument("--kotlin-guest", type=Path, help="Reuse a previously linked bindgen test guest")
+    inputs = stage.add_mutually_exclusive_group()
+    inputs.add_argument("--guests", type=Path, help="Reuse all three precompiled guests from another staging directory")
+    inputs.add_argument("--kotlin-guest", type=Path, help="Reuse a previously linked bindgen test guest")
     timed = commands.add_parser("measure")
     timed.add_argument("binaries", type=Path)
     timed.add_argument("output", type=Path)
@@ -469,7 +477,7 @@ def main():
     table.add_argument("--view", choices=("cost", "effects", "selection", "variation"), default="cost")
     args = parser.parse_args()
     if args.action == "build":
-        build(args.binaries, args.offline, args.kotlin_guest, args.shared_dispatch)
+        build(args.binaries, args.offline, args.kotlin_guest, args.shared_dispatch, args.only_c, args.guests)
     elif args.action == "measure":
         measure(args)
     else:
