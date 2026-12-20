@@ -11,12 +11,8 @@ trap or park execution, and the guest stack is explicit heap state that can be
 snapshotted.
 
 > **Experimental · 0.1.0-SNAPSHOT**
-> kwasm executes WebAssembly Core 3.0 programs, including GC, typed references,
-> exception handling, tail calls, multiple memories, memory64, fixed-width SIMD
-> and deterministic Relaxed SIMD. The [conformance report](wasm-tck/CORE-3.0.md)
-> lists the tested revision, target coverage, resource limits and extensions.
-> Threads and shared memory remain deferred. An independent security review
-> remains open. Do not rely on kwasm as a security boundary.
+> See [compatibility](#compatibility) for supported Wasm features and tested platforms.
+> An independent security review remains open. Do not rely on kwasm as a security boundary.
 
 The implementation contract and requirement IDs live in
 [kwasm-spec.md](kwasm-spec.md).
@@ -39,6 +35,54 @@ This project uses the Maven group `io.heapy.kwasm`. The
   browser engine or use JVM reflection.
 - **Capabilities are explicit.** A guest receives only the host imports and
   WASI preopens supplied by the embedder.
+
+## Compatibility
+
+kwasm runs **WebAssembly Core 3.0** binaries. The host supplies the imports
+declared by the module. For a [Kotlin command-line guest](#run-a-kotlin-script-as-a-wasi-command),
+compile for `wasmWasi` and link WASI Preview 1 on the host.
+
+| Guest or feature | Support |
+| --- | --- |
+| [Core 3.0](kwasm-spec.md#32-feature-matrix) | Core 1.0 and 2.0 features plus WasmGC, typed function references, tail calls, standard exception handling, extended constant expressions, multiple memories, Memory64 and Table64. [Store limits](#store-limits-and-lifecycle) apply. |
+| SIMD | All 236 fixed-width `v128` instructions and all 20 Relaxed SIMD instructions. Relaxed SIMD uses one deterministic profile. |
+| [Kotlin `wasmWasi`](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md) | CI runs guests built with **Kotlin 2.5.0 and 2.4.21** on the JVM and Kotlin/Native (Linux x64). Both compilers are tested with standard `try_table` and legacy `try`/`catch` exception handling. |
+| [Kotlin `wasmJs`](wasm-bindgen-runtime/RUNTIME_ABI.md#required-guest-memory-and-function-exports) | The host must supply JavaScript-specific imports. CI checks the generated allocator and callbacks in Node.js 24. |
+| [WASI Preview 1](#wasi-preview-1) | `:wasi` supplies `wasi_snapshot_preview1` imports using guest memory 0. File access requires explicit preopens. Sockets are unsupported. |
+| Wide Arithmetic | Opt in at decode time with `Module.decode(bytes, features = ModuleFeatures(wideArithmetic = true))`. |
+
+The [Kotlin bindings](#bindgen-and-gradle-plugin) require one wasm32 memory.
+kwasm does not support threads, shared memory, atomics, guest stack switching,
+WASI Preview 2 or the Component Model (WIT).
+
+### Supported targets
+
+| Host | Gradle target | Verification |
+| --- | --- | --- |
+| JVM (JDK 17+) | `jvm` | Core and WASI suites on JDK 17, Linux x64 |
+| Linux | `linuxX64`, `linuxArm64` | Core and WASI suites on both architectures |
+| macOS | `macosArm64` | Core and WASI suites |
+| iOS | `iosSimulatorArm64`, `iosArm64` | Core and WASI suites on the simulator. CI compiles the device target without running it. |
+| Android (API 26+) | `android` | Compilation and host tests on JDK 17. No emulator or device tests. |
+
+`:core` and `:bindgen-runtime` share these host targets. `:bindgen-api` and
+`:annotations` also declare experimental `wasmJs` and `wasmWasi` guest targets.
+
+### Conformance
+
+The [pinned Core 3.0 suite](wasm-tck/CORE-3.0.md#results) ran **65,199 commands**
+in three modes (default VM, single-stepping and canonical arithmetic NaNs)
+on five hosts. All 977,985 executions passed without exclusions. Each host
+also passed 72 separate WASI Preview 1 fixtures.
+
+The five hosts produced [byte-identical snapshots](wasm-tck/CORE-3.0.md#transfer-evidence).
+For [portable recovery](#snapshots), use the same kwasm revision and module
+bytes, compatible limits and `StoreConfig(canonicalizeNaNs = true)`.
+Deterministic replay also requires deterministic host imports.
+
+See the [TCK instructions](wasm-tck/README.md) to reproduce the runs,
+including JVM WAT replay and comparisons with Wasmtime. Without corpus
+paths, Gradle runs the repository fixtures only.
 
 ## Choosing a host boundary
 
@@ -103,27 +147,6 @@ The error-level `@InternalKwasmApi` marker covers declarations shared by
 kwasm modules, including the decoder, instruction types, snapshot state
 and benchmark controls. Use `Module.decode`, `Instance.invoke`,
 `Instance.resume`, `Store.fuel` and the `:snapshot` codec in applications.
-
-## Supported targets
-
-The v1 build declares these targets:
-
-| Family | Targets | Minimum |
-|---|---|---|
-| JVM | `jvm` | JDK 17 |
-| Android | `android` | API 26 |
-| iOS | `iosArm64`, `iosSimulatorArm64` | Current Kotlin-supported Apple SDK |
-| macOS | `macosArm64` | Current Kotlin-supported macOS |
-| Linux | `linuxArm64`, `linuxX64` | Current Kotlin/Native toolchain |
-
-The pinned suites execute on JVM, Linux x64 and arm64, macOS arm64 and
-the arm64 iOS simulator. CI also compiles the iOS device target and runs
-Android host tests on JDK 17. Physical devices and Android emulators are
-outside these checks.
-
-`:bindgen-api` and its lightweight `:annotations` dependency additionally
-declare experimental `wasmJs` and `wasmWasi` targets. `:bindgen-runtime`
-declares the same JVM, Android, and Kotlin/Native host targets as `:core`.
 
 ## Build from source
 
@@ -700,14 +723,10 @@ caller-aware `begin`/`finish` imports. Variable-length results are retained in
 a bounded, caller-scoped pending table and copied into guest memory exactly
 once. Both linked binaries are decoded and checked for the exact function
 signatures and wasm32 memory contract. Kotlin 2.5's `wasmJs` loader supplies
-`intrinsics.memory`, while `wasmWasi` exports `memory`. The JVM and Native
-compatibility tests instantiate and execute the `wasmWasi` binary. The compiler gate
-builds the same pinned corpus with the catalog Kotlin version and the
-previous stable release line, in both legacy and standardized
-exception-handling modes. Every row exercises WASI
-hello-world/stdlib behavior, a JSON round-trip, exception-heavy control flow,
-and the generated bindgen boundary; see
-[the compatibility guide](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md).
+`intrinsics.memory`, while `wasmWasi` exports `memory`. The
+[compiler tests](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md) exercise
+WASI, the Kotlin standard library, JSON round-trips, exception handling and
+calls in both directions across the generated bindings.
 
 Pending bindgen results are portable, bounded host-participant state. A
 snapshot taken between `begin` and `finish` records each opaque call id, its
@@ -774,10 +793,6 @@ file-system dependent. Reload consumers should verify the manifest size and
 SHA-256 and retry on a mismatch, since a later iteration can advance the
 resource while an earlier manifest is being consumed.
 
-The real compiler-output gate and its optional previous-stable artifact row are
-documented in
-[wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md).
-
 ## Security model
 
 kwasm treats guest bytes as untrusted and host code as trusted. Decoder,
@@ -804,19 +819,6 @@ that boundary, but they do not replace it.
 
 See [SECURITY.md](SECURITY.md) for the full threat model, reporting process,
 snapshot guidance, and version-support policy.
-
-## Conformance
-
-The [Core 3.0 report](wasm-tck/CORE-3.0.md) covers the pinned spec scripts,
-WASI Preview 1 fixtures, JVM WAT replay and Wasmtime comparisons, and
-byte-for-byte snapshot transfer across architectures. Each target runs the
-Core scripts with the default VM, unit-cost instruction stepping and
-deterministic arithmetic NaNs.
-
-Follow the [TCK instructions](wasm-tck/README.md) to reproduce the pinned
-runs. Without corpus paths, Gradle runs the repository fixtures only.
-The [compiler matrix](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md)
-separately tests Kotlin/Wasm programs built with both EH encodings.
 
 ## License
 
