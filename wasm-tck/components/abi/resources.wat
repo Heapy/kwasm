@@ -1,0 +1,27 @@
+(component
+  (core module $counter
+    (global $n (mut i32) (i32.const 0))
+    (func (export "count") (result i32) global.get $n)
+    (func (export "release") (param i32)
+      global.get $n local.get 0 i32.add global.set $n))
+  (core instance $c (instantiate $counter))
+  (type $item (resource (rep i32) (dtor (core func $c "release"))))
+  (export $public "item" (type $item))
+  (core func $new (canon resource.new $item))
+  (core func $rep (canon resource.rep $item))
+  (core func $drop (canon resource.drop $item))
+  (core module $m
+    (import "" "new" (func $new (param i32) (result i32)))
+    (import "" "drop" (func $drop (param i32)))
+    (import "" "rep" (func $rep (param i32) (result i32)))
+    (func (export "make") (param i32) (result i32) local.get 0 call $new)
+    (func (export "use") (param i32) (result i32)
+      local.get 0 call $rep local.get 0 call $drop)
+    (func (export "twice") (param i32)
+      local.get 0 call $drop local.get 0 call $drop))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "new" (func $new)) (export "drop" (func $drop)) (export "rep" (func $rep))))))
+  (func (export "make") (param "n" u32) (result (own $public)) (canon lift (core func $i "make")))
+  (func (export "use") (param "item" (own $public)) (result u32) (canon lift (core func $i "use")))
+  (func (export "twice") (param "item" (own $public)) (canon lift (core func $i "twice")))
+  (func (export "count") (result u32) (canon lift (core func $c "count"))))

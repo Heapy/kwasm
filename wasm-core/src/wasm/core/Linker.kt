@@ -94,14 +94,7 @@ public class Linker {
         }
         val exports = namespace ?: mutableMapOf()
         instance.module.exports.forEach { export ->
-            val value = when (val desc = export.desc) {
-                is ExportDesc.Function -> ExternalValue.Function(instance.functionAddress(desc.index))
-                is ExportDesc.Memory -> ExternalValue.Memory(instance.memories[desc.index])
-                is ExportDesc.Table -> ExternalValue.Table(instance.tables[desc.index])
-                is ExportDesc.Global -> ExternalValue.Global(instance.globals[desc.index])
-                is ExportDesc.Tag -> ExternalValue.Tag(instance.tags[desc.index])
-            }
-            exports[export.name] = value
+            exports[export.name] = instance.externalValue(export.desc)
         }
         definitions[module] = exports
     }
@@ -161,4 +154,14 @@ public class ExportedFunction internal constructor(
     public suspend fun invoke(
         arguments: List<Value> = emptyList(),
     ): List<Value> = instance.invokeFunction(functionIndex, arguments)
+}
+
+
+@InternalKwasmApi
+public fun Instance.externalValue(desc: ExportDesc): ExternalValue = when (desc) {
+    is ExportDesc.Function -> ExternalValue.Function(functionAddress(desc.index))
+    is ExportDesc.Memory -> ExternalValue.Memory(memories[desc.index])
+    is ExportDesc.Table -> ExternalValue.Table(tables[desc.index])
+    is ExportDesc.Global -> ExternalValue.Global(globals[desc.index])
+    is ExportDesc.Tag -> ExternalValue.Tag(tags[desc.index])
 }

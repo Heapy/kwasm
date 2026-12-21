@@ -94,7 +94,7 @@ internal fun requireArguments(
     }
 }
 
-private fun enrichTrap(store: Store, trap: WasmTrap): WasmTrap {
+internal fun enrichTrap(store: Store, trap: WasmTrap): WasmTrap {
     if (trap.guestStack.isNotEmpty()) return trap
     val frame = store.stack.frames.lastOrNull()
     return ExecutionTrap(

@@ -97,9 +97,27 @@ public class Store(
     private var capturing: Instance? = null
     private var stateRevision: Long = 0
 
+    internal var guestExecution: GuestExecution? = null
+    internal var componentGraph = false
     internal val code = ExecutionCode()
     internal var stack = ExecutionStack(config.limits, code)
         private set
+
+    internal class ParkedStack(
+        val stack: ExecutionStack,
+        val pending: RuntimePendingImportSnapshot?,
+        val owner: Instance?,
+        val status: StoreStatus,
+    )
+
+    internal fun switchStack(next: ParkedStack): ParkedStack {
+        val old = ParkedStack(stack, currentPendingImport, pendingImportOwner, statusState.value)
+        stack = next.stack
+        currentPendingImport = next.pending
+        pendingImportOwner = next.owner
+        statusState.value = next.status
+        return old
+    }
 
     internal fun executionContext(callerContext: CoroutineContext): CoroutineContext {
         // A blocking bridge can lose the caller's context. Fail before it waits on its own segment.
@@ -206,6 +224,7 @@ public class Store(
             current = current.parent
         }
         if (replacing != null) return
+        guestExecution?.visitReferences(trace)
         stack.visitReferences(trace)
         currentPendingImport?.let { trace.values(it.arguments()) }
     }
@@ -666,6 +685,7 @@ public class Store(
             )
         }
         try {
+            if (componentGraph) throw SnapshotStateException("capture the entire component graph")
             val currentStatus = statusState.value
             if (!currentStatus.acceptsSnapshotCapture) {
                 throw SnapshotStateException(
