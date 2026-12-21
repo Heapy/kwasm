@@ -44,10 +44,35 @@ class SchedulerTest {
             assertFalse(i.requestCancellation())
             val task = async { runCatching { i.call("cancel") }.exceptionOrNull() }
             while (!i.requestCancellation()) yield()
+            assertFalse(i.requestCancellation())
             assertIs<ComponentCancelled>(task.await())
             assertFalse(i.store.poisoned)
             i.close()
             i.store.cancel()
+        }
+    }
+
+    @Test
+    fun hostFuturesAndSuspendedImportsShareACapacityBound() = runBlocking {
+        val module = Component.decode(fixture("threads"), ComponentLimits(maxTasks = 1))
+        val instance = ComponentLinker().instantiate(module)
+        try {
+            instance.runtime.execute {
+                val release = CompletableDeferred<Unit>()
+                val first = componentFuture { release.await() }
+                assertFailsWith<ComponentTrap> { componentFuture { Unit } }
+                assertFailsWith<ComponentTrap> { instance.runtime.scheduler.hostCall({ Unit }) {} }
+                release.complete(Unit)
+                first.await()
+                assertEquals(42, componentFuture { 42 }.await())
+                val cancelled = componentFuture { awaitCancellation() }
+                cancelled.drop()
+                assertFailsWith<CancellationException> { cancelled.await() }
+                assertEquals(43, componentFuture { 43 }.await())
+            }
+        } finally {
+            instance.close()
+            instance.store.cancel()
         }
     }
 

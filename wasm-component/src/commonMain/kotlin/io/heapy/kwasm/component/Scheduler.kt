@@ -7,6 +7,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
 
 internal fun i32(n: Int): List<Value> = listOf(Value.I32(n))
 
@@ -14,7 +15,9 @@ internal fun i32(n: Int): List<Value> = listOf(Value.I32(n))
 internal class Scheduler(val runtime: ComponentRuntime) {
     private val signals = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     val lifetime by lazy { SupervisorJob(runtime.store.job) }
-    private val root = MutableStateFlow<ComponentTask?>(null)
+    private val capacity = Semaphore(runtime.limits.maxTasks)
+    private class Awaiting(val task: ComponentTask, val cancellationSent: Boolean)
+    private val root = MutableStateFlow<Awaiting?>(null)
     val threads = mutableListOf<GuestThread>()
     var preferred: GuestThread? = null
     private val queued = MutableStateFlow(0)
@@ -24,24 +27,37 @@ internal class Scheduler(val runtime: ComponentRuntime) {
     var restored: ComponentTask? = null
     val suspendedRoot: ComponentTask?
         get() {
-            if (runtime.executing && (!parked || current != null || root.value == null) ||
+            val waiting = root.value
+            if (runtime.executing && (!parked || current != null || waiting == null) ||
+                waiting != null && waiting.cancellationSent && !waiting.task.cancelling ||
                 queued.value != 0 || preferred != null
             ) invalidState("component scheduler is not at a stable wait")
-            return restored ?: root.value
+            return restored ?: waiting?.task
         }
     var current: GuestThread? = null
         private set
     val thread get() = current ?: trap("no running component thread")
+
+    /** Bound every live host coroutine, including producers behind guest-owned futures. */
+    suspend fun <T> startHost(action: suspend () -> T): Deferred<T> {
+        if (!capacity.tryAcquire()) trap("too many asynchronous host operations")
+        // Retain the store's segment interceptor. Only the owner applies results.
+        val work = try {
+            CoroutineScope(currentCoroutineContext() + lifetime).async(start = CoroutineStart.UNDISPATCHED) { action() }
+        } catch (failure: Throwable) {
+            capacity.release()
+            throw failure
+        }
+        work.invokeOnCompletion { capacity.release() }
+        return work
+    }
 
     suspend fun <T> hostCall(
         action: suspend () -> T,
         complete: suspend (Result<T>) -> Unit,
     ): Job? {
         if (jobs >= runtime.limits.maxTasks) trap("too many asynchronous host operations")
-        // Retain the store's segment interceptor. A suspended host function may
-        // finish on a different dispatcher, but cannot re-enter the interpreter.
-        val scope = CoroutineScope(currentCoroutineContext() + lifetime)
-        val work = scope.async(start = CoroutineStart.UNDISPATCHED) { action() }
+        val work = startHost(action)
         suspend fun deliver() {
             val result = try {
                 Result.success(work.await())
@@ -192,7 +208,7 @@ internal class Scheduler(val runtime: ComponentRuntime) {
     }
 
     private suspend fun await(task: ComponentTask, outer: Boolean): Any? {
-        if (outer && !task.resolved) root.value = task
+        if (outer && !task.resolved) root.value = Awaiting(task, task.cancelling)
         try {
             drive { task.resolved }
             return task.result ?: throw ComponentCancelled()
@@ -202,7 +218,9 @@ internal class Scheduler(val runtime: ComponentRuntime) {
     }
 
     fun requestCancellation(): Boolean {
-        val task = root.value ?: return false
+        val waiting = root.value ?: return false
+        val task = waiting.task
+        if (waiting.cancellationSent || !root.compareAndSet(waiting, Awaiting(task, true))) return false
         return enqueue {
             if (!task.resolved && !task.cancelling) task.requestCancel()
         }

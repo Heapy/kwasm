@@ -17,8 +17,8 @@ internal class ComponentContext(val scheduler: Scheduler) : AbstractCoroutineCon
 public suspend fun componentFuture(block: suspend () -> Any?): ComponentFuture {
     val context = currentCoroutineContext()
     val scheduler = context[ComponentContext]?.scheduler
-    val scope = CoroutineScope(if (scheduler == null) context else context + scheduler.lifetime)
-    val deferred = scope.async(start = CoroutineStart.UNDISPATCHED) { block() }
+    val deferred = scheduler?.startHost(block)
+        ?: CoroutineScope(context).async(start = CoroutineStart.UNDISPATCHED) { block() }
     return object : ComponentFuture {
         override suspend fun await(): Any? = deferred.await()
         override suspend fun drop() { deferred.cancel() }
