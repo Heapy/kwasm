@@ -24,14 +24,30 @@ internal fun guestBody(stream: ComponentStream?, trailers: ComponentFuture) = Wa
     },
 )
 
+/** Child handles must be dropped before their parent is transferred or dropped. */
+internal open class HttpParent : ComponentResource {
+    private var children = 0
+
+    fun child(): () -> Unit {
+        children++
+        return { children-- }
+    }
+
+    fun checkChildren() {
+        if (children != 0) throw ComponentTrap("HTTP resource still has children")
+    }
+
+    override suspend fun drop() { checkChildren() }
+}
+
 internal class HttpMessage(
     private val http: WasiHttp,
     val headers: HttpFields,
     private val request: Boolean,
     private val source: WasiHttpBody,
-    val timeouts: HttpOptions? = null,
+    private val timeouts: WasiHttpOptions? = null,
     val head: HttpHead = HttpHead(),
-) : ComponentResource {
+) : HttpParent() {
     private val sent = CompletableDeferred<ComponentVariant>()
     private var moved = false
 
@@ -43,9 +59,11 @@ internal class HttpMessage(
         if (!moved) {
             moved = true
             sent.complete(err(ComponentVariant("connection-terminated")))
-            source.close()
+            try { checkChildren() } finally { source.close() }
         }
     }
+
+    fun optionsView(): HttpOptions? = timeouts?.let { HttpOptions(it, frozen = true, release = child()) }
 
     private fun sizeError(): Nothing = httpFailure(
         if (request) "HTTP-request-body-size" else "HTTP-response-body-size", option(http.maxBodyBytes.toLong()),
@@ -154,8 +172,9 @@ internal class HttpMessage(
     }
 
     fun request(): WasiHttpRequest {
+        checkChildren()
         head.checkTarget()
-        return WasiHttpRequest(head.method, head.path, head.scheme, head.authority, headers.list(), takeBody(), timeouts?.values)
+        return WasiHttpRequest(head.method, head.path, head.scheme, head.authority, headers.list(), takeBody(), timeouts)
     }
 
     fun response(): WasiHttpResponse = WasiHttpResponse(head.status, headers.list(), takeBody())
@@ -164,7 +183,7 @@ internal class HttpMessage(
 internal fun WasiHttp.incoming(req: WasiHttpRequest): HttpMessage {
     val head = HttpHead().also { it.load(req) }
     val fields = HttpFields(this).loadHost(req.headers, request = true)
-    return HttpMessage(this, fields, true, req.body, req.options?.let(::HttpOptions), head)
+    return HttpMessage(this, fields, true, req.body, req.options, head)
 }
 
 internal fun WasiHttp.reply(response: WasiHttpResponse): HttpMessage {

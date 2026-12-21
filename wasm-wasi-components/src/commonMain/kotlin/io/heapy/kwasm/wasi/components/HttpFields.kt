@@ -86,8 +86,14 @@ internal class HttpFields(
 internal class HttpOptions(
     var values: WasiHttpOptions = WasiHttpOptions(),
     private val frozen: Boolean = false,
+    private var release: (() -> Unit)? = null,
 ) : ComponentResource {
-    fun copy(frozen: Boolean = false) = HttpOptions(values, frozen)
+    fun copy() = HttpOptions(values)
+
+    override suspend fun drop() {
+        release?.invoke()
+        release = null
+    }
 
     fun set(value: WasiHttpOptions, preview2: Boolean = false): ComponentVariant {
         if (frozen) return if (preview2) err() else err(ComponentVariant("immutable"))

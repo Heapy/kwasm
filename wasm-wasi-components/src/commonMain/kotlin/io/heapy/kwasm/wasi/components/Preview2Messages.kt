@@ -6,22 +6,6 @@ import io.heapy.kwasm.wasi.WasiOutput
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 
-/** Preview 2 child handles prevent drop or transfer of their parent. */
-internal open class HttpParent : ComponentResource {
-    private var children = 0
-
-    fun child(): () -> Unit {
-        children++
-        return { children-- }
-    }
-
-    fun checkChildren() {
-        if (children != 0) throw ComponentTrap("HTTP resource still has children")
-    }
-
-    override suspend fun drop() { checkChildren() }
-}
-
 internal class Incoming(val message: HttpMessage) : HttpParent() {
     private var consumed = false
 
@@ -148,7 +132,7 @@ internal class Outgoing(
         checkChildren()
         if (moved) throw ComponentTrap("HTTP message already consumed")
         moved = true
-        return HttpMessage(http, headers, request, body?.reader() ?: WasiHttpBody(), options, head)
+        return HttpMessage(http, headers, request, body?.reader() ?: WasiHttpBody(), options?.values, head)
     }
 
     override suspend fun drop() {

@@ -31,10 +31,13 @@ internal fun Host.preview3Http(b: WasiBindings) {
         requestOptionsSetBetweenBytesTimeout { o, t -> o.options.set(o.options.values.copy(betweenBytes = t.duration())) }
 
         requestNew { h, contents, trailers, options ->
-            HttpMessage(http, h.fields, true, guestBody(contents.value as? ComponentStream, trailers),
-                options.value as? HttpOptions).pair()
+            val timeouts = options.value as? HttpOptions
+            try {
+                HttpMessage(http, h.fields, true, guestBody(contents.value as? ComponentStream, trailers),
+                    timeouts?.values).pair()
+            } finally { timeouts?.drop() }
         }
-        requestGetOptions { option(it.message.timeouts?.copy(frozen = true)) }
+        requestGetOptions { option(it.message.optionsView()) }
         requestGetHeaders { it.message.headers.copy(frozen = true) }
         requestGetMethod { methodValue(it.message.head.method) }
         requestGetPathWithQuery { option(it.message.head.path) }

@@ -138,6 +138,48 @@ class HttpTest {
     }
 
     @Test
+    fun requestOptionsAreChildrenUntilDroppedButCopiesAndConsumedViewsRemainValid() = runBlocking {
+        val http = WasiHttp()
+        val bindings = WasiComponents(http = http).bindings()
+        suspend fun options(request: HttpMessage): HttpOptions {
+            val get = bindings.member("http/types", "[method]request.get-options", "0.3.3")
+            return (get.call(listOf(request)) as ComponentVariant).value as HttpOptions
+        }
+        var released = 0
+        fun request() = http.incoming(WasiHttpRequest(
+            body = WasiHttpBody(release = { released++ }),
+            options = WasiHttpOptions(connect = 5uL),
+        ))
+        val first = request()
+        val view = options(first)
+        val clone = view.copy()
+        assertEquals(err(ComponentVariant("immutable")), view.set(WasiHttpOptions()))
+        assertFailsWith<ComponentTrap> { first.request() }
+        view.drop()
+        first.request().body.close()
+        assertEquals(5uL, clone.values.connect)
+        assertEquals(ok(), clone.set(WasiHttpOptions()))
+        clone.drop()
+
+        val second = request()
+        val child = options(second)
+        assertFailsWith<ComponentTrap> { second.drop() }
+        child.drop()
+        assertEquals(2, released)
+
+        val third = request()
+        val live = options(third)
+        val (stream, trailers) = third.consumeBody(object : ComponentFuture {
+            override suspend fun await(): Any? = ok()
+        })
+        assertEquals(5uL, live.values.connect)
+        live.drop()
+        (stream as ComponentStream).drop()
+        (trailers as ComponentFuture).drop()
+        assertEquals(3, released)
+    }
+
+    @Test
     fun fieldUpdatesAreAtomicBoundedAndPreserveWireOrder() {
         val fields = HttpFields(WasiHttp(maxHeaderBytes = 16))
         val bytes = byteArrayOf(42)
