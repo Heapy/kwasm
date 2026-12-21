@@ -1,7 +1,9 @@
 package io.heapy.kwasm.wasi.components
 
+import io.heapy.kwasm.component.ComponentTrap
 import io.heapy.kwasm.component.transferTo
 import io.heapy.kwasm.wasi.WasiProcessExit
+import io.heapy.kwasm.wasi.WasiRandom
 
 internal fun Host.preview3(b: WasiBindings) {
     preview3Files(b)
@@ -38,12 +40,19 @@ internal fun Host.preview3(b: WasiBindings) {
         getResolution { resolution(0).toLong() }
     }
     P3RandomRandom(b).apply {
-        getRandomBytes { bytes(it) }
+        getRandomBytes { randomChunk(it, config.random) }
         getRandomU64 { word() }
     }
     P3RandomInsecure(b).apply {
-        getInsecureRandomBytes { bytes(it, services.insecureRandom) }
+        getInsecureRandomBytes { randomChunk(it, services.insecureRandom) }
         getInsecureRandomU64 { word(services.insecureRandom) }
     }
     P3RandomInsecureSeed(b).getInsecureSeed { seed() }
+}
+
+// WASI 0.3 takes an unsigned upper bound. WASI 0.2 requires the exact byte count.
+private suspend fun Host.randomChunk(maximum: Long, source: WasiRandom): ByteArray {
+    if (maximum == 0L) return byteArrayOf()
+    if (transferLimit == 0) throw ComponentTrap("random byte transfers disabled")
+    return bytes(minOf(maximum.toULong(), transferLimit.toULong(), 65536uL).toLong(), source)
 }

@@ -50,6 +50,38 @@ class Preview3Test {
     }
 
     @Test
+    fun randomByteRequestsUseUnsignedShortReadsOnlyForPreview3() = runBlocking {
+        var calls = 0
+        fun source(value: Byte) = WasiRandom {
+            calls++
+            assertTrue(it.isNotEmpty())
+            it.fill(value)
+        }
+        val host = WasiComponents(
+            WasiConfig(limits = WasiLimits(maxTransferBytes = 17), random = source(3)),
+            insecureRandom = source(9),
+        )
+        val bindings = host.bindings()
+        for ((id, method, value) in listOf(
+            Triple("random/random", "get-random-bytes", 3),
+            Triple("random/insecure", "get-insecure-random-bytes", 9),
+        )) {
+            val current = bindings.member(id, method, "0.3.3")
+            for (limit in listOf(-1L, Long.MIN_VALUE, 18L, 17L, 1L, 0L)) {
+                val data = current.call(listOf(limit)) as ByteArray
+                assertContentEquals(ByteArray(minOf(limit.toULong(), 17uL).toInt()) { value.toByte() }, data)
+            }
+            assertFailsWith<ComponentTrap> { bindings.member(id, method).call(listOf(18L)) }
+        }
+        assertEquals(10, calls)
+        val zero = WasiComponents(WasiConfig(limits = WasiLimits(maxTransferBytes = 0))).bindings()
+            .member("random/random", "get-random-bytes", "0.3.3")
+        assertContentEquals(byteArrayOf(), zero.call(listOf(0L)) as ByteArray)
+        assertFailsWith<ComponentTrap> { zero.call(listOf(1L)) }
+        Unit
+    }
+
+    @Test
     fun independentRandomSourcesSeedAndControlledTimer() = runBlocking {
         val host = Host(WasiComponents(
             WasiConfig(clock = FixedWasiClock(999u, 42u), random = WasiRandom { it.fill(10) }),
