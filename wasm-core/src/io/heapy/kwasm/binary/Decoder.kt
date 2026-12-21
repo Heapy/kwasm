@@ -325,6 +325,38 @@ public class ModuleDecoder(
         return GlobalType(type, decoded)
     }
 
+    /** Component module types embed the same type grammar as a Core section. */
+    public fun readComponentGroup(maximum: Int): List<DefinedType> {
+        val n = if (reader.peekByte().toInt() == 0x4e) {
+            reader.readByte()
+            reader.readSize("recursive group size", minOf(maximum, reader.remaining))
+        } else 1
+        checkDeclaredLimit("types", n.toLong(), validationLimits.maxTypes, "component")
+        return List(n) { readSubType(reader) }
+    }
+
+    public fun readExternalType(r: ByteReader = reader): ImportDesc {
+        val kind = r.readByte().toInt() and 0xFF
+        return when (kind) {
+            0x00 -> ImportDesc.Function(readIndex(r))
+            0x01 -> ImportDesc.Table(TableType(readRefType(r), readLimits(r)))
+            0x02 -> ImportDesc.Memory(MemoryType(readLimits(r)))
+            0x03 -> ImportDesc.Global(readGlobalType(r))
+            0x04 -> {
+                val attributeOffset = r.absolutePosition
+                val attribute = r.readByte().toInt() and 0xFF
+                if (attribute != 0) {
+                    throw WasmDecodeException(
+                        "malformed tag attribute $attribute; expected zero",
+                        attributeOffset,
+                    )
+                }
+                ImportDesc.Tag(readIndex(r), attribute)
+            }
+            else -> r.fail("invalid import kind $kind")
+        }
+    }
+
     private fun decodeImportSection(module: ModuleBuilder, r: ByteReader) {
         val count = r.readSize("import count", r.remaining)
         var importedFunctions = 0L
@@ -332,25 +364,7 @@ public class ModuleDecoder(
         repeat(count) {
             val mod = r.readName()
             val field = r.readName()
-            val kind = r.readByte().toInt() and 0xFF
-            val desc = when (kind) {
-                0x00 -> ImportDesc.Function(readIndex(r))
-                0x01 -> ImportDesc.Table(TableType(readRefType(r), readLimits(r)))
-                0x02 -> ImportDesc.Memory(MemoryType(readLimits(r)))
-                0x03 -> ImportDesc.Global(readGlobalType(r))
-                0x04 -> {
-                    val attributeOffset = r.absolutePosition
-                    val attribute = r.readByte().toInt() and 0xFF
-                    if (attribute != 0) {
-                        throw WasmDecodeException(
-                            "malformed tag attribute $attribute; expected zero",
-                            attributeOffset,
-                        )
-                    }
-                    ImportDesc.Tag(readIndex(r), attribute)
-                }
-                else -> r.fail("invalid import kind $kind")
-            }
+            val desc = readExternalType(r)
             module.imports.add(Import(mod, field, desc))
             when (desc) {
                 is ImportDesc.Function -> {

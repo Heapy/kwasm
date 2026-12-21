@@ -62,7 +62,8 @@ internal fun Module.isValueSubtype(actual: ValType, expected: ValType): Boolean 
  * by a host has no enclosing declaration to supply a supertype chain.
  * Tag imports continue to require equivalence in both directions.
  */
-internal fun functionTypeMatches(
+@io.heapy.kwasm.InternalKwasmApi
+public fun functionTypeMatches(
     actualModule: Module?,
     actual: FuncType,
     expectedModule: Module,
@@ -89,21 +90,24 @@ internal fun functionTypeMatches(
  * whole recursion group. References inside it use relative positions, while
  * references to earlier groups compare their definitions.
  */
-internal fun functionTypesEquivalent(
+@io.heapy.kwasm.InternalKwasmApi
+public fun functionTypesEquivalent(
     leftModule: Module?,
     left: FuncType,
     rightModule: Module?,
     right: FuncType,
 ): Boolean = CrossModuleTypeEquivalence(leftModule?.typeSpace, rightModule?.typeSpace).function(left, right)
 
-internal fun valueTypesEquivalent(
+@io.heapy.kwasm.InternalKwasmApi
+public fun valueTypesEquivalent(
     leftModule: Module?,
     left: ValType,
     rightModule: Module?,
     right: ValType,
 ): Boolean = CrossModuleTypeEquivalence(leftModule?.typeSpace, rightModule?.typeSpace).valueType(left, right)
 
-internal fun valueTypeSubtypeAcross(
+@io.heapy.kwasm.InternalKwasmApi
+public fun valueTypeSubtypeAcross(
     actualModule: Module?,
     actual: ValType,
     expectedModule: Module?,

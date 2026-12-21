@@ -207,8 +207,8 @@ public class ByteReader private constructor(
     }
 
     /** Read a length-prefixed UTF-8 name. */
-    public fun readName(): String {
-        val len = readSize("UTF-8 name length", remaining)
+    public fun readName(maximum: Int = remaining): String {
+        val len = readSize("UTF-8 name length", minOf(remaining, maximum))
         val index = take(len)
         return decodeUtf8Strict(storage, index, index + len, baseOffset - start)
     }
