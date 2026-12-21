@@ -68,6 +68,27 @@ class FilesystemTest {
     }
 
     @Test
+    fun syncIsANoOpForReadOnlyFilesEvenWithoutWriteOrSyncRights() = runBlocking {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("data", byteArrayOf(1))
+        val host = Host(WasiComponents(WasiConfig(
+            preopens = listOf(WasiPreopen(".", fs.root, rightsInheriting = WasiRights.FD_READ)),
+        )))
+        val parent = host.directories().single().first() as Descriptor
+        val file = host.open(parent, emptySet(), "data", emptySet(), setOf("read"))
+        val bindings = WasiBindings().also { host.preview3Files(it) }
+        try {
+            for (method in listOf("sync", "sync-data")) {
+                val sync = bindings.member("filesystem/types", "[method]descriptor.$method", "0.3.3")
+                assertEquals(ok(), sync.call(listOf(file)))
+            }
+        } finally {
+            file.drop()
+            parent.drop()
+        }
+    }
+
+    @Test
     fun partialWriteAndCancellationReleaseTheRetainedFile() = runBlocking {
         withTimeout(5_000) {
             var closed = 0

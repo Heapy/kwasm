@@ -31,8 +31,8 @@ internal fun Host.preview3Files(b: WasiBindings) {
             if (offset < 0 || length < 0 || offset > Long.MAX_VALUE - length) fsError(WasiErrno.FBIG)
             d.fd.regular(WasiRights.FD_ADVISE).advise(offset, length, adviceCodes.indexOf(advice))
         } }
-        descriptorSync { d -> fileOp { d.fd.regular(WasiRights.FD_SYNC).sync(false) } }
-        descriptorSyncData { d -> fileOp { d.fd.regular(WasiRights.FD_DATASYNC).sync(true) } }
+        descriptorSync { d -> fileOp { d.fd.sync(dataOnly = false) } }
+        descriptorSyncData { d -> fileOp { d.fd.sync(dataOnly = true) } }
         descriptorSetSize { d, size -> fileOp {
             if (size < 0) fsError(WasiErrno.FBIG)
             if ("write" !in d.fd.flags) fsError(WasiErrno.BADF)

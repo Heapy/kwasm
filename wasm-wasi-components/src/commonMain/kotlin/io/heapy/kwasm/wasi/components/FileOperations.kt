@@ -114,6 +114,11 @@ internal fun WasiFileStat.metadata(): ComponentRecord {
     return ComponentRecord("lower" to low.toLong(), "upper" to high.toLong())
 }
 
+internal suspend fun Descriptor.sync(dataOnly: Boolean) {
+    if ("write" !in flags) return
+    regular(if (dataOnly) WasiRights.FD_DATASYNC else WasiRights.FD_SYNC).sync(dataOnly)
+}
+
 internal suspend fun Descriptor.sameFile(other: Descriptor): Boolean {
     if (this === other || directory != null && directory === other.directory || file != null && file === other.file) return true
     return try {
