@@ -59,6 +59,41 @@ class HttpTest {
     }
 
     @Test
+    fun hostOperationLimitUnwindsTransferredStreamsAndBodies() = runBlocking {
+        withTimeout(5_000) {
+            val releases = mutableListOf<String>()
+            val client = WasiHttpHandler {
+                // The client call itself holds the only permit. No producer can start.
+                val host = Host(WasiComponents())
+                val source = object : ComponentStream {
+                    override suspend fun read(maxElements: Int) = fail("rejected producer ran")
+                    override suspend fun drop() { releases.add("stream") }
+                }
+                val descriptor = Descriptor(InMemoryFileSystem().root, null, 0uL, 0uL, emptySet()) {
+                    releases.add("descriptor")
+                }
+                assertFailsWith<ComponentTrap> { host.fileOutput(descriptor, source, 0) }
+                descriptor.drop()
+                val message = WasiHttp().reply(WasiHttpResponse(body = WasiHttpBody(release = { releases.add("body") })))
+                val receiver = object : ComponentFuture {
+                    override suspend fun await() = fail("rejected receiver ran")
+                    override suspend fun drop() { releases.add("receiver") }
+                }
+                assertFailsWith<ComponentTrap> { message.consumeBody(receiver) }
+                val incoming = IncomingBody(WasiHttpBody(release = { releases.add("incoming") }))
+                assertFailsWith<ComponentTrap> { incoming.finish(WasiHttp()) }
+                WasiHttpResponse()
+            }
+            val component = Component.decode(middlewareFixture(), ComponentLimits(maxTasks = 1))
+            val service = WasiComponents(http = WasiHttp(client = client)).httpService(component)
+            try {
+                service.handle(WasiHttpRequest("POST")).body.close()
+            } finally { service.close() }
+            assertEquals(listOf("stream", "descriptor", "receiver", "body", "incoming"), releases)
+        }
+    }
+
+    @Test
     fun trailerFailureReachesBothSidesAndCannotPrecedeEof() = runBlocking {
         withTimeout(5000) {
             val failure = ComponentVariant("HTTP-protocol-error")
@@ -80,6 +115,25 @@ class HttpTest {
             assertNull(reader.read(1))
             assertEquals(err(failure), tail.await())
             assertEquals(err(failure), tx.await())
+        }
+    }
+
+    @Test
+    fun droppingTrailersFirstLetsTheStreamRunToEofAndReleasesItOnce() = runBlocking {
+        withTimeout(5_000) {
+            var releases = 0
+            val body = WasiHttpBody(ByteArrayWasiInput(byteArrayOf(42)), release = { releases++ })
+            val message = WasiHttp().reply(WasiHttpResponse(body = body))
+            val (stream, trailers) = message.consumeBody(object : ComponentFuture {
+                override suspend fun await(): Any? = ok()
+            })
+            (trailers as ComponentFuture).drop()
+            assertEquals(0, releases)
+            val reader = stream as ComponentStream
+            assertEquals(listOf<Any?>(42), reader.read(1))
+            assertNull(reader.read(1))
+            reader.drop()
+            assertEquals(1, releases)
         }
     }
 

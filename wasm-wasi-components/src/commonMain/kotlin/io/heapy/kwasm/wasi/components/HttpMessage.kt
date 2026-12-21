@@ -106,13 +106,16 @@ internal class HttpMessage(
             drop()
             WasiHttpBody()
         }
-        componentFuture {
+        ownedFuture(onRejected = {
+            try { receiver.drop() } finally { body.close() }
+        }) {
             try {
                 val status = receiver.await() as ComponentVariant
                 if (status.case == "ok") delivered.await()
                 sent.complete(status)
             } finally { receiver.drop() }
         }
+        var trailersDropped = false
         val stream = object : ComponentStream {
             override suspend fun read(maxElements: Int): List<Any?>? {
                 if (ended.isCompleted) return null
@@ -124,6 +127,7 @@ internal class HttpMessage(
                     error = e.httpError()
                 }
                 ended.complete(Unit)
+                if (trailersDropped) body.close()
                 return null
             }
             override suspend fun drop() {
@@ -134,7 +138,6 @@ internal class HttpMessage(
             }
         }
         val trailers = object : ComponentFuture {
-            private var dropped = false
             override suspend fun await(): Any? {
                 ended.await()
                 error?.let { return err(it) }
@@ -143,11 +146,8 @@ internal class HttpMessage(
                 } catch (e: Exception) { err(e.httpError()) }
             }
             override suspend fun drop() {
-                if (dropped) return
-                dropped = true
-                if (ended.isCompleted) body.close() else componentFuture {
-                    try { ended.await() } finally { body.close() }
-                }
+                trailersDropped = true
+                if (ended.isCompleted) body.close()
             }
         }
         return listOf(stream, trailers)

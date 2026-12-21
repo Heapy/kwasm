@@ -4,6 +4,8 @@ import io.heapy.kwasm.component.*
 import io.heapy.kwasm.wasi.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 internal fun ByteArray.elements(): List<Any?> = ByteElements(this)
 internal fun List<Any?>.bytes(): ByteArray =
@@ -55,31 +57,47 @@ internal fun Host.readBytes(
     if (bytes.isEmpty()) null else bytes.elements()
 }.pair()
 
+/** Ownership has already crossed the ABI when the scheduler checks the host task limit. */
+internal suspend fun ownedFuture(
+    onRejected: suspend () -> Unit,
+    block: suspend () -> Any?,
+): ComponentFuture = try {
+    componentFuture(block)
+} catch (failure: Throwable) {
+    try {
+        withContext(NonCancellable) { onRejected() }
+    } catch (cleanup: Throwable) {
+        failure.addSuppressed(cleanup)
+    }
+    throw failure
+}
+
 internal suspend fun Host.writeBytes(
     source: ComponentStream,
     target: WasiOutput,
     failure: (Exception) -> ComponentVariant,
     release: suspend () -> Unit = {},
-): ComponentFuture = componentFuture {
-    try {
-        val maximum = minOf(transferLimit, 65536)
-        if (maximum == 0) throw WasiFileSystemException(WasiErrno.TOOBIG)
-        source.consume(maximum) { next ->
-            if (next.size !in 1..maximum) throw ComponentTrap("invalid stream chunk")
-            target.writeAll(next.bytes())
-        }
-        ok()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (trap: ComponentTrap) {
-        throw trap
-    } catch (error: Exception) {
-        failure(error)
-    } finally {
+): ComponentFuture {
+    suspend fun close() {
+        try { source.drop() } finally { release() }
+    }
+    return ownedFuture(::close) {
         try {
-            source.drop()
+            val maximum = minOf(transferLimit, 65536)
+            if (maximum == 0) throw WasiFileSystemException(WasiErrno.TOOBIG)
+            source.consume(maximum) { next ->
+                if (next.size !in 1..maximum) throw ComponentTrap("invalid stream chunk")
+                target.writeAll(next.bytes())
+            }
+            ok()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (trap: ComponentTrap) {
+            throw trap
+        } catch (error: Exception) {
+            failure(error)
         } finally {
-            release()
+            withContext(NonCancellable) { close() }
         }
     }
 }

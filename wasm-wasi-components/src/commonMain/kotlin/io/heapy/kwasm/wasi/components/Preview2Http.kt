@@ -19,7 +19,7 @@ internal fun Host.preview2Http(b: WasiBindings) {
     }
     P2HttpOutgoingHandler(b).handle { request, options ->
         val message = request.outgoing.move(options.value as? HttpOptions)
-        ok(HttpFuture().start {
+        ok(HttpFuture().start(message::drop) {
             val result = http.dispatch(message, http.client)
             if (result.case == "ok") ok(Incoming(result.value as HttpMessage)) else result
         })

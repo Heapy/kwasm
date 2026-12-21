@@ -50,7 +50,7 @@ internal class IncomingBody(val body: WasiHttpBody) : HttpParent() {
     suspend fun finish(http: WasiHttp): HttpFuture {
         checkChildren()
         moved = true
-        return HttpFuture().start {
+        return HttpFuture().start(body::close) {
             try {
                 while (body.read(65536).isNotEmpty()) { /* Drain abandoned contents before trailers. */ }
                 val fields = body.trailers()?.let { HttpFields(http).loadHost(it, request = false, trailers = true) }
@@ -71,8 +71,11 @@ internal class HttpFuture : HttpParent() {
     private var taken = false
     private lateinit var work: ComponentFuture
 
-    suspend fun start(block: suspend HttpFuture.() -> ComponentVariant): HttpFuture = apply {
-        work = componentFuture {
+    suspend fun start(
+        onRejected: suspend () -> Unit,
+        block: suspend HttpFuture.() -> ComponentVariant,
+    ): HttpFuture = apply {
+        work = ownedFuture(onRejected) {
             try {
                 value = try { block() } catch (e: Exception) { err(e.httpError()) }
                 signal.complete(Unit)
