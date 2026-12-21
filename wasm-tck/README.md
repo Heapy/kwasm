@@ -1,7 +1,8 @@
 # kwasm TCK harness
 
-See the [Core 3.0 report](CORE-3.0.md) for a verified revision and per-target
-results. Upstream tests are fetched separately.
+The [Core and WASI results](components/RESULTS.md) cover one revision on
+five hosts. The [Core 3.0 report](CORE-3.0.md) details opcode coverage and
+semantic checks. Upstream tests are fetched separately.
 
 ## Reproduce the pinned run
 

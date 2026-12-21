@@ -77,14 +77,18 @@ share these host targets. `:bindgen-api` and
 
 ### Conformance
 
-The [pinned Core 3.0 suite](wasm-tck/CORE-3.0.md#results) ran **65,199 commands**
-in three modes (default VM, single-stepping and canonical arithmetic NaNs)
-on five hosts. All 977,985 executions passed without exclusions. Each host
-also passed 72 separate WASI Preview 1 fixtures.
+The [five-host verification](wasm-tck/components/RESULTS.md#results) ran
+**65,199 Core commands** in each of three modes (default VM, single-stepping
+and canonical arithmetic NaNs). All 977,985 executions passed without
+exclusions. Each host also passed **123 WASI cases** covering 72 Preview 1
+fixtures, 3 WASI 0.2 entries and 48 WASI 0.3 entries.
+The report lists the [selected entries](wasm-tck/components/RESULTS.md#component-coverage)
+and [JVM and Native measurements](wasm-tck/components/RESULTS.md#host-costs).
 
-The five hosts produced [byte-identical snapshots](wasm-tck/CORE-3.0.md#transfer-evidence).
-For [portable recovery](#snapshots), use the same kwasm revision and module
-bytes, compatible limits and `StoreConfig(canonicalizeNaNs = true)`.
+All eight [snapshot fixtures](wasm-tck/components/RESULTS.md#transfer) matched
+byte for byte across the five hosts, including a component timer and a partial
+write. For [portable recovery](#snapshots), use the same kwasm revision and
+guest bytes, compatible limits and `StoreConfig(canonicalizeNaNs = true)`.
 Deterministic replay also requires deterministic host imports.
 
 See the [TCK instructions](wasm-tck/README.md) to reproduce the runs,

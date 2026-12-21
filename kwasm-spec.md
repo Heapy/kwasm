@@ -66,7 +66,7 @@ The [conformance report](wasm-tck/CORE-3.0.md) maps rules to implementation and 
 ### 3.3 Non-goals (v1)
 
 - Browser-engine delegation on JS targets (MAY come later as an internal backend, but feature parity — snapshots, fuel — requires the pure interpreter anyway).
-- Wasm threads and sockets-level WASI.
+- Parallel Wasm threads, shared memory and Preview 1 socket imports.
 - Being a general-purpose sandbox for hostile *host* code — the trust model is: host trusted, guest untrusted.
 
 ## 4. Architecture
@@ -170,7 +170,9 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[SNAP-6]` Performance target (SHOULD): snapshot encode throughput ≥ 1 GiB/s of linear memory on desktop-class hardware; memory overhead ≤ 1× captured state (streaming encode).
 
-### 5.6 WASI Preview 1 `[WASI]`
+### 5.6 WASI `[WASI]`
+
+#### Preview 1
 
 Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capability configuration follows the standard model: nothing is reachable unless preopened/granted.
 
@@ -184,9 +186,13 @@ Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capa
 
 `[WASI-5]` A snapshot MUST preserve the descriptor table, a pending close and completed vectors of a suspended read or write. Restore MUST validate the pending vector operation against the target binding and memory before committing host state. Resource hooks own replay of the in-flight host operation. See [WASI snapshots](wasm-wasi/README.md).
 
+#### Components
+
 `[WASI-6]` A component host MUST check the full interface name and member types before running guest initializers. A patch fallback requires a declared rule within one minor line. Mixed 0.2 and 0.3 imports MUST remain independent. Ambiguous command or HTTP exports require an explicit choice.
 
 `[WASI-7]` Preserve the direct Preview 1 path independently of the [component host](wasm-wasi-components/README.md). Check the [pinned manifests](wasm-tck/components/README.md), worlds and executed exports separately on each TCK target. A component snapshot MUST preserve the complete recoverable graph or reject capture.
+
+`[WASI-8]` Cooperative guest threads share one Store executor and fuel budget. The host MUST authorize socket and HTTP operations explicitly. Linking an interface alone grants no network access.
 
 ### 5.7 Toolchain: shared-interface bindgen `[BIND]`
 

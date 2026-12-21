@@ -1,5 +1,9 @@
 # kwasm WASI Preview 1
 
+Use this module for Core commands importing `wasi_snapshot_preview1`.
+For WASI 0.2 or 0.3 components, see the [component host](../wasm-wasi-components/README.md).
+Both paths use `WasiConfig` for arguments, streams, clocks and preopens.
+
 The module provides three explicit filesystem capabilities:
 
 - `InMemoryFileSystem` is available from `commonMain` and implements regular

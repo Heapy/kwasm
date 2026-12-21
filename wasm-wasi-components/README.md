@@ -67,7 +67,8 @@ exercises both paths using in-process handlers.
 
 ## Version and world coverage
 
-All rows share the [host matrix](../README.md#supported-targets). The
+See the [host matrix](../README.md#supported-targets) and
+[verification results](../wasm-tck/components/RESULTS.md). The
 [WIT inventory](../wasm-tck/components/stable.wit.txt) and
 [installed signatures test](src/jvmTest/kotlin/io/heapy/kwasm/wasi/components/StableWitTest.kt)
 cover all **25 interfaces, 66 types and 127 functions** of the stable 0.3.3
