@@ -1,0 +1,107 @@
+package io.heapy.kwasm.wasi.components
+
+import io.heapy.kwasm.Store
+import io.heapy.kwasm.component.*
+import io.heapy.kwasm.wasi.*
+import kotlinx.coroutines.delay
+
+public enum class WasiTerminal { Input, Output, Error }
+
+/** Capabilities and services granted to one graph of WASI components. */
+public class WasiComponents(
+    public val config: WasiConfig = WasiConfig(),
+    public val workingDirectory: String? = null,
+    public val terminals: Set<WasiTerminal> = emptySet(),
+    public val insecureRandom: WasiRandom = KotlinWasiRandom(),
+    public val sleep: suspend (ULong) -> Unit = { nanos ->
+        if (nanos != 0uL) delay(((nanos - 1uL) / 1_000_000uL + 1uL).toLong())
+    },
+    public val preview2: Boolean = true,
+    public val preview3: Boolean = false,
+) {
+    public fun linker(): ComponentLinker {
+        val bindings = WasiBindings()
+        val host = Host(this)
+        if (preview2) {
+            bindings.p2Types()
+            host.preview2(bindings)
+        }
+        if (preview3) {
+            bindings.p3Types()
+        }
+        return ComponentLinker().also { bindings.install(it) }
+    }
+
+    /** Ambiguous worlds require the exact declared export, including the patch. */
+    public suspend fun run(
+        component: Component,
+        entry: String? = null,
+        store: Store = Store(),
+    ): Int {
+        val commands = component.exports.filter { key ->
+            val name = component.exportName(key)?.implements ?: key
+            (preview2 && name in p2 || preview3 && name in p3) &&
+                component.exportSignature(key, "run") == if (name in p3) "async ()->result(_,_)" else "()->result(_,_)"
+        }
+        val export = entry ?: commands.singleOrNull()
+            ?: throw ComponentLinkException("expected one enabled wasi:cli/run export, found $commands")
+        if (export !in commands) throw ComponentLinkException("unavailable wasi:cli/run export '$export'")
+        return try {
+            val instance = linker().instantiate(component, store)
+            try {
+                when ((instance.call(export, "run") as ComponentVariant).case) {
+                    "ok" -> 0
+                    "err" -> 1
+                    else -> throw ComponentTrap("invalid command status")
+                }
+            } finally {
+                instance.close()
+            }
+        } catch (exit: WasiProcessExit) {
+            exit.exitCode.toInt()
+        }
+    }
+
+    private companion object {
+        val p2 = (0..12).map { "wasi:cli/run@0.2.$it" }.toSet()
+        val p3 = (0..3).map { "wasi:cli/run@0.3.$it" }.toSet()
+    }
+}
+
+internal class Host(val services: WasiComponents) {
+    val config = services.config
+    private var seed: List<Long>? = null
+    var descriptors = 0
+    val transferLimit = config.limits.maxTransferBytes
+
+    fun now(id: Int): ULong = config.clock.timeNanos(id, 1u) ?: throw ComponentTrap("clock $id unavailable")
+    fun resolution(id: Int): ULong = config.clock.resolutionNanos(id) ?: throw ComponentTrap("clock $id unavailable")
+
+    fun environment(): List<List<String>> = config.environment.map { listOf(it.key, it.value) }
+
+    fun terminal(which: WasiTerminal) = option(if (which in services.terminals) Terminal() else null)
+
+    suspend fun bytes(size: Long, source: WasiRandom = config.random): ByteArray {
+        if (size !in 0..transferLimit.toLong()) throw ComponentTrap("random request exceeds limit")
+        return ByteArray(size.toInt()).also { source.fill(it) }
+    }
+
+    suspend fun word(source: WasiRandom = config.random): Long {
+        val data = bytes(8, source)
+        return data.indices.fold(0L) { word, i -> word or ((data[i].toLong() and 255) shl (8 * i)) }
+    }
+
+    suspend fun seed(): List<Long> = seed ?: listOf(word(services.insecureRandom), word(services.insecureRandom))
+        .also { seed = it }
+}
+
+internal class Terminal : ComponentResource
+internal fun option(value: Any?): ComponentVariant =
+    if (value == null) ComponentVariant("none") else ComponentVariant("some", value)
+internal fun ok(value: Any? = Unit) = ComponentVariant("ok", value)
+internal fun err(value: Any? = Unit) = ComponentVariant("err", value)
+internal fun exit(status: ComponentVariant): Nothing = throw WasiProcessExit(if (status.case == "ok") 0u else 1u)
+internal fun time(nanos: ULong): ComponentRecord = ComponentRecord(
+    "seconds" to (nanos / 1_000_000_000uL).toLong(),
+    "nanoseconds" to (nanos % 1_000_000_000uL).toInt(),
+)

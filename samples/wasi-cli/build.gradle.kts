@@ -27,6 +27,7 @@ kotlin {
         nativeMain.dependencies {
             implementation(project(":core"))
             implementation(project(":wasi"))
+            implementation(project(":wasi-components"))
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.io.core)
         }
