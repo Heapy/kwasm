@@ -25,6 +25,7 @@ GUESTS = {
     "p2": "sum-p2.wasm",
     "stream": "cli-stdio-roundtrip.wasm",
     "http": "http-service-echo.wasm",
+    "http-large": "http-service-echo.wasm",
 }
 TARGETS = {("Darwin", "arm64"): "macosArm64", ("Linux", "x86_64"): "linuxX64"}
 JAVA = ["java", "-Xms64m", "-Xmx512m"]
@@ -119,7 +120,7 @@ def report(result):
             yield f"- {key} {metric} {mean:+.1f}% [{low:+.1f}%, {high:+.1f}%]"
     yield ""
     yield ("Cold includes process startup, decoding and exit. Warm commands reuse the decoded guest and "
-           "create fresh instances. HTTP reuses an instance for 4 KiB requests. Stream echoes 13 bytes to "
+           "create fresh instances. HTTP reuses an instance for 4 KiB and 262,145-byte requests. Stream echoes 13 bytes to "
            "stdout and stderr. RSS covers the process. Snapshots round-trip before command entry "
            "(Preview 1 paused at `_start`, components initialized before the call).")
 

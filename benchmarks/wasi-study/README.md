@@ -18,8 +18,9 @@ and `results.json` for hashes, process measurements and individual batches.
   I/O, decoding and exit. It leaves the OS page cache in its normal state.
 * Warm starts a separate process, drops four batches, then takes the median of
   seven batches. Commands instantiate a decoded guest per call. HTTP uses an
-  in-process handler with a 4096-byte echo body. The stream guest copies 13
-  bytes to two outputs, so this measures short operations, not bandwidth.
+  in-process handler with 4096-byte and 262,145-byte echo bodies. The larger
+  body spans four 64 KiB chunks and one final byte, with a different pattern
+  in each chunk. The CLI stream guest copies 13 bytes to two outputs.
 * Peak RSS comes from `wait4` on each process. Snapshot sizes are measured in
   separate processes, checking byte equality after restore and recapture.
   Preview 1 pauses on entry to `_start`. Components are idle after instantiation.
