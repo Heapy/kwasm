@@ -1,5 +1,6 @@
 package io.heapy.kwasm.wasi.components
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import io.heapy.kwasm.component.ComponentTrap
 import io.heapy.kwasm.component.ComponentVariant
 import io.heapy.kwasm.wasi.BufferWasiOutput
@@ -11,10 +12,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /** Dispatch is an explicit capability. A handler can be another component or a host transport. */
+@ExperimentalKwasmApi
 public fun interface WasiHttpHandler {
     public suspend fun handle(request: WasiHttpRequest): WasiHttpResponse
 }
 
+@ExperimentalKwasmApi
 public class WasiHttp(
     public val client: WasiHttpHandler? = null,
     public val next: WasiHttpHandler? = null,
@@ -25,15 +28,18 @@ public class WasiHttp(
     init { require(maxHeaderBytes >= 0 && maxBodyBytes >= 0) }
 }
 
+@ExperimentalKwasmApi
 public typealias WasiHttpFields = List<Pair<String, ByteArray>>
 
 /** Timeouts in nanoseconds, passed to the selected transport. */
+@ExperimentalKwasmApi
 public data class WasiHttpOptions(
     public val connect: ULong? = null,
     public val firstByte: ULong? = null,
     public val betweenBytes: ULong? = null,
 )
 
+@ExperimentalKwasmApi
 public class WasiHttpRequest(
     public val method: String = "GET",
     public val pathWithQuery: String? = "/",
@@ -44,12 +50,14 @@ public class WasiHttpRequest(
     public val options: WasiHttpOptions? = null,
 )
 
+@ExperimentalKwasmApi
 public class WasiHttpResponse(
     public val status: Int = 200,
     public val headers: WasiHttpFields = emptyList(),
     public val body: WasiHttpBody = WasiHttpBody(),
 )
 
+@ExperimentalKwasmApi
 public class WasiHttpException(public val error: ComponentVariant) : Exception(error.case)
 
 internal fun httpFailure(code: String, payload: Any? = Unit): Nothing =
@@ -62,6 +70,7 @@ internal fun Throwable.httpError(): ComponentVariant = when (this) {
 }
 
 /** A single reader owns both contents and trailers. Drain it or call [close] to abandon it. */
+@ExperimentalKwasmApi
 public class WasiHttpBody(
     private val source: WasiInput = ByteArrayWasiInput(ByteArray(0)),
     private val finish: suspend () -> WasiHttpFields? = { null },

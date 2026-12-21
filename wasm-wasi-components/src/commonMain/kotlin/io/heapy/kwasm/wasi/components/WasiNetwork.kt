@@ -1,12 +1,15 @@
 package io.heapy.kwasm.wasi.components
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import io.heapy.kwasm.component.ComponentRecord
 import io.heapy.kwasm.component.ComponentVariant
 import kotlinx.coroutines.withTimeoutOrNull
 
+@ExperimentalKwasmApi
 public enum class SocketUse { TcpBind, TcpConnect, TcpAccept, UdpBind, UdpSend, UdpReceive }
 
 /** Numeric IP address. IPv4 uses four octets and IPv6 uses eight 16-bit words. */
+@ExperimentalKwasmApi
 public data class WasiAddress(
     public val ip: List<Int>,
     public val port: Int = 0,
@@ -60,6 +63,7 @@ public data class WasiAddress(
  * [allow] can narrow it further. Set [localOnly] to false only with a suitable address policy.
  * The resolver receives an ASCII domain name and returns numeric addresses in preference order.
  */
+@ExperimentalKwasmApi
 public class WasiNetwork(
     public val localOnly: Boolean = true,
     public val allow: (SocketUse, WasiAddress) -> Boolean = { _, _ -> true },

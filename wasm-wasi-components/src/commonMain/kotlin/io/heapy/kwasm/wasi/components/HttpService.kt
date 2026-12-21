@@ -1,9 +1,11 @@
 package io.heapy.kwasm.wasi.components
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.component.*
 
 /** A service owns one instance. Close each response body before closing the service. */
+@ExperimentalKwasmApi
 public class WasiHttpService internal constructor(
     public val entry: String,
     private val instance: ComponentInstance,
@@ -36,6 +38,7 @@ public class WasiHttpService internal constructor(
 }
 
 /** Resolve the selected handler signature before starting any embedded module. */
+@ExperimentalKwasmApi
 public suspend fun WasiComponents.httpService(
     component: Component,
     entry: String? = null,

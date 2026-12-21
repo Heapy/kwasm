@@ -1,11 +1,13 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.ModuleFeatures
 import io.heapy.kwasm.binary.ModuleValidationLimits
 import io.heapy.kwasm.binary.WasmDecodeException
 
 /** The preamble identifies a layer. Interface versions are resolved independently at link time. */
+@ExperimentalKwasmApi
 public enum class WasmFormat {
     Core, Component;
 
@@ -27,6 +29,7 @@ public enum class WasmFormat {
 }
 
 /** Limits apply to the whole tree, including inline types and nested definitions. */
+@ExperimentalKwasmApi
 public data class ComponentLimits(
     public val maxBytes: Int = 256 * 1024 * 1024,
     public val maxDepth: Int = 64,
@@ -51,6 +54,7 @@ public data class ComponentLimits(
 }
 
 /** A validated component can be instantiated repeatedly with independent hosts. */
+@ExperimentalKwasmApi
 public class Component internal constructor(
     internal val plan: Plan,
     public val limits: ComponentLimits,

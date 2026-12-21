@@ -37,6 +37,7 @@ private fun ComponentRuntime.fingerprint(limits: SnapshotLimits): ByteArray {
 }
 
 /** Capture an idle graph or a scheduler parked on portable operations. The source stays live. */
+@ExperimentalKwasmApi
 public suspend fun ComponentInstance.captureSnapshot(
     hooks: HostSnapshotHooks? = null,
     limits: SnapshotLimits = SnapshotLimits(),
@@ -81,6 +82,7 @@ public suspend fun ComponentInstance.captureSnapshot(
 }
 
 /** Re-link in a private store. No initializer, guest code or external write may run during validation. */
+@ExperimentalKwasmApi
 public suspend fun ComponentLinker.restore(
     component: Component,
     bytes: ByteArray,

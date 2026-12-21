@@ -1,15 +1,18 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import io.heapy.kwasm.HostSnapshotHooks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 
 /** Host state for a suspended import. Resume must continue after the last committed effect. */
+@ExperimentalKwasmApi
 public interface ComponentOperation {
     public fun capture(): ByteArray
     public suspend fun resume(): Any?
 }
 
+@ExperimentalKwasmApi
 public interface ResumableComponentFunction : ComponentFunction {
     public fun begin(arguments: List<Any?>): ComponentOperation
     public fun restore(payload: ByteArray): ComponentOperation
@@ -17,12 +20,14 @@ public interface ResumableComponentFunction : ComponentFunction {
 }
 
 /** Restore must authorize the key and return an independently owned resource. */
+@ExperimentalKwasmApi
 public interface ComponentResourceHooks : HostSnapshotHooks {
     public fun externalize(type: String, resource: ComponentResource): ByteArray?
     public fun rehydrate(type: String, key: ByteArray): ComponentResource?
 }
 
 /** A prefix returned by write is durable. A suspended write has not committed any part of its input. */
+@ExperimentalKwasmApi
 public interface ComponentByteSink {
     public val id: String
     public val maximum: Int
@@ -31,6 +36,7 @@ public interface ComponentByteSink {
 }
 
 /** Use the scheduler's acknowledged byte transfer when the stream originates in the guest. */
+@ExperimentalKwasmApi
 public suspend fun ComponentStream.transferTo(sink: ComponentByteSink): ComponentFuture? {
     if (this !is StreamReader) return null
     if (pipe.wire.parts.single().kind != Kind.U8 || pipe.reader != null || pipe.transfer != null || pipe.readerClosed) {

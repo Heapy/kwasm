@@ -7,6 +7,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /** An instantiated graph is confined to its store. Host resources are scoped to this graph. */
+@ExperimentalKwasmApi
 public class ComponentInstance internal constructor(
     internal val runtime: ComponentRuntime,
     private val exports: Namespace,

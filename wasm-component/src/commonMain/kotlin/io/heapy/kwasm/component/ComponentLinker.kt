@@ -1,10 +1,12 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import io.heapy.kwasm.HostSnapshotParticipant
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.binary.Module
 
 /** Signatures use the normalized WIT syntax emitted by the binding generator. */
+@ExperimentalKwasmApi
 public class HostInterface {
     internal class Member(val signature: String, val call: ComponentFunction?)
     internal val fields = mutableMapOf<String, Member>()
@@ -27,6 +29,7 @@ public class HostInterface {
  * Resolve every host import and prepare the entire instantiation graph before the
  * first Core initializer. Patch fallback is explicit, directional and type checked.
  */
+@ExperimentalKwasmApi
 public class ComponentLinker {
     private val definitions = mutableMapOf<String, Any>()
     private val fallbacks = mutableMapOf<String, String>()

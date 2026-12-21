@@ -1,5 +1,6 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import kotlinx.coroutines.*
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -12,6 +13,7 @@ internal class ComponentContext(val scheduler: Scheduler) : AbstractCoroutineCon
  * Start consuming a transferred stream immediately. A write can make progress
  * before the guest starts reading the result future. The graph owns the job.
  */
+@ExperimentalKwasmApi
 public suspend fun componentFuture(block: suspend () -> Any?): ComponentFuture {
     val context = currentCoroutineContext()
     val scheduler = context[ComponentContext]?.scheduler

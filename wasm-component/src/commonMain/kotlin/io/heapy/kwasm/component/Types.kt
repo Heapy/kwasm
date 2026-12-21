@@ -1,5 +1,6 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.ValType
 
@@ -112,6 +113,7 @@ internal enum class Sort {
     FUNCTION, TYPE, COMPONENT, INSTANCE, CORE_FUNC, TABLE, MEMORY, GLOBAL, TAG, CORE_TYPE, MODULE, CORE_INSTANCE,
 }
 
+@ExperimentalKwasmApi
 public data class ComponentName(
     public val text: String,
     public val implements: String? = null,

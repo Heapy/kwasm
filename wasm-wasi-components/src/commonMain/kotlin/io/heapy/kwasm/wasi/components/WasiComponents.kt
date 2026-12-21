@@ -1,13 +1,16 @@
 package io.heapy.kwasm.wasi.components
 
+import io.heapy.kwasm.ExperimentalKwasmApi
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.component.*
 import io.heapy.kwasm.wasi.*
 import kotlinx.coroutines.delay
 
+@ExperimentalKwasmApi
 public enum class WasiTerminal { Input, Output, Error }
 
 /** Capabilities and services granted to one graph of WASI components. */
+@ExperimentalKwasmApi
 public class WasiComponents(
     public val config: WasiConfig = WasiConfig(),
     public val workingDirectory: String? = null,
