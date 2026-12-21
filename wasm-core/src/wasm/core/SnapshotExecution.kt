@@ -26,10 +26,13 @@ internal class PreparedExecution(
 
 internal class BoundFrame(val guest: GuestCallFrame, val locals: List<Value>)
 
+internal enum class SnapshotPart { Single, Member, Stack }
+
 internal fun prepareExecution(
     instance: Instance,
     snapshot: RuntimeStoreSnapshot,
     freshInstance: Boolean,
+    part: SnapshotPart = SnapshotPart.Single,
 ): PreparedExecution {
     val store = instance.store
     val config = store.config
@@ -123,7 +126,18 @@ internal fun prepareExecution(
         RuntimePendingImportSnapshot(pending.functionIndex, arguments)
     }
     instance.validateSnapshotOperands(frames, values, pendingImport)
-    val storage = instance.prepareSnapshotStorage(snapshot.instance, freshInstance)
+    val storage = when (part) {
+        SnapshotPart.Single -> instance.prepareSnapshotStorage(snapshot.instance, freshInstance)
+        SnapshotPart.Member -> instance.prepareSnapshotStorage(snapshot.instance, freshInstance, local = true)
+        SnapshotPart.Stack -> {
+            with(snapshot.instance) {
+                if (memories.isNotEmpty() || tables.isNotEmpty() || globals().isNotEmpty() ||
+                    elementSegmentsDropped.isNotEmpty() || dataPayloads.isNotEmpty() || elementValues.isNotEmpty()
+                ) throw SnapshotStateException("a detached stack cannot contain storage")
+            }
+            PreparedStorage {}
+        }
+    }
 
     val stack = ExecutionStack(config.limits, store.code)
     stack.values.reserve(values.size)

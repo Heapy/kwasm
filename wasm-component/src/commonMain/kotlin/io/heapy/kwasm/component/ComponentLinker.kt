@@ -1,5 +1,6 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.HostSnapshotParticipant
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.binary.Module
 
@@ -29,6 +30,18 @@ public class HostInterface {
 public class ComponentLinker {
     private val definitions = mutableMapOf<String, Any>()
     private val fallbacks = mutableMapOf<String, String>()
+    private val participants = mutableMapOf<String, HostSnapshotParticipant>()
+    private val sinks = mutableMapOf<String, ComponentByteSink>()
+
+    public fun registerParticipant(participant: HostSnapshotParticipant): ComponentLinker = apply {
+        require(participant.id.isNotBlank() && participant.id !in participants)
+        participants[participant.id] = participant
+    }
+
+    public fun registerSink(sink: ComponentByteSink): ComponentLinker = apply {
+        require(sink.id.isNotBlank() && sink.id !in sinks)
+        sinks[sink.id] = sink
+    }
 
     public fun defineInterface(name: String, body: HostInterface.() -> Unit = {}): ComponentLinker =
         define(name, HostInterface().apply(body))
@@ -79,11 +92,12 @@ public class ComponentLinker {
     }
 
     internal fun link(component: Component, store: Store): ComponentInstance {
-        val runtime = ComponentRuntime(component, store)
+        val runtime = ComponentRuntime(component, store, participants.toMap(), sinks.toMap())
         val resources = mutableMapOf<Resource, ResourceType>()
         val args = component.plan.imports.mapValues { (text, ref) ->
             val key = select(if (text in definitions) text else ref.name?.implements ?: text)
             val actual = definitions[key] ?: linkError("unknown component import '$text' (requested '$key')")
+            runtime.bindings.add(Binding(text, key, actual))
             val shape = ref.shape
             when {
                 shape is Interface && actual is HostInterface -> Namespace(

@@ -31,7 +31,7 @@ public class Instance private constructor(
         this(Store(), module, imports)
 
     init {
-        validateResolvedImports()
+        validateResolvedImports(deferred = !initialize && store.componentGraph)
         store.preflight(module, imports)
     }
 
@@ -92,7 +92,7 @@ public class Instance private constructor(
         }
     }
 
-    private fun validateResolvedImports() {
+    private fun validateResolvedImports(deferred: Boolean) {
         validateImportCount("function", module.importedFunctionCount, imports.functions.size)
         validateImportCount("memory", module.importedMemoryCount, imports.memories.size)
         validateImportCount("table", module.importedTableCount, imports.tables.size)
@@ -132,10 +132,10 @@ public class Instance private constructor(
                     }
                 }
                 is ImportDesc.Table -> {
-                    imports.tables[tableIndex++].checkImport(import, desc.type, module)
+                    imports.tables[tableIndex++].checkImport(import, desc.type, module, deferred)
                 }
                 is ImportDesc.Global -> {
-                    imports.globals[globalIndex++].checkImport(import, desc.type, module)
+                    imports.globals[globalIndex++].checkImport(import, desc.type, module, deferred)
                 }
                 is ImportDesc.Tag -> {
                     val expected = module.functionTypeByTypeIndex(desc.typeIndex)

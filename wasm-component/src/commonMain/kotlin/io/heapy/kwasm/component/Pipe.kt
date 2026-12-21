@@ -5,13 +5,12 @@ import kotlinx.coroutines.currentCoroutineContext
 
 /** A guest retains the buffer until its event is taken. Only matched elements are lifted. */
 internal class GuestBuffer(
-    private val abi: CanonicalABI,
+    val abi: CanonicalABI,
     val type: Wire,
-    private val address: Long,
+    val address: Long,
     val length: Int,
 ) {
     var progress = 0
-        private set
     val remaining get() = length - progress
     private val stride = type.layout.size
     private val limit = abi.frame.runtime.limits
@@ -60,9 +59,9 @@ internal class Pipe(val runtime: ComponentRuntime, val wire: Wire) {
     var reader: ChannelEnd? = null
     var writer: ChannelEnd? = null
     var readerClosed = false
-        private set
     var writerClosed = false
-        private set
+    var transfer: ByteTransfer? = null
+    val hasPull get() = pull != null
     private class Pull(val maximum: Int, val sink: (suspend (List<Any?>) -> Unit)?) {
         val delivery = CompletableDeferred<List<Any?>?>()
     }
@@ -71,6 +70,7 @@ internal class Pipe(val runtime: ComponentRuntime, val wire: Wire) {
     suspend fun match(start: ChannelEnd?) {
         val output = writer ?: return
         val source = output.buffer ?: return
+        transfer?.let { return it.start(output, source) }
         val input = reader
         val host = pull
         if (host != null) {
@@ -149,6 +149,7 @@ internal class Pipe(val runtime: ComponentRuntime, val wire: Wire) {
     fun closeWriter() {
         writer = null
         writerClosed = true
+        transfer?.finish()
         pull?.delivery?.complete(null)
         pull = null
         reader?.peerDropped()

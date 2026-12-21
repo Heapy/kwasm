@@ -128,7 +128,7 @@ class PinnedWasmTest(unittest.TestCase):
             directory.mkdir(parents=True)
             (directory / "vector.bin").write_bytes(bytes(65887))
             (directory / "memory64.bin").write_bytes(bytes(65999))
-            for stop in ("pause", "fuel", "import"):
+            for stop in ("pause", "fuel", "import", "timer", "write"):
                 (directory / f"{stop}.bin").write_bytes(stop.encode())
         report("a", line)
         verify("--write", "snapshot", "a", "a", valid=False)
@@ -145,14 +145,14 @@ class PinnedWasmTest(unittest.TestCase):
                     "kwasm vector snapshot: restored external bytes\n"
                     "kwasm memory64 snapshot: restored external bytes\n" +
                     "".join(f"kwasm {stop}.bin snapshot: restored external bytes\n"
-                            for stop in ("pause", "fuel", "import")) + line)
+                            for stop in ("pause", "fuel", "import", "timer", "write")) + line)
         vector = self.tck / "transfer/b/vector.bin"
         vector.write_bytes(bytes(65886) + b"x")
         verify("--received", "snapshot", "b", valid=False)
         vector.write_bytes(bytes(65887))
         verify("--received", "snapshot", "b", valid=True)
         verify("--received", "snapshot", "--reply-dir", "return", "b", valid=True)
-        for name in ("portable.bin", "vector.bin", "memory64.bin", "pause.bin", "import.bin", "fuel.bin"):
+        for name in ("portable.bin", "vector.bin", "memory64.bin", "pause.bin", "import.bin", "fuel.bin", "timer.bin", "write.bin"):
             expected = self.root / ("snapshot" if name == "portable.bin" else name)
             self.assertEqual(expected.read_bytes(), (self.root / "return" / name).read_bytes())
         memory = self.tck / "transfer/b/memory64.bin"

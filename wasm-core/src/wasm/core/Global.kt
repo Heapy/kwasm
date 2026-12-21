@@ -57,8 +57,8 @@ public class GlobalInstance(
 
     internal fun accepts(v: Value): Boolean = v.matches(type.type, typeContext)
 
-    internal fun checkImport(import: Import, expected: GlobalType, module: Module) {
-        if (stored == null) {
+    internal fun checkImport(import: Import, expected: GlobalType, module: Module, deferred: Boolean = false) {
+        if (!deferred && stored == null) {
             throw LinkException("uninitialized global of type ${type.type}", import.module, import.field)
         }
         val compatible = type.mutability == expected.mutability && if (expected.mutability == Mutability.VAR) {

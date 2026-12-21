@@ -57,8 +57,8 @@ public class TableInstance(
         minOf(maximum, Int.MAX_VALUE.toULong()).toInt()
     }
 
-    internal fun checkImport(import: Import, expected: TableType, module: Module) {
-        if (uninitialized != 0) {
+    internal fun checkImport(import: Import, expected: TableType, module: Module, deferred: Boolean = false) {
+        if (!deferred && uninitialized != 0) {
             throw LinkException("table has $uninitialized uninitialized elements", import.module, import.field)
         }
         val limits = expected.limits

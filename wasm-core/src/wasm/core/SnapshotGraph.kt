@@ -159,9 +159,10 @@ internal inline fun Instance.validateSnapshotValue(value: Value, location: () ->
 private fun Instance.snapshotValueProblem(value: Value): String? = when {
     value is Value.V128 && value.bytes.size != 16 ->
         "has a v128 payload of ${value.bytes.size} bytes; expected 16"
-    value is Value.Ref.Func && value.owner != null && value.owner !== this ->
+    value is Value.Ref.Func && value.owner != null && value.owner !== this &&
+        !(store.componentGraph && value.owner.store === store) ->
         "refers to a function in a different instance"
-    value is Value.Ref.Func && (value.index < -1 || value.index >= functionCount) ->
+    value is Value.Ref.Func && (value.index < -1 || value.index >= (value.owner ?: this).functionCount) ->
         "refers to function ${value.index}; function count is $functionCount"
     else -> null
 }

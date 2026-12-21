@@ -25,10 +25,11 @@ def snapshots(target, received):
         if received and lines.count(f"kwasm {kind} snapshot: restored external bytes") != 1:
             raise SystemExit(f"{target}: did not restore the incoming {kind} snapshot")
         results[name] = payload
-    for stop in ("pause", "fuel", "import"):
+    for stop in ("pause", "fuel", "import", "timer", "write"):
         name = f"{stop}.bin"
         payload = Path("wasm-tck/build/transfer", target, name).read_bytes()
-        if not 0 < len(payload) <= 4096:
+        maximum = 131072 if stop in ("timer", "write") else 4096
+        if not 0 < len(payload) <= maximum:
             raise SystemExit(f"{target}: invalid {name} snapshot size")
         if received and lines.count(f"kwasm {name} snapshot: restored external bytes") != 1:
             raise SystemExit(f"{target}: did not restore {name}")

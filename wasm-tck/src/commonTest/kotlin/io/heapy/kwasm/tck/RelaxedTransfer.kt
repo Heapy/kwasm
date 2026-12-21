@@ -91,6 +91,7 @@ internal suspend fun verifySnapshotTransfers(
     input: (String) -> ByteArray?,
     output: (String, ByteArray) -> Unit,
 ) = withTimeout(60_000L) {
+    verifyComponentTransfers(input, output)
     output("vector.bin", verifyVectorSnapshot(input("vector.bin")))
     output("memory64.bin", verifyMemoryTransfer(input("memory64.bin")))
     val module = Module.decode(WatComposer.compose(relaxed))

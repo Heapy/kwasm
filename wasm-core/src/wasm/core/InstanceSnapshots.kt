@@ -8,14 +8,19 @@ import io.heapy.kwasm.binary.Mutability
 
 private val Instance.snapshotGlobals: List<GlobalInstance> get() = globals.distinctBindings(imports.aliases.globals)
 
-internal fun Instance.captureRuntimeSnapshot(copyMemories: Boolean): RuntimeInstanceSnapshot =
+// Imports in a component graph refer to storage owned by an earlier member.
+private fun Instance.savedMemories(local: Boolean) = if (local) memories.drop(imports.memories.size) else snapshotMemories
+private fun Instance.savedTables(local: Boolean) = if (local) tables.drop(imports.tables.size) else snapshotTables
+private fun Instance.savedGlobals(local: Boolean) = if (local) globals.drop(imports.globals.size) else snapshotGlobals
+
+internal fun Instance.captureRuntimeSnapshot(copyMemories: Boolean, local: Boolean = false): RuntimeInstanceSnapshot =
     RuntimeInstanceSnapshot(
         aliases = imports.aliases,
-        memories = if (copyMemories) snapshotMemories.map { it.snapshotMemory() } else emptyList(),
-        tables = snapshotTables.map { table ->
+        memories = if (copyMemories) savedMemories(local).map { it.snapshotMemory() } else emptyList(),
+        tables = savedTables(local).map { table ->
             RuntimeTableSnapshot(List(table.size, table::get))
         },
-        globals = snapshotGlobals.map { it.value },
+        globals = savedGlobals(local).map { it.value },
         elementSegmentsDropped = elementSegments.map { it.isEmpty() },
         dataPayloads = dataSegments.map { RuntimeMemorySnapshot(it) },
         elementValues = buildMap {
@@ -35,10 +40,11 @@ internal fun interface PreparedStorage {
 internal fun Instance.prepareSnapshotStorage(
     snapshot: RuntimeInstanceSnapshot,
     freshInstance: Boolean,
+    local: Boolean = false,
 ): PreparedStorage {
-    val memories = snapshotMemories
-    val tables = snapshotTables
-    val globals = snapshotGlobals
+    val memories = savedMemories(local)
+    val tables = savedTables(local)
+    val globals = savedGlobals(local)
     if (snapshot.memories.size != memories.size) {
         throw SnapshotStateException(
             "snapshot has ${snapshot.memories.size} memories; instance has ${memories.size}",
@@ -116,7 +122,7 @@ internal fun Instance.prepareSnapshotStorage(
             )
         }
         validateSnapshotValue(value) { "global $index" }
-        if (isImportedConstant(index, globals[index]) && !globals[index].value.sameSnapshotValue(value)) {
+        if (!local && isImportedConstant(index, globals[index]) && !globals[index].value.sameSnapshotValue(value)) {
             throw SnapshotStateException("immutable imported global $index differs from the snapshot")
         }
     }
@@ -138,7 +144,7 @@ internal fun Instance.prepareSnapshotStorage(
         for (update in tableUpdates) update.install()
         snapshotGlobals.forEachIndexed { index, value ->
             val global = globals[index]
-            if (!isImportedConstant(index, global)) global.installSnapshotValue(value)
+            if (local || !isImportedConstant(index, global)) global.installSnapshotValue(value)
         }
         elements.forEachIndexed { index, values -> elementSegments[index] = values }
         data.forEachIndexed { index, segment -> dataSegments[index] = segment }

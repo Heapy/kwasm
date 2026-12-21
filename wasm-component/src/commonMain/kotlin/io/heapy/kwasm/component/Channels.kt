@@ -16,13 +16,13 @@ internal class ChannelEnd(val owner: Activation, val wire: Wire, value: Componen
         is PipeReader -> value.pipe
         else -> null
     }
-    private val code = (if (stream) 2 else 4) + (if (readable) 0 else 1)
+    val code = (if (stream) 2 else 4) + (if (readable) 0 else 1)
     var buffer: GuestBuffer? = null
-    private var copying = false
-    private var cancelling = false
-    private var done = false
-    private var closed = false
-    private var job: Job? = null
+    var copying = false
+    var cancelling = false
+    var done = false
+    var closed = false
+    var job: Job? = null
     val idle get() = !copying && !done
 
     fun peerDropped() {
@@ -73,7 +73,7 @@ internal class ChannelEnd(val owner: Activation, val wire: Wire, value: Componen
         }
     }
 
-    private suspend fun readHost(target: GuestBuffer) {
+    suspend fun readHost(target: GuestBuffer) {
         val source = value
         job = owner.runtime.scheduler.hostCall({
             when (source) {

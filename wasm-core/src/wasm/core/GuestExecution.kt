@@ -22,6 +22,8 @@ public class GuestExecution internal constructor(
     private var active = false
     private var currentAddress: GuestFunctionAddress? = null
 
+    internal val atBoundary: Boolean get() = !active && parked.isEmpty()
+
     internal fun visitReferences(trace: HeapTrace) {
         for (saved in parked) {
             saved.stack.visitReferences(trace)
@@ -136,9 +138,12 @@ public class GuestExecution internal constructor(
 /** A detached stack is a GC root until resumed or discarded by the owning scheduler. */
 @InternalKwasmApi
 public class GuestSuspended internal constructor(
-    internal val address: GuestFunctionAddress,
+    public val address: GuestFunctionAddress,
     internal val state: Store.ParkedStack,
 ) : Throwable() {
+    public val owner: Instance get() = checkNotNull(state.owner)
+    public val pending: RuntimePendingImportSnapshot get() = checkNotNull(state.pending)
+
     public fun discard() {
         if (address.instance.store.suspendedGuests.remove(this)) state.stack.clear()
     }
@@ -152,7 +157,7 @@ public suspend fun <T> Store.withGuestExecution(maxStacks: Int, block: suspend (
         withContext(executionContext(currentCoroutineContext())) {
             val context = currentCoroutineContext()
             val owner = GuestExecution(this@withGuestExecution, context[ContinuationInterceptor], maxStacks)
-            beginInvocation(context[Job])
+            beginInvocation(context[Job], component = true)
             componentGraph = true
             guestExecution = owner
             try {

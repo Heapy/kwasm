@@ -38,8 +38,16 @@ internal open class Handle(
 
 /** Resource, subtask, channel and waitable-set indices share one nonzero index space. */
 internal class HandleTable(private val runtime: ComponentRuntime) {
-    private val slots = mutableListOf<Handle?>(null)
-    private val free = ArrayDeque<Int>()
+    val slots = mutableListOf<Handle?>(null)
+    val free = ArrayDeque<Int>()
+
+    fun restore(index: Int, handle: Handle) {
+        if (handle.borrow != null || runtime.owners.put(Identity(handle.value), handle) != null) {
+            invalidState("duplicate or borrowed resource")
+        }
+        slots[index] = handle
+        if (handle is Waitable) handle.index = index
+    }
 
     fun add(handle: Handle): Int {
         if (free.isEmpty() && slots.size > runtime.limits.maxHandles) trap("component handle limit exceeded")
@@ -93,6 +101,8 @@ internal class CallScope(val frame: Activation) {
     private val loans = mutableListOf<Handle>()
     private val pending = mutableListOf<ComponentResource>()
     private val added = mutableListOf<Int>()
+
+    val settled: Boolean get() = borrowed.isEmpty() && loans.isEmpty() && pending.isEmpty() && added.isEmpty()
 
     fun take(id: Int): ComponentResource = frame.handles.remove(id).value.also { pending.add(it) }
 

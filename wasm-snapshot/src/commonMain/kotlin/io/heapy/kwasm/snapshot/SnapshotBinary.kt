@@ -105,10 +105,11 @@ internal object SnapshotBinary {
         preCapturedHostStates: List<RuntimeHostSnapshot>? = null,
         directMemories: List<MemoryInstance>? = null,
         destination: Destination? = null,
+        component: ComponentHeap? = null,
     ): ByteArray {
         validateEncodeLimits(state, directMemories, limits, store.config.limits)
         val externs = ExternEncoder(hooks, limits)
-        val graph = SnapshotGraphEncoder(instance, externs, limits)
+        val graph = SnapshotGraphEncoder(instance, externs, limits, component)
         graph.scan(state)
         externs.throwIfMissing()
 
@@ -334,6 +335,7 @@ internal object SnapshotBinary {
         module: Module? = null,
         aliases: ImportAliases = ImportAliases.NONE,
         storage: StorageAllowance? = null,
+        component: ComponentHeap? = null,
         checkTarget: ((SnapshotHeader, SnapshotConfiguration, Int) -> Unit)? = null,
     ): DecodedSnapshot {
         val parsed = parseHeader(bytes, limits)
@@ -471,8 +473,8 @@ internal object SnapshotBinary {
             memoriesPayload!!, storageLimits, readMemory, storage, header.featureFlags and FLAG_SPARSE_MEMORY != 0uL,
         )
         val externs = ExternDecoder(hooks)
-        val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy, module) }
-            ?: DecodedGraph.empty()
+        val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy, module, component) }
+            ?: DecodedGraph(component?.decoded.orEmpty(), component)
         val tables = decodeTables(tablesPayload!!, externs, graph, storageLimits, storage)
         val globals = decodeValues(
             globalsPayload!!,
@@ -904,6 +906,7 @@ internal object SnapshotBinary {
         limits: SnapshotLimits,
         policy: ExecutionLimits,
         module: Module?,
+        component: ComponentHeap?,
     ): DecodedGraph {
         val count = reader.count("heap node", limits.maxHeapObjects, 12)
         val descriptors = ArrayList<GuestHeapNode>(count)
@@ -963,7 +966,7 @@ internal object SnapshotBinary {
                 else -> GuestException(typeIndex, size)
             }
         }
-        val graph = DecodedGraph(descriptors)
+        val graph = DecodedGraph(component?.decoded?.apply { addAll(descriptors) } ?: descriptors, component)
         descriptors.forEachIndexed { index, node ->
             val prefix = "heap node $index value"
             when {
@@ -1075,15 +1078,15 @@ internal object SnapshotBinary {
         return a + b
     }
 
-    fun checkInstanceLimits(instance: Instance, limits: SnapshotLimits) {
+    fun checkInstanceLimits(instance: Instance, limits: SnapshotLimits, local: Boolean = false) {
         checkSectionCount(REQUIRED_SECTION_COUNT, limits)
         if (instance.module.elementSegments.size > limits.maxSegments ||
             instance.module.dataSegments.size > limits.maxSegments
         ) {
             throw SnapshotStateException("segment count exceeds limit ${limits.maxSegments}")
         }
-        val memories = instance.snapshotMemories
-        val tables = instance.snapshotTables
+        val memories = if (local) instance.memories.drop(instance.imports.memories.size) else instance.snapshotMemories
+        val tables = if (local) instance.tables.drop(instance.imports.tables.size) else instance.snapshotTables
         checkStorageLimits(
             memories.size, { memories[it].byteSize },
             tables.size, tables.sumOf { it.size.toLong() },
@@ -1448,7 +1451,11 @@ private class SnapshotWriter(
                 bytes(value.bytes)
             }
             is Value.Ref.Func -> {
-                u8(5)
+                val owner = graph.foreignOwner(value)
+                if (owner == null) u8(5) else {
+                    u8(14)
+                    u32(owner)
+                }
                 i32(value.index)
             }
             is Value.Ref.Extern -> {
@@ -1902,6 +1909,14 @@ private class SnapshotReader(
                 graph.hasExternalizedGuestRefs = true
                 Value.Ref.Gc(graph.gc(int("$path externalized GC object id"), path)).externalizeAny()
             }
+            14 -> {
+                val member = int("$path function owner")
+                val owner = graph.component?.instances?.getOrNull(member)
+                    ?: throw SnapshotFormatException("$path has unknown component owner $member")
+                val index = int("$path function index")
+                if (index >= owner.functionCount) throw SnapshotFormatException("$path has unknown function $index")
+                Value.Ref.Func(index, owner)
+            }
             else -> throw SnapshotFormatException("$path has unknown value tag $tag")
         }
     }
@@ -1948,9 +1963,18 @@ private class SnapshotGraphEncoder(
     private val instance: Instance,
     private val externs: ExternEncoder,
     private val limits: SnapshotLimits,
+    private val component: ComponentHeap?,
 ) {
     private val nodes = mutableListOf<GuestHeapNode>()
-    private val ids = mutableMapOf<GuestHeapNode, Int>()
+    private val ids = component?.encoded ?: mutableMapOf<GuestHeapNode, Int>()
+
+    fun foreignOwner(value: Value.Ref.Func): Int? {
+        val owner = value.owner ?: return null
+        if (owner === instance) return null
+        return component?.owners?.get(owner)
+            ?: throw SnapshotStateException("function in a different instance outside the snapshot graph")
+    }
+
     private val canonicalTagIndex by lazy(LazyThreadSafetyMode.NONE) {
         buildMap<TagInstance, Int> {
             for (i in instance.tags.indices.reversed()) put(instance.tags[i], i)
@@ -2054,12 +2078,8 @@ private class SnapshotGraphEncoder(
         if (nesting != 0) checkReferenceNesting(nesting, prefix)
         when (value) {
             is Value.Ref.Func -> {
-                if (value.owner != null && value.owner !== instance) {
-                    throw SnapshotStateException(
-                        "${valuePath(prefix, index)} refers to a function in a different instance",
-                    )
-                }
-                if (value.index < -1 || value.index >= instance.functionCount) {
+                if (value.owner !== instance && value.owner != null) foreignOwner(value)
+                if (value.index < -1 || value.index >= (value.owner ?: instance).functionCount) {
                     throw SnapshotStateException(
                         "${valuePath(prefix, index)} refers to unknown function ${value.index}",
                     )
@@ -2116,7 +2136,7 @@ private class SnapshotGraphEncoder(
             }
         }
         addHeapValues(objectValue.size, path)
-        ids[objectValue] = nodes.size
+        ids[objectValue] = ids.size
         nodes += objectValue
     }
 
@@ -2136,7 +2156,7 @@ private class SnapshotGraphEncoder(
         }
         heapBytes += GcHeapCost.exception(exception.arguments.size)
         addHeapValues(exception.arguments.size, path)
-        ids[exception] = nodes.size
+        ids[exception] = ids.size
         nodes += exception
     }
 
@@ -2163,6 +2183,7 @@ private class SnapshotGraphEncoder(
 
 private class DecodedGraph(
     private val nodes: List<GuestHeapNode>,
+    val component: ComponentHeap?,
 ) {
     var hasExternalizedGuestRefs: Boolean = false
     var hasConvertedRefs: Boolean = false
@@ -2181,9 +2202,6 @@ private class DecodedGraph(
             ?: throw SnapshotFormatException("$path heap node $id is not an exception")
     }
 
-    companion object {
-        fun empty(): DecodedGraph = DecodedGraph(emptyList())
-    }
 }
 
 internal expect fun hostIdentityHash(value: Any): Int

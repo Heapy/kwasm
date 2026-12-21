@@ -12,7 +12,8 @@ public class ComponentInstance internal constructor(
 ) {
     public val component: Component get() = runtime.component
     public val store: Store get() = runtime.store
-    private var closed = false
+    internal var closed = false
+        private set
 
     internal suspend fun initialize() {
         try {
@@ -31,10 +32,17 @@ public class ComponentInstance internal constructor(
         arguments: List<Any?> = emptyList(),
     ): Any? {
         check(!closed) { "component instance is closed" }
+        if (runtime.scheduler.restored != null) throw SnapshotStateException("resume the restored component first")
         val value = exports[export]
         val entry = if (member == null) value else (value as? Namespace)?.get(member)
         if (entry !is ComponentFunction) linkError("expected exported function '$export'${member?.let { "#$it" }.orEmpty()}")
         return runtime.execute { entry.call(arguments) }
+    }
+
+    /** Continue a transferred invocation without re-entering the exported function. */
+    public suspend fun resume(): Any? {
+        check(!closed) { "component instance is closed" }
+        return runtime.execute { runtime.scheduler.resume() }
     }
 
     /** Signal the currently waiting top-level task. Cancellation is delivered at its next callback. */
@@ -59,13 +67,21 @@ internal class CoreSlot {
     lateinit var value: ExternalValue
 }
 
-internal class ComponentRuntime(val component: Component, val store: Store) {
+internal class Binding(val requested: String, val provided: String, val value: Any)
+
+internal class ComponentRuntime(
+    val component: Component,
+    val store: Store,
+    val participants: Map<String, HostSnapshotParticipant> = emptyMap(),
+    val sinks: Map<String, ComponentByteSink> = emptyMap(),
+) {
+    val bindings = mutableListOf<Binding>()
     val limits = component.limits
     val scheduler = Scheduler(this)
     val owners = mutableMapOf<Identity, Handle>()
     val activations = mutableListOf<Activation>()
     val instances = mutableListOf<Instance>()
-    private val initializers = mutableListOf<suspend () -> Unit>()
+    private val initializers = mutableListOf<suspend (Boolean) -> Unit>()
     private var remaining = limits.maxDeclarations
     private var instanceCount = 0
     private var current: GuestExecution? = null
@@ -86,7 +102,7 @@ internal class ComponentRuntime(val component: Component, val store: Store) {
         val plan = closure.plan
         if (plan.steps.size > remaining) linkError("expanded component declaration limit exceeded")
         remaining -= plan.steps.size
-        val frame = Activation(this, closure.parent)
+        val frame = Activation(this, closure.parent, plan)
         activations.add(frame)
         for ((ref, def) in plan.steps) {
             val value = when (def) {
@@ -128,23 +144,23 @@ internal class ComponentRuntime(val component: Component, val store: Store) {
         if (module.exports.size > remaining) linkError("expanded Core export limit exceeded")
         remaining -= module.exports.size
         val cells = module.exports.associate { it.name to CoreSlot() }
-        initializers += {
+        initializers += { restoring ->
             val linker = Linker()
             for ((name, value) in args) {
                 for ((field, slot) in (value as Namespace).fields) {
                     linker.define(name, field, (slot as CoreSlot).value)
                 }
             }
-            val instance = linker.instantiate(module, store)
+            val instance = if (restoring) linker.instantiateForComponentRestore(module, store) else linker.instantiate(module, store)
             instances.add(instance)
             for (export in module.exports) cells.getValue(export.name).value = instance.externalValue(export.desc)
-            module.startFunction?.let { execution.call(instance.functionAddress(it), emptyList()) }
+            if (!restoring) module.startFunction?.let { execution.call(instance.functionAddress(it), emptyList()) }
         }
         return Namespace(cells)
     }
 
-    suspend fun initialize() {
-        for (initialize in initializers) initialize()
+    suspend fun initialize(restoring: Boolean = false) {
+        for (initialize in initializers) initialize(restoring)
         initializers.clear()
     }
 
@@ -171,7 +187,7 @@ internal class ComponentRuntime(val component: Component, val store: Store) {
 }
 
 /** Lexical scope and nominal type identities of one component instantiation. */
-internal class Activation(val runtime: ComponentRuntime, private val parent: Activation?) {
+internal class Activation(val runtime: ComponentRuntime, private val parent: Activation?, val plan: Plan) {
     private val values = mutableMapOf<Ref, Any>()
     private val resources = mutableMapOf<Resource, ResourceType>()
     val direct = mutableMapOf<HostImport, HostFunction>()

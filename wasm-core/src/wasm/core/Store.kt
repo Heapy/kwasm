@@ -100,6 +100,7 @@ public class Store(
     internal val suspendedGuests = mutableSetOf<GuestSuspended>()
     internal var guestExecution: GuestExecution? = null
     internal var componentGraph = false
+    internal var componentResume = false
     internal val code = ExecutionCode()
     internal var stack = ExecutionStack(config.limits, code)
         private set
@@ -358,7 +359,8 @@ public class Store(
         }
     }
 
-    internal fun beginInvocation(callerJob: Job?) {
+    internal fun beginInvocation(callerJob: Job?, component: Boolean = false) {
+        if (componentResume && !component) throw SnapshotStateException("resume the restored component first")
         if (poisoned) throw PoisonedStoreException()
         requireNotRunning()
         if (hasRestoredExecution && (stack.frames.isNotEmpty() || currentPendingImport != null || hostCalls.restored != null)) {
@@ -370,7 +372,8 @@ public class Store(
         statusState.value = StoreStatus.Running
         takePendingImport()
         stack.clear()
-        meter.renew()
+        if (!componentResume) meter.renew()
+        componentResume = false
         stateRevision++
     }
 
@@ -713,6 +716,32 @@ public class Store(
         }
     }
 
+    /** Capture storage and component queues under the same gate as interpreter and host continuations. */
+    @InternalKwasmApi
+    public suspend fun <T> withComponentCapture(
+        instances: List<Instance>,
+        capture: (ComponentCapture) -> T,
+    ): T = executionGate.withParkedExecution {
+        requireComponentGraph(instances)
+        if (poisoned || storeCancellationPending || !job.isActive || currentPendingImport != null ||
+            guestExecution?.atBoundary == false || running != (guestExecution != null) ||
+            stack.frames.isNotEmpty() || hostCalls.busy || hasRestoredExecution
+        ) throw SnapshotStateException("component is not at a portable scheduler boundary")
+        capturing = instances.firstOrNull()
+        try {
+            meter.publish()
+            capture(ComponentCapture(instances, suspendedGuests.toList(), fuel, meter.remaining))
+        } finally {
+            capturing = null
+        }
+    }
+
+    internal fun requireComponentGraph(instances: List<Instance>) {
+        if (!componentGraph || instances != ownedInstances || participants.hasState) {
+            throw SnapshotStateException("incomplete component graph or unbound host state")
+        }
+    }
+
     private fun copySnapshotState(instance: Instance, copyMemories: Boolean): RuntimeStoreSnapshot {
         val hostCall = hostCalls.capture(instance)
         val frameSnapshots = stack.snapshotFrames(instance)
@@ -777,6 +806,7 @@ public class Store(
         hooks: HostSnapshotHooks?,
         freshInstance: Boolean,
     ): Unit = storage.duringRestore {
+        if (componentGraph) throw SnapshotStateException("restore the entire component graph")
         requireOwned(instance)
         requireRestoreTarget()
         val prepared = prepareExecution(instance, snapshot, freshInstance)

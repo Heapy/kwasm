@@ -39,10 +39,8 @@ internal open class Waitable(value: ComponentResource = object : ComponentResour
     fun block(thread: GuestThread): Nothing {
         if (set != null || syncWait) trap("cannot block on a joined waitable")
         syncWait = true
-        thread.pause({ pending != null }) {
-            syncWait = false
-            i32(take().payload)
-        }
+        thread.waiting = this
+        thread.pause()
     }
 }
 
@@ -65,33 +63,50 @@ internal suspend fun Activation.waitable(op: Builtin, args: List<Value>): List<V
         return emptyList()
     }
     val ptr = args[1].i32().address()
-    val storage = CanonicalMemory(this, op.options)
-    storage.check(ptr, 4, 8)
-    suspend fun poll(): List<Value> {
+    val poll = WaitPoll(this, op, set, ptr)
+    runtime.scheduler.collect()
+    if (op.op == 0x21 || set.ready()) return poll.take()
+    set.waiters++
+    val thread = runtime.scheduler.thread
+    thread.waiting = set
+    thread.poll = poll
+    thread.pause()
+}
+
+internal class WaitPoll(frame: Activation, op: Builtin, val set: WaitSet, private val ptr: Long) {
+    private val storage = CanonicalMemory(frame, op.options)
+
+    init { storage.check(ptr, 4, 8) }
+
+    suspend fun take(): List<Value> {
         val e = set.take()
         storage.memory.storeI32(ptr, e.index)
         storage.memory.storeI32(ptr + 4, e.payload)
         return i32(e.code)
     }
-    runtime.scheduler.collect()
-    if (op.op == 0x21 || set.ready()) return poll()
-    set.waiters++
-    runtime.scheduler.thread.pause(set::ready) {
-        set.waiters--
-        poll()
-    }
 }
 
 internal class Subtask(
-    private val abi: CanonicalABI,
-    private val signature: Signature,
-    private val values: List<Value>,
+    val abi: CanonicalABI,
+    val def: Lower,
+    val values: List<Value>,
 ) : Waitable() {
+    private val signature = def.type
+    var operation: ComponentOperation? = null
     var state = 0
     var delivered = false
     var cancelling = false
     var task: ComponentTask? = null
     var job: Job? = null
+
+    suspend fun launch(action: suspend () -> Any? = { checkNotNull(operation).resume() }) {
+        job = abi.frame.runtime.scheduler.hostCall(action) { result ->
+            operation = null
+            val failed = result.exceptionOrNull()
+            if (failed is CancellationException && cancelling) resolve(null)
+            else resolve(result.getOrThrow())
+        }
+    }
 
     fun inputs(): List<Any?> {
         val args = abi.lift(signature.arguments, values, 4) as List<*>
@@ -133,17 +148,16 @@ internal class Subtask(
 internal suspend fun Activation.asyncLower(
     def: Lower, values: List<Value>, abi: CanonicalABI, target: ComponentFunction,
 ): List<Value> {
-    val sub = Subtask(abi, def.type, values)
+    val sub = Subtask(abi, def, values)
     try {
         if (target is Lifted) {
             sub.task = runtime.scheduler.start(target, sub::inputs, sub::resolve)
         } else {
             val args = sub.inputs()
-            sub.job = runtime.scheduler.hostCall({ target.call(args) }) { result ->
-                val failed = result.exceptionOrNull()
-                if (failed is CancellationException && sub.cancelling) sub.resolve(null)
-                else sub.resolve(result.getOrThrow())
-            }
+            if (target is ResumableComponentFunction) {
+                sub.operation = target.begin(args)
+                sub.launch()
+            } else sub.launch { target.call(args) }
         }
         if (sub.state >= 2) return i32(sub.take().payload)
         handles.add(sub)

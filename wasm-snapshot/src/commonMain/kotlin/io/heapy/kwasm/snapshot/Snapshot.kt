@@ -317,7 +317,7 @@ public object KwasmSnapshot {
         }
     }
 
-    private fun requireSnapshotConfiguration(store: Store) {
+    internal fun requireSnapshotConfiguration(store: Store) {
         if (store.config.checkpointMode != CheckpointMode.Enabled) {
             throw SnapshotStateException(
                 "checkpointMode=Enabled is required for snapshots",
@@ -335,7 +335,7 @@ public object KwasmSnapshot {
         }
     }
 
-    private fun verifyCompatibility(
+    internal fun verifyCompatibility(
         header: SnapshotHeader,
         stored: SnapshotConfiguration,
         module: Module,

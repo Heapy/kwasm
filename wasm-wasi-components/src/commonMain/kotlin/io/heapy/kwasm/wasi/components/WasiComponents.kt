@@ -20,12 +20,22 @@ public class WasiComponents(
     public val network: WasiNetwork? = null,
     public val preview2: Boolean = true,
     public val preview3: Boolean = true,
+    /** Host-defined identity for the authorized network and HTTP policy on both sides of a transfer. */
+    public val servicePolicy: String? = null,
 ) {
-    public fun linker(): ComponentLinker = ComponentLinker().also { bindings().install(it) }
-
-    internal fun bindings(): WasiBindings {
-        val bindings = WasiBindings()
+    public fun linker(): ComponentLinker {
         val host = Host(this)
+        val linker = ComponentLinker().registerParticipant(WasiComponentState(host))
+        if (preview3) {
+            linker.registerSink(host.stdout)
+            linker.registerSink(host.stderr)
+        }
+        bindings(host).install(linker)
+        return linker
+    }
+
+    internal fun bindings(host: Host = Host(this)): WasiBindings {
+        val bindings = WasiBindings()
         if (preview2) {
             bindings.p2Types()
             host.preview2(bindings)
@@ -75,7 +85,9 @@ public class WasiComponents(
 
 internal class Host(val services: WasiComponents) {
     val config = services.config
-    private var seed: List<Long>? = null
+    var seed: List<Long>? = null
+    val stdout = StandardSink(1, config.standardOutput, config.limits.maxTransferBytes)
+    val stderr = StandardSink(2, config.standardError, config.limits.maxTransferBytes)
     var descriptors = 0
     val transferLimit = config.limits.maxTransferBytes
 

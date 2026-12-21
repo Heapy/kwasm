@@ -102,7 +102,16 @@ public class Linker {
     public fun instantiate(
         module: Module,
         store: Store = Store(),
-    ): Instance {
+    ): Instance = Instance.instantiate(store, module, resolve(module, store))
+
+    /** Allocate the private target of a graph restore, without running any initializers. */
+    @InternalKwasmApi
+    public fun instantiateForComponentRestore(module: Module, store: Store): Instance {
+        store.componentGraph = true
+        return Instance.forSnapshot(store, module, resolve(module, store))
+    }
+
+    private fun resolve(module: Module, store: Store): ResolvedImports {
         val functions = mutableListOf<FunctionBinding>()
         val memories = mutableListOf<MemoryInstance>()
         val tables = mutableListOf<TableInstance>()
@@ -133,11 +142,7 @@ public class Linker {
         }
 
         // All binding paths share Instance's validation before allocation or initialization.
-        return Instance.instantiate(
-            store,
-            module,
-            ResolvedImports(functions, memories, tables, globals, tags),
-        )
+        return ResolvedImports(functions, memories, tables, globals, tags)
     }
 
     private fun wrongKind(import: Import, expected: String): Nothing =

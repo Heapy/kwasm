@@ -6,6 +6,7 @@ import io.heapy.kwasm.Value
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 internal fun i32(n: Int): List<Value> = listOf(Value.I32(n))
 
@@ -14,9 +15,20 @@ internal class Scheduler(val runtime: ComponentRuntime) {
     private val signals = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     val lifetime by lazy { SupervisorJob(runtime.store.job) }
     private val root = MutableStateFlow<ComponentTask?>(null)
-    private val threads = mutableListOf<GuestThread>()
-    private var preferred: GuestThread? = null
-    private var jobs = 0
+    val threads = mutableListOf<GuestThread>()
+    var preferred: GuestThread? = null
+    private val queued = MutableStateFlow(0)
+    var jobs = 0
+        private set
+    private var parked = false
+    var restored: ComponentTask? = null
+    val suspendedRoot: ComponentTask?
+        get() {
+            if (runtime.executing && (!parked || current != null || root.value == null) ||
+                queued.value != 0 || preferred != null
+            ) invalidState("component scheduler is not at a stable wait")
+            return restored ?: root.value
+        }
     var current: GuestThread? = null
         private set
     val thread get() = current ?: trap("no running component thread")
@@ -44,7 +56,7 @@ internal class Scheduler(val runtime: ComponentRuntime) {
         }
         jobs++
         work.invokeOnCompletion {
-            signals.trySend {
+            enqueue {
                 jobs--
                 deliver()
             }
@@ -52,8 +64,18 @@ internal class Scheduler(val runtime: ComponentRuntime) {
         return work
     }
 
+    private fun enqueue(action: suspend () -> Unit): Boolean {
+        queued.update { it + 1 }
+        if (signals.trySend {
+            queued.update { it - 1 }
+            action()
+        }.isSuccess) return true
+        queued.update { it - 1 }
+        return false
+    }
+
     fun post(action: suspend () -> Unit) {
-        if (signals.trySend(action).isFailure) trap("component scheduler closed")
+        if (!enqueue(action)) trap("component scheduler closed")
     }
 
     suspend fun collect() {
@@ -115,7 +137,13 @@ internal class Scheduler(val runtime: ComponentRuntime) {
                 run(next)
             } else {
                 if (sync != null) trap("non-async component function would block")
-                signals.receive().invoke()
+                parked = true
+                val nextSignal = try {
+                    signals.receive()
+                } finally {
+                    parked = false
+                }
+                nextSignal()
             }
         }
     }
@@ -136,6 +164,30 @@ internal class Scheduler(val runtime: ComponentRuntime) {
     suspend fun invoke(function: Lifted, args: List<Any?>): Any? {
         val outer = current == null
         val task = start(function, { args }) {}
+        return await(task, outer)
+    }
+
+    suspend fun resume(): Any? {
+        val task = restored ?: invalidState("no restored component invocation")
+        restored = null
+        for (frame in runtime.activations) {
+            for (handle in frame.handles.slots.toList()) {
+                when (handle) {
+                    is Subtask -> if (handle.operation != null) handle.launch()
+                    is ChannelEnd -> {
+                        val transfer = handle.pipe?.transfer
+                        if (!handle.readable && transfer != null && transfer.pending.isNotEmpty()) transfer.resume(handle)
+                        if (handle.value is ByteTransfer && handle.pending == null) {
+                            handle.buffer?.let { handle.readHost(it) }
+                        }
+                    }
+                }
+            }
+        }
+        return await(task, true)
+    }
+
+    private suspend fun await(task: ComponentTask, outer: Boolean): Any? {
         if (outer && !task.resolved) root.value = task
         try {
             drive { task.resolved }
@@ -147,9 +199,9 @@ internal class Scheduler(val runtime: ComponentRuntime) {
 
     fun requestCancellation(): Boolean {
         val task = root.value ?: return false
-        return signals.trySend {
+        return enqueue {
             if (!task.resolved && !task.cancelling) task.requestCancel()
-        }.isSuccess
+        }
     }
 }
 
@@ -203,22 +255,33 @@ internal class ComponentTask(
 
 internal class GuestThread(
     val task: ComponentTask,
-    private val entry: GuestFunctionAddress? = null,
-    private val argument: Int = 0,
+    val entry: GuestFunctionAddress? = null,
+    val argument: Int = 0,
+    savedIndex: Int? = null,
 ) {
     val frame = task.frame
     val context = IntArray(2)
-    val index = frame.newThread(this)
+    val index = savedIndex?.also {
+        if (it !in 1..frame.runtime.limits.maxTasks || frame.threads.put(it, this) != null) {
+            invalidState("invalid restored thread index")
+        }
+    } ?: frame.newThread(this)
     private val implicit = entry == null
     private val def get() = task.def
     var continuation: GuestSuspended? = null
     var running = false
     var suspended = !implicit
     var done = false
-    private var callbackSet: WaitSet? = null
-    private var callbackYield = false
-    private var waitFor: () -> Boolean = { true }
-    private var onWake: suspend () -> List<Value> = { i32(0) }
+    var callbackSet: WaitSet? = null
+    var callbackYield = false
+    var waiting: Handle? = null
+    var poll: WaitPoll? = null
+
+    private fun waitFor(): Boolean = when (val handle = waiting) {
+        is WaitSet -> handle.ready()
+        is Waitable -> handle.pending != null
+        else -> true
+    }
 
     fun ready(): Boolean = when {
         done || suspended || running -> false
@@ -229,13 +292,22 @@ internal class GuestThread(
         else -> waitFor()
     }
 
-    fun pause(
-        condition: () -> Boolean = { true },
-        result: suspend () -> List<Value> = { i32(0) },
-    ): Nothing {
-        waitFor = condition
-        onWake = result
-        frame.runtime.execution.suspendCurrent()
+    fun pause(): Nothing = frame.runtime.execution.suspendCurrent()
+
+    private suspend fun onWake(): List<Value> {
+        val handle = waiting
+        waiting = null
+        return when (handle) {
+            is WaitSet -> {
+                handle.waiters--
+                checkNotNull(poll).also { poll = null }.take()
+            }
+            is Waitable -> {
+                handle.syncWait = false
+                i32(handle.take().payload)
+            }
+            else -> i32(0)
+        }
     }
 
     suspend fun step() {
@@ -243,8 +315,6 @@ internal class GuestThread(
         val results = when {
             saved != null -> {
                 val data = onWake()
-                waitFor = { true }
-                onWake = { i32(0) }
                 continuation = null
                 frame.runtime.execution.resume(saved, data)
             }

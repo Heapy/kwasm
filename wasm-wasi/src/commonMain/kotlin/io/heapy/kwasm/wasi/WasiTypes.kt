@@ -147,8 +147,20 @@ public fun interface WasiOutput {
 /** Byte-array-backed input useful for deterministic embedding and tests. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class ByteArrayWasiInput(bytes: ByteArray) : WasiInput {
-    private val contents: ByteArray = bytes.copyOf()
+    private var contents: ByteArray = bytes.copyOf()
     private var position: Int = 0
+
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun unreadBytes(): ByteArray = contents.copyOfRange(position, contents.size)
+
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun prepareUnread(bytes: ByteArray): io.heapy.kwasm.HostSnapshotRestore {
+        val replacement = bytes.copyOf()
+        return io.heapy.kwasm.HostSnapshotRestore {
+            contents = replacement
+            position = 0
+        }
+    }
 
     override suspend fun read(maximumBytes: Int): ByteArray {
         require(maximumBytes >= 0) { "maximumBytes must be non-negative" }
@@ -160,7 +172,7 @@ public class ByteArrayWasiInput(bytes: ByteArray) : WasiInput {
 
 /** Output stream retaining all bytes in memory. */
 @io.heapy.kwasm.ExperimentalKwasmApi
-public class BufferWasiOutput private constructor(maxBytes: Int) : WasiOutput {
+public class BufferWasiOutput private constructor(private val maxBytes: Int) : WasiOutput {
     /** Use the full size range supported by the byte array backend. */
     public constructor() : this(Int.MAX_VALUE)
 
@@ -176,7 +188,14 @@ public class BufferWasiOutput private constructor(maxBytes: Int) : WasiOutput {
         }
     }
 
-    private val contents = WasiByteBuffer(maxBytes = maxBytes)
+    private var contents = WasiByteBuffer(maxBytes = maxBytes)
+
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun prepareBytes(bytes: ByteArray): io.heapy.kwasm.HostSnapshotRestore {
+        if (bytes.size > maxBytes) throw io.heapy.kwasm.SnapshotStateException("WASI output exceeds target limit")
+        val replacement = WasiByteBuffer(bytes.copyOf(), maxBytes)
+        return io.heapy.kwasm.HostSnapshotRestore { contents = replacement }
+    }
 
     public val size: Int get() = contents.size
 
