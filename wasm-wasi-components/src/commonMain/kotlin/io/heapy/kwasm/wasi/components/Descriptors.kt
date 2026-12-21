@@ -108,13 +108,20 @@ internal fun Long.advance(n: Int): Long {
 
 internal fun Long.checkedOffset(): Long = if (this < 0) fsError(WasiErrno.OVERFLOW) else this
 
+// The WIT flag covers all directory mutations. Each operation still checks its individual right.
+private val directoryMutations = with(WasiRights) {
+    PATH_CREATE_DIRECTORY or PATH_CREATE_FILE or PATH_LINK_TARGET or PATH_RENAME_SOURCE or PATH_RENAME_TARGET or
+        PATH_FILESTAT_SET_SIZE or PATH_FILESTAT_SET_TIMES or FD_FILESTAT_SET_TIMES or PATH_SYMLINK or
+        PATH_REMOVE_DIRECTORY or PATH_UNLINK_FILE
+}
+
 internal fun Host.directories(): List<List<Any?>> {
     if (descriptors + config.preopens.size > config.limits.maxDescriptors) throw ComponentTrap("too many preopens")
     return config.preopens.map { preopen ->
         descriptors++
         val flags = buildSet {
             if (preopen.rightsBase and WasiRights.FD_READDIR != 0uL) add("read")
-            if (preopen.rightsBase and WasiRights.PATH_CREATE_FILE != 0uL) add("mutate-directory")
+            if (preopen.rightsBase and directoryMutations != 0uL) add("mutate-directory")
         }
         val descriptor = Descriptor(preopen.directory, null, preopen.rightsBase, preopen.rightsInheriting, flags) {
             descriptors--

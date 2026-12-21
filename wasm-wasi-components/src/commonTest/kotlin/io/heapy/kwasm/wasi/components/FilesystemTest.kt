@@ -68,6 +68,26 @@ class FilesystemTest {
     }
 
     @Test
+    fun directoryMutationsUseTheirOwnGrantsWithoutRequiringFileCreation() = runBlocking {
+        val fs = InMemoryFileSystem()
+        fs.writeFile("old", byteArrayOf(1))
+        val host = Host(WasiComponents(WasiConfig(
+            preopens = listOf(WasiPreopen(".", fs.root, rightsBase = WasiRights.PATH_UNLINK_FILE,
+                rightsInheriting = 0uL)),
+        )))
+        val parent = host.directories().single().first() as Descriptor
+        val b = WasiBindings().also { host.preview3Files(it) }
+        suspend fun call(method: String, path: String) =
+            b.member("filesystem/types", "[method]descriptor.$method", "0.3.3").call(listOf(parent, path))
+        try {
+            assertEquals(ok(), call("unlink-file-at", "old"))
+            assertFalse(fs.exists("old"))
+            assertEquals(err(ComponentVariant("not-permitted")), call("create-directory-at", "other"))
+            assertFalse(fs.exists("other"))
+        } finally { parent.drop() }
+    }
+
+    @Test
     fun syncIsANoOpForReadOnlyFilesEvenWithoutWriteOrSyncRights() = runBlocking {
         val fs = InMemoryFileSystem()
         fs.writeFile("data", byteArrayOf(1))
