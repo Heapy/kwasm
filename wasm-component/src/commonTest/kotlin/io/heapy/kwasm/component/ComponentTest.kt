@@ -41,7 +41,7 @@ class ComponentTest {
         for (name in listOf(
             "duplicate", "destructor", "type", "map-key", "map-value", "implements", "realloc",
             "table", "table64", "private-resource", "private-instance", "outer-resource", "reexport-resource",
-            "private-record",
+            "private-record", "more-async", "cancel-async", "copy-sync",
         )) {
             assertFailsWith<KwasmException>(name) { Component.decode(fixture("$name.bad")) }
         }

@@ -206,6 +206,7 @@ def main():
                 compare(row["name"], row["entry"], run)
 
     for name, call, expected in [
+        ("cancel-child", "run(false)", b"4\n"), ("cancel-child", "run(true)", b"3\n"),
         ("threads", "run(0)", b"42\n"), ("nested", "first.add(16, 26)", b"42\n"),
         ("portable-component", "timer()", b"42\n"), ("portable-component", "send()", b"hello world11\n"),
         *[("strings", f'{encoding}("abc✅")', '"abc✅"\n'.encode()) for encoding in ("utf", "wide", "compact")],

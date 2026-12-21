@@ -52,6 +52,19 @@ class SchedulerTest {
     }
 
     @Test
+    fun aSynchronousCallerCanCancelABackpressuredTaskOrAReadyCallback() = runBlocking {
+        val instance = ComponentLinker().instantiate(Component.decode(fixture("cancel-child")))
+        try {
+            assertEquals(4, instance.call("run", arguments = listOf(false)))
+            assertEquals(3, instance.call("run", arguments = listOf(true)))
+            assertTrue(instance.runtime.scheduler.threads.isEmpty())
+        } finally {
+            instance.close()
+            instance.store.cancel()
+        }
+    }
+
+    @Test
     fun threadsShareFuelButNotContextAndResumeInOrder() = runBlocking {
         val store = Store(StoreConfig(fuelEnabled = true, initialFuel = 1000))
         val i = ComponentLinker().instantiate(Component.decode(fixture("threads")), store)

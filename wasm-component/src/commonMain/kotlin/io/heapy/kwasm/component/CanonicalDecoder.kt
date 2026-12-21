@@ -69,14 +69,6 @@ private fun Decoder.options(lift: Boolean = false): Options {
     return result
 }
 
-private fun Decoder.asyncFlag(): Options = Options().apply {
-    async = when (byte()) {
-        0 -> false
-        1 -> true
-        else -> malformed("invalid async flag")
-    }
-}
-
 private fun Decoder.lift() {
     expect(0)
     val source = read(Sort.CORE_FUNC)
@@ -115,7 +107,10 @@ internal fun Decoder.canonical() {
             builtin(1, op != 3, Builtin(op, resource = resource))
         }
         0x05, 0x24, 0x25 -> builtin(0, false)
-        0x06 -> builtin(1, true, Builtin(op, asyncFlag()))
+        0x06 -> {
+            expect(0)
+            builtin(1, true)
+        }
         0x09 -> {
             val result = result()
             val options = options()
@@ -144,11 +139,15 @@ internal fun Decoder.canonical() {
                 0 -> scope.add(Ref(coreFunction(emptyList(), listOf(I64))), Builtin(op, data = t))
                 1, 2 -> {
                     val options = options()
+                    valid(options.async) { "synchronous channel copy is not enabled" }
                     val element = t.parts.single()
                     options.requireStorage(element.kind != Kind.UNIT, action == 1 && element.hasPointer)
                     builtin(if (stream) 3 else 2, true, Builtin(op, options, data = t))
                 }
-                3, 4 -> builtin(1, true, Builtin(op, asyncFlag(), data = t))
+                3, 4 -> {
+                    expect(0)
+                    builtin(1, true, Builtin(op, data = t))
+                }
                 5, 6 -> builtin(1, false, Builtin(op, data = t))
             }
         }

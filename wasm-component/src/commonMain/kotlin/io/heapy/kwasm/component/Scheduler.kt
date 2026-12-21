@@ -154,9 +154,13 @@ internal class Scheduler(val runtime: ComponentRuntime) {
         resolved: suspend (Any?) -> Unit,
     ): ComponentTask {
         val task = ComponentTask(function, input, resolved)
+        val queuedEntry = function.def.type.async && threads.any { it.frame === function.frame && !it.task.started }
         val t = GuestThread(task)
-        if (!add(t)) trap("component task limit exceeded")
-        if (t.ready()) run(t)
+        if (!add(t)) {
+            t.exit()
+            trap("component task limit exceeded")
+        }
+        if (!queuedEntry && t.ready()) run(t)
         if (!function.def.type.async) drive(function.frame) { task.resolved }
         return task
     }
@@ -241,9 +245,15 @@ internal class ComponentTask(
         }
     }
 
-    fun requestCancel() {
+    suspend fun requestCancel() {
         if (resolved || cancelling) trap("task cannot be cancelled twice")
         cancelling = true
+        // A backpressured entry or ready callback runs before subtask.cancel returns.
+        val scheduler = frame.runtime.scheduler
+        val implicit = scheduler.threads.firstOrNull { it.task === this && it.entry == null } ?: return
+        if ((!started || implicit.callbackSet != null || implicit.callbackYield) && implicit.ready()) {
+            scheduler.run(implicit)
+        }
     }
 
     fun takeCancel(): Boolean {

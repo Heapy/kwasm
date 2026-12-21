@@ -141,6 +141,7 @@ internal class Subtask(
     override suspend fun dispose() {
         job?.cancel()
         if (!delivered) abi.scope.finish(false)
+        syncWait = false
         join(null)
     }
 }
@@ -179,14 +180,16 @@ internal suspend fun Activation.subtask(op: Builtin, index: Int): List<Value> {
     if (sub.delivered || sub.cancelling || sub.set != null) trap("cannot cancel subtask $index")
     if (sub.state < 2) {
         sub.cancelling = true
-        sub.task?.requestCancel()
-        sub.job?.cancel()
         sub.pending = null
-        runtime.scheduler.collect()
-        if (sub.state < 2) {
-            if (op.options.async) return i32(BLOCKED)
-            sub.block(runtime.scheduler.thread)
+        sub.syncWait = true
+        try {
+            sub.task?.requestCancel()
+            sub.job?.cancel()
+            runtime.scheduler.collect()
+        } finally {
+            sub.syncWait = false
         }
+        if (sub.state < 2) sub.block(runtime.scheduler.thread)
     }
     return i32(sub.take().payload)
 }
