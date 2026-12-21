@@ -97,9 +97,12 @@ internal class Output(
 
 internal suspend fun WasiOutput.writeAll(bytes: ByteArray) {
     var offset = 0
+    var step = bytes.size
     while (offset < bytes.size) {
-        val n = write(if (offset == 0) bytes else bytes.copyOfRange(offset, bytes.size))
-        if (n !in 1..(bytes.size - offset)) throw WasiFileSystemException(WasiErrno.IO)
+        val count = minOf(step, bytes.size - offset)
+        val n = write(if (offset == 0) bytes else bytes.copyOfRange(offset, offset + count))
+        if (n !in 1..count) throw WasiFileSystemException(WasiErrno.IO)
+        if (n < count) step = n
         offset += n
     }
 }

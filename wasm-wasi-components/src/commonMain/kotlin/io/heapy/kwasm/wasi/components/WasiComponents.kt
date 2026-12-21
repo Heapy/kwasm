@@ -17,7 +17,7 @@ public class WasiComponents(
         if (nanos != 0uL) delay(((nanos - 1uL) / 1_000_000uL + 1uL).toLong())
     },
     public val preview2: Boolean = true,
-    public val preview3: Boolean = false,
+    public val preview3: Boolean = true,
 ) {
     public fun linker(): ComponentLinker {
         val bindings = WasiBindings()
@@ -28,6 +28,7 @@ public class WasiComponents(
         }
         if (preview3) {
             bindings.p3Types()
+            host.preview3(bindings)
         }
         return ComponentLinker().also { bindings.install(it) }
     }
