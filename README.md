@@ -52,8 +52,9 @@ compile for `wasmWasi` and link WASI Preview 1 on the host.
 | Wide Arithmetic | Opt in at decode time with `Module.decode(bytes, features = ModuleFeatures(wideArithmetic = true))`. |
 
 The [Kotlin bindings](#bindgen-and-gradle-plugin) require one wasm32 memory.
-kwasm does not support threads, shared memory, atomics, guest stack switching,
-WASI Preview 2 or the Component Model (WIT).
+Use the Core module produced by `wasmWasi` directly. kwasm cannot yet load
+WebAssembly components, including WASI 0.2 and 0.3. See the [WASI 0.3 plan](WASI-0.3-PLAN.md).
+Wasm threads, shared memory, atomics and guest stack switching are unsupported.
 
 ### Supported targets
 

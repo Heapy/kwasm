@@ -57,7 +57,7 @@ The [conformance report](wasm-tck/CORE-3.0.md) maps rules to implementation and 
 | Stack switching | **Out of scope** | The Runtime's own suspension mechanism covers the host-side use cases; guest-visible stack switching is not exposed | <https://github.com/WebAssembly/stack-switching> |
 | Custom `name` section | **SHOULD** | Lazy, read-only module, function, local, label, type, table, memory, global, element, data, field and tag names. Malformed payloads are ignored. | [Core appendix](https://webassembly.github.io/spec/core/appendix/custom.html), [extended names](https://github.com/WebAssembly/extended-name-section/blob/main/proposals/extended-name-section/Overview.md) |
 | Wide Arithmetic | **Opt-in extension** | Pass `features = ModuleFeatures(wideArithmetic = true)` to `Module.decode` or `ModuleValidator.validate`. Four operations at `0xfc 19–22` return low and high `i64` words in that order. | [Proposal](https://github.com/WebAssembly/wide-arithmetic/blob/main/proposals/wide-arithmetic/Overview.md) |
-| Component Model / WIT | **Out of scope for the core VM** | Addressed by the bindgen layer (§5.7, M7) | <https://github.com/WebAssembly/component-model> |
+| Component Model / WIT | **Planned above the core VM** | [WASI 0.3 implementation plan](WASI-0.3-PLAN.md) covers component execution and versioned interfaces. See §5.7 for bindgen. | <https://github.com/WebAssembly/component-model> |
 
 `[SPEC-1]` The Runtime MUST reject unsupported features at **validation** time with a diagnostic naming the feature, never by trapping mid-execution.
 
@@ -271,7 +271,6 @@ Flagship demo (post-M6): a durable Kotlin plugin — starts on a JVM server, is 
 2. Long-term EH story: drop legacy encoding once the Kotlin toolchain defaults to `exnref`?
 3. GC deep-mapping onto host classes (zero-copy strings, direct `externref` field access) — research track, JVM-first?
 4. Threads: wait for shared-everything-threads to settle, or ship bounded "instance-per-coroutine + message passing" guidance instead?
-5. WASI 0.3 async (component model) — natural fit for `suspend`; adopt at bindgen level once stabilized?
 
 ## 11. References
 
