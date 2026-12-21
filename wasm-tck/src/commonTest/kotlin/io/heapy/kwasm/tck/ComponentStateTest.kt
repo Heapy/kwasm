@@ -59,6 +59,30 @@ class ComponentStateTest {
     }
 
     @Test
+    fun serviceIdentityDoesNotOverrideNetworkRestrictions() = runBlocking {
+        fun host(network: WasiNetwork, id: String = "test") =
+            WasiComponents(network = network, servicePolicy = id).linker()
+        val source = host(WasiNetwork()).instantiate(module, Store(StoreConfig(canonicalizeNaNs = true)))
+        val bytes = try {
+            source.captureSnapshot()
+        } finally {
+            source.close()
+            source.store.cancel()
+        }
+        for (target in listOf(
+            host(WasiNetwork(localOnly = false)),
+            host(WasiNetwork(maxSockets = 129)),
+            host(WasiNetwork(timeoutMillis = 100)),
+            host(WasiNetwork(), "other"),
+        )) {
+            assertFailsWith<SnapshotStateException> { target.restore(module, bytes) }
+        }
+        val restored = host(WasiNetwork()).restore(module, bytes)
+        restored.close()
+        restored.store.cancel()
+    }
+
+    @Test
     fun rejectUnboundExternalState() = runBlocking {
         for (host in listOf(
             WasiComponents(WasiConfig(standardInput = WasiInput { ByteArray(0) })),

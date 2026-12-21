@@ -116,6 +116,7 @@ internal class GraphReader(
                     val key = blob(limits.maxExternKeyBytes)
                     val value = (hooks as? ComponentResourceHooks)?.rehydrate(name, key)
                         ?: invalidState("external resource '$name' was not authorized")
+                    if (HostIdentity(value) in runtime.owners) invalidState("resource hook returned an existing owner")
                     acquired.add(value)
                     value
                 }

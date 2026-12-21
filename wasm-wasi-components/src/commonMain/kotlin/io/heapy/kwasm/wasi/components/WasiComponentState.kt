@@ -73,6 +73,11 @@ internal class WasiComponentState(private val host: Host) : HostSnapshotParticip
             text(services.workingDirectory.orEmpty())
             WasiTerminal.entries.forEach { flag(it in services.terminals) }
             flag(services.network != null)
+            services.network?.let { network ->
+                flag(network.localOnly)
+                int(network.maxSockets)
+                long(network.timeoutMillis)
+            }
             flag(http.client != null)
             flag(http.next != null)
             text(services.servicePolicy.orEmpty())

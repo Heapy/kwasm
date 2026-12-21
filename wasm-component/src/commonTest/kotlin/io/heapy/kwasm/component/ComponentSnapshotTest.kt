@@ -82,6 +82,50 @@ class ComponentSnapshotTest {
     }
 
     @Test
+    fun aliasedRehydrationRejectsDuplicateOwnershipAndReleasesOnlyOnce() = runBlocking {
+        class Token(val n: Int) : ComponentResource {
+            var drops = 0
+            override suspend fun drop() { drops++ }
+        }
+        val created = mutableListOf<Token>()
+        val linker = ComponentLinker().defineType("token", "token")
+            .defineFunction("issue", "()->own(token)") { Token(created.size).also { created.add(it) } }
+        val module = Component.decode(fixture("host-resource"))
+        val source = linker.instantiate(module, Store(config))
+        val shared = Token(0)
+        val hooks = object : ComponentResourceHooks {
+            override fun externalize(type: String, resource: ComponentResource) =
+                byteArrayOf((resource as Token).n.toByte())
+            override fun rehydrate(type: String, key: ByteArray): ComponentResource = shared
+        }
+        val bytes = try {
+            repeat(2) { source.call("keep") }
+            assertFailsWith<SnapshotStateException> { source.captureSnapshot() }
+            source.captureSnapshot(hooks)
+        } finally {
+            source.close()
+            source.store.cancel()
+        }
+        assertEquals(listOf(1, 1), created.map { it.drops })
+        assertFailsWith<SnapshotStateException> { linker.restore(module, bytes, config, hooks) }
+        assertEquals(1, shared.drops)
+        val copies = mutableListOf<Token>()
+        val independent = object : ComponentResourceHooks by hooks {
+            override fun rehydrate(type: String, key: ByteArray): ComponentResource =
+                Token(key.single().toInt()).also { copies.add(it) }
+        }
+        val restored = linker.restore(module, bytes, config, independent)
+        try {
+            assertEquals(listOf(0, 1), copies.map { it.n })
+            assertContentEquals(bytes, restored.captureSnapshot(independent))
+        } finally {
+            restored.close()
+            restored.store.cancel()
+        }
+        assertEquals(listOf(1, 1), copies.map { it.drops })
+    }
+
+    @Test
     fun rejectCorruptionLimitsAndPartialCapture() = runBlocking {
         val module = Component.decode(fixture("threads"))
         val linker = ComponentLinker()
