@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -27,7 +28,15 @@ kotlin {
     linuxX64()
     macosArm64()
 
+    targets.withType<KotlinNativeTarget>().configureEach {
+        compilations.getByName("main").cinterops.create("network") {
+            defFile(project.file("src/nativeInterop/cinterop/network.def"))
+            includeDirs(project.file("src/nativeInterop/cinterop"))
+        }
+    }
+
     sourceSets {
+        androidMain { kotlin.srcDir("src/jvmMain/kotlin") }
         commonMain.dependencies {
             api(project(":component"))
             api(project(":wasi"))

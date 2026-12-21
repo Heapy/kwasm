@@ -1,0 +1,3 @@
+headers = kwasm_net.h
+headerFilter = kwasm_net.h
+package = io.heapy.kwasm.wasi.net

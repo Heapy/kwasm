@@ -16,6 +16,7 @@ public class WasiComponents(
     public val sleep: suspend (ULong) -> Unit = { nanos ->
         if (nanos != 0uL) delay(((nanos - 1uL) / 1_000_000uL + 1uL).toLong())
     },
+    public val network: WasiNetwork? = null,
     public val preview2: Boolean = true,
     public val preview3: Boolean = true,
 ) {
