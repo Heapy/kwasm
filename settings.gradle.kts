@@ -37,6 +37,7 @@ include(
     ":bindgen-api",
     ":bindgen-ksp",
     ":bindgen-runtime",
+    ":component",
     ":core",
     ":footprint-baseline",
     ":footprint-core",
@@ -47,6 +48,7 @@ include(
     ":tck",
     ":test-support-wat",
     ":wasi",
+    ":wasi-components",
 )
 
 project(":annotations").projectDir = file("wasm-annotations")
@@ -55,6 +57,7 @@ project(":benchmarks").projectDir = file("benchmarks")
 project(":bindgen-api").projectDir = file("wasm-bindgen-api")
 project(":bindgen-ksp").projectDir = file("wasm-bindgen-ksp")
 project(":bindgen-runtime").projectDir = file("wasm-bindgen-runtime")
+project(":component").projectDir = file("wasm-component")
 project(":core").projectDir = file("wasm-core")
 project(":footprint-baseline").projectDir = file("benchmarks/footprint/baseline")
 project(":footprint-core").projectDir = file("benchmarks/footprint/core")
@@ -65,6 +68,7 @@ project(":snapshot").projectDir = file("wasm-snapshot")
 project(":tck").projectDir = file("wasm-tck")
 project(":test-support-wat").projectDir = file("wasm-wat")
 project(":wasi").projectDir = file("wasm-wasi")
+project(":wasi-components").projectDir = file("wasm-wasi-components")
 
 // Isolate the Vector API, native intrinsics and code generators from runtime builds.
 if (providers.gradleProperty("kwasm.vectorStudy").orNull == "true") {

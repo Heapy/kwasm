@@ -114,6 +114,8 @@ jobs:
           mkdir -p artifacts
           wasm_tools="$(bash scripts/prepare-wasm-tools.sh)"
           "$wasm_tools" --version | tee artifacts/wasm-tools.txt
+          ./gradlew --stacktrace :samples-wasi-cli:compileProductionExecutableKotlinWasmWasi
+          python3 scripts/wasi_components.py --tool "$wasm_tools" --testsuite upstream/wasi-testsuite
           read -r -a gradle_tasks <<< "$GRADLE_TASKS"
           tasks=("${gradle_tasks[@]}")
           if [[ "$RUNNER_OS" == Linux ]]; then

@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from wasi_components import Surface, validate_compatibility
+from wasi_components import Surface, validate_compatibility, kotlin_bindings
 
 
 class ContractsTest(unittest.TestCase):
@@ -16,6 +16,15 @@ class ContractsTest(unittest.TestCase):
             "types": [{"name": "handle", "kind": "resource", "owner": {"interface": 0}},
                       {"name": None, "kind": {"handle": {"borrow": 0}}}],
         }
+
+    def test_generation_is_deterministic_and_sensitive_to_result(self):
+        def generate():
+            return kotlin_bindings({"wasi:sample@0.3.0": Surface(self.example)}, "3")
+        expected = generate()
+        self.assertIn("suspend (ComponentResource) -> Long", expected)
+        self.assertEqual(expected, generate())
+        self.example["interfaces"][0]["functions"]["f"]["result"] = "bool"
+        self.assertNotEqual(expected, generate())
 
     def test_patch_requires_same_contract(self):
         guest = list(Surface(self.example).interface(0))
