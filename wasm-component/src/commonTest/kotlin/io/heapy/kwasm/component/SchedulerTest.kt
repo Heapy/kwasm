@@ -77,6 +77,41 @@ class SchedulerTest {
     }
 
     @Test
+    fun rejectedAsyncImportLeavesItsOwnArgumentWithTheCaller() = runBlocking {
+        for (limit in 1..2) {
+            var drops = 0
+            var consumed = 0
+            val module = Component.decode(fixture("async-resource"), ComponentLimits(maxTasks = limit))
+            val instance = ComponentLinker().defineType("token", "token")
+                .defineFunction("issue", "()->own(token)") {
+                    componentFuture { awaitCancellation() }
+                    object : ComponentResource {
+                        override suspend fun drop() { drops++ }
+                    }
+                }
+                .defineFunction("consume", "async (value:own(token))->_") {
+                    consumed++
+                    (it.single() as ComponentResource).drop()
+                }
+                .instantiate(module)
+            try {
+                if (limit == 1) {
+                    val failure = assertFailsWith<ComponentTrap> { instance.call("run") }
+                    assertContains(failure.message.orEmpty(), "host operations")
+                    assertEquals(0, consumed)
+                } else {
+                    assertEquals(2, instance.call("run"))
+                    assertEquals(1, consumed)
+                }
+            } finally {
+                instance.close()
+                instance.store.cancel()
+            }
+            assertEquals(1, drops)
+        }
+    }
+
+    @Test
     fun aSynchronousCallerCanCancelABackpressuredTaskOrAReadyCallback() = runBlocking {
         val instance = ComponentLinker().instantiate(Component.decode(fixture("cancel-child")))
         try {

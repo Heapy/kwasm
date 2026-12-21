@@ -153,12 +153,12 @@ internal suspend fun Activation.asyncLower(
     try {
         if (target is Lifted) {
             sub.task = runtime.scheduler.start(target, sub::inputs, sub::resolve)
-        } else {
+        } else sub.launch {
+            // Reserve host capacity before lifting any owned arguments out of the guest.
             val args = sub.inputs()
             if (target is ResumableComponentFunction) {
-                sub.operation = target.begin(args)
-                sub.launch()
-            } else sub.launch { target.call(args) }
+                target.begin(args).also { sub.operation = it }.resume()
+            } else target.call(args)
         }
         if (sub.state >= 2) return i32(sub.take().payload)
         handles.add(sub)
