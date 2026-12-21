@@ -6,6 +6,12 @@ import kotlin.test.assertTrue
 
 class ConfiguredWasiTestsuiteJvmTest {
     @Test
+    fun configuredCompatibility() = runBlocking {
+        val root = System.getProperty("kwasm.wasi.components.dir") ?: return@runBlocking
+        verifyWasiCompatibility { name -> java.nio.file.Files.readAllBytes(java.nio.file.Path.of(root, name)) }
+    }
+
+    @Test
     fun configuredOfficialPreview1Corpus() = runBlocking {
         runConfiguredWasiTestsuite()
     }

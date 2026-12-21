@@ -357,10 +357,29 @@ def fixtures(tool, cache, testsuite, update):
          "response": {"status": 201, "body": "message"}},
         {"type": "kill", "signal": "SIGINT"}, {"type": "wait"}]}
     p3.append(case(tool, cache / "middleware.wasm", "wasi:http/handler@0.3.3", forward, contracts))
+    p3.append(case(tool, cache / "two-runs.wasm", "wasi:cli/run@0.3.3", dict(simple, exit_code=1), contracts))
     for name, cases in [("p2", p2), ("p3", p3)]:
         output(FIXTURES / f"{name}.json", json.dumps(cases, indent=2, sort_keys=True) + "\n", update)
     validate_compatibility(contracts, (FIXTURES / "stable.wit.txt").read_text().splitlines())
     output(FIXTURES / "guests.wit.txt", "\n".join(sorted(contracts)) + "\n", update)
+    # A self-contained, read-only input directory for the JVM, Native and simulator runners.
+    suite = cache / "suite"
+    suite.mkdir(exist_ok=True)
+    (suite / "sum-p1.wasm").write_bytes(GUEST.read_bytes())
+    for name, cases in [("p2", p2), ("p3", p3)]:
+        manifest = name + ".json"
+        (suite / manifest).write_bytes((FIXTURES / manifest).read_bytes())
+        for row in cases:
+            source = (folder if "sha256" in row else cache) / row["name"]
+            (suite / source.name).write_bytes(source.read_bytes())
+    fs = folder / "fs-tests.dir"
+    if sorted(x.name for x in fs.iterdir()) != ["a.txt", "b.txt"]:
+        raise ValueError("unexpected upstream filesystem image")
+    (suite / fs.name).mkdir(exist_ok=True)
+    for file in fs.iterdir():
+        if not file.is_file() or file.is_symlink():
+            raise ValueError(f"invalid filesystem fixture {file}")
+        (suite / fs.name / file.name).write_bytes(file.read_bytes())
     print(f"Verified {len(p2)} P2 and {len(p3)} P3 components, including all 44 upstream fixtures")
 
 

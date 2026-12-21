@@ -446,6 +446,7 @@ kotlin {
                 implementation(project(":core"))
                 implementation(project(":test-support-wat"))
                 implementation(project(":wasi"))
+                implementation(project(":wasi-components"))
             }
         }
         commonTest.dependencies {
@@ -535,6 +536,7 @@ val checkedInWasiExclusionFiles = fileTree("src/commonMain/resources/wasi-exclus
 val preview1WasiExclusions =
     layout.projectDirectory.file("src/commonMain/resources/wasi-exclusions/preview1.txt")
 val configuredWasiTestsuite = providers.gradleProperty("kwasm.wasi.testsuiteDir")
+val componentSuite = providers.gradleProperty("kwasm.wasi.componentsDir").orNull?.let { rootProject.file(it) }
 val incomingSnapshot = providers.gradleProperty("kwasm.tck.snapshotInput").orNull?.let { rootProject.file(it) }
 val transferInput = providers.gradleProperty("kwasm.tck.transferInput").orNull?.let { rootProject.file(it) }
 val transferRoot = layout.buildDirectory.dir("transfer")
@@ -547,6 +549,10 @@ val configuredNativeCorpusTestTasks = setOf(
 )
 
 tasks.named<Test>("jvmTest") {
+    componentSuite?.let { input ->
+        inputs.dir(input).withPropertyName("kwasm.wasi.components").withPathSensitivity(PathSensitivity.RELATIVE)
+        systemProperty("kwasm.wasi.components.dir", input.absolutePath)
+    }
     simdReference?.let { runner ->
         inputs.file(runner).withPathSensitivity(PathSensitivity.NONE)
         systemProperty("kwasm.tck.simdReference", runner.absolutePath)
@@ -622,6 +628,10 @@ private fun KotlinNativeTest.corpusEnvironment(key: String, path: File) {
 
 tasks.withType<KotlinNativeTest>().configureEach {
     if (name !in configuredNativeCorpusTestTasks) return@configureEach
+    componentSuite?.let { input ->
+        inputs.dir(input).withPropertyName("kwasm.wasi.components").withPathSensitivity(PathSensitivity.RELATIVE)
+        corpusEnvironment("KWASM_WASI_COMPONENTS_DIR", input)
+    }
     val output = transferRoot.get().dir(name).asFile
     outputs.dir(output)
     corpusEnvironment("KWASM_TCK_TRANSFER_OUTPUT", output)

@@ -20,7 +20,7 @@ The [0.2 manifest](p2.json) covers a standalone command, Kotlin with the command
 adapter and the [Kotlin HTTP sample](https://github.com/Kotlin/sample-wasi-http-kotlin/tree/9fa5b53c74046a27f3f3e15e743832d2ba57dfb3).
 The script builds the pinned Kotlin generator with Cargo and checks the SHA-256
 of the complete proxy before reusing a cached copy. The [0.3 manifest](p3.json)
-covers a pure async command, a [middleware](worlds/middleware.wat) compiled
+covers a pure async command, a dual-version command, a [middleware](worlds/middleware.wat) compiled
 against the 0.3.3 HTTP world and
 44 fixtures from [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite).
 An empty expectation object uses the upstream defaults. A runner must invoke

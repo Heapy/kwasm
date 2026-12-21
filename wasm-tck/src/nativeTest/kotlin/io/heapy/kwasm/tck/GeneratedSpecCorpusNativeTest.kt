@@ -332,7 +332,7 @@ private fun writeNativeBytes(path: String, bytes: ByteArray) {
     }
 }
 
-private fun readNativeBytes(path: String): ByteArray {
+internal fun readNativeBytes(path: String): ByteArray {
     val file = fopen(path, "rb")
         ?: error("Cannot open file '$path' (errno ${posix_errno()})")
     try {
@@ -359,7 +359,7 @@ private fun readNativeBytes(path: String): ByteArray {
     }
 }
 
-private fun environment(name: String): String? =
+internal fun environment(name: String): String? =
     getenv(name)?.toKString()?.takeIf(String::isNotBlank)
 
 private fun confinedPrefix(root: String): String =
