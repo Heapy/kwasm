@@ -79,8 +79,7 @@ internal class ByteTransfer(val pipe: Pipe, val sink: ComponentByteSink) : Compo
             output.notifyProgress()
             return
         }
-        val values = source.read(minOf(source.chunk, sink.maximum))
-        pending = ByteArray(values.size) { (values[it] as Int).toByte() }
+        pending = source.readBytes(minOf(source.chunk, sink.maximum))
         resume(output)
     }
 

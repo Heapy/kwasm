@@ -39,6 +39,27 @@ class ChannelTest {
     }
 
     @Test
+    fun byteChunksKeepUnsignedValuesAndDoNotAliasGuestStorage() = exercise { opts ->
+        val memory = CanonicalMemory(this, opts).memory
+        val data = byteArrayOf(0, 127, -128, -1, 4)
+        memory.store(65531, data)
+        fun buffer(pos: Long, length: Int) = GuestBuffer(CanonicalABI(CallScope(this), opts), byte, pos, length)
+        val read = buffer(65531, 5)
+        assertFailsWith<ComponentTrap> { read.read(5) }
+        val first = read.read(4)
+        assertEquals(listOf<Any?>(0, 127, 128, 255), first)
+        assertEquals(listOf<Any?>(4), read.read(1))
+        memory.fill(65531, 5, 0)
+        val write = buffer(65532, 4)
+        write.write(first)
+        assertEquals(4, write.progress)
+        assertContentEquals(data.copyOf(4), memory.load(65532, 4))
+        buffer(0, 2).write(listOf(128, 235))
+        assertContentEquals(byteArrayOf(-128, -21), memory.load(0, 2))
+        assertFailsWith<ComponentTrap> { buffer(0, 1).write(listOf(256)) }
+    }
+
+    @Test
     fun writerProgressIsBoundedByReaderAndClosedReaderNotifiesWriter() = exercise { opts ->
         val pair = op(stream, 0, opts)
         val reader = pair.toInt()

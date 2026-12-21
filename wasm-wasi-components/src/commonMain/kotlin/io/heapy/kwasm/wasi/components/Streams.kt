@@ -5,8 +5,9 @@ import io.heapy.kwasm.wasi.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 
-internal fun ByteArray.elements(): List<Any?> = List(size) { this[it].toInt() and 255 }
-internal fun List<Any?>.bytes(): ByteArray = ByteArray(size) { (this[it] as Int).toByte() }
+internal fun ByteArray.elements(): List<Any?> = ByteElements(this)
+internal fun List<Any?>.bytes(): ByteArray =
+    if (this is ByteElements) bytes else ByteArray(size) { (this[it] as Int).toByte() }
 
 /** A reader and a separate completion future, as returned by the 0.3 stream APIs. */
 internal class ReadOperation(

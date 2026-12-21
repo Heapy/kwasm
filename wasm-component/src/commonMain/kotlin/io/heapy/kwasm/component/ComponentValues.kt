@@ -1,6 +1,7 @@
 package io.heapy.kwasm.component
 
 import io.heapy.kwasm.ExperimentalKwasmApi
+import io.heapy.kwasm.InternalKwasmApi
 
 /** A field name belongs to its record type. Declaration order is preserved on the wire. */
 @ExperimentalKwasmApi
@@ -17,6 +18,13 @@ public data class ComponentVariant(public val case: String, public val value: An
 @ExperimentalKwasmApi
 public interface ComponentResource {
     public suspend fun drop() {}
+}
+
+/** An owned chunk of stream<u8>. The array never refers to live guest memory. */
+@InternalKwasmApi
+public class ByteElements(public val bytes: ByteArray) : AbstractList<Int>(), RandomAccess {
+    override val size: Int get() = bytes.size
+    override fun get(index: Int): Int = bytes[index].toInt() and 255
 }
 
 /** A read returns null at end of stream. Implementations must respect the consumer's bound. */

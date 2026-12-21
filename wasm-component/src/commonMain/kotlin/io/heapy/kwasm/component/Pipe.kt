@@ -14,10 +14,12 @@ internal class GuestBuffer(
     val remaining get() = length - progress
     private val stride = type.layout.size
     private val limit = abi.frame.runtime.limits
-    val chunk get() = minOf(remaining, limit.maxChunkElements, limit.maxElements)
+    private val maximum = minOf(limit.maxChunkElements, limit.maxElements, limit.maxTransferBytes / maxOf(1, stride))
+    val chunk get() = minOf(remaining, maximum)
 
     init {
         if (length !in 0 until (1 shl 28)) trap("invalid stream length")
+        if (length != 0 && maximum == 0) trap("stream element exceeds transfer limit")
         if (type.kind != Kind.UNIT) {
             if (address % type.layout.alignment != 0L) trap("misaligned stream buffer")
             abi.storage.memory.checkRange(address, length.toLong() * stride)
@@ -26,7 +28,13 @@ internal class GuestBuffer(
 
     private fun position(): Long = address + progress.toLong() * stride
 
+    fun readBytes(n: Int): ByteArray {
+        if (type.kind != Kind.U8 || n !in 0..chunk) trap("invalid byte stream read")
+        return abi.storage.memory.load(position(), n).also { progress += n }
+    }
+
     suspend fun read(n: Int): List<Any?> {
+        if (type.kind == Kind.U8) return ByteElements(readBytes(n))
         if (n !in 0..chunk) trap("invalid stream read length")
         return abi.scope.use {
             val result = List(n) {
@@ -40,6 +48,11 @@ internal class GuestBuffer(
 
     suspend fun write(values: List<Any?>) {
         if (values.size > chunk) trap("stream producer exceeded buffer bound")
+        if (type.kind == Kind.U8 && values is ByteElements) {
+            abi.storage.memory.store(position(), values.bytes)
+            progress += values.size
+            return
+        }
         abi.scope.use {
             abi.frame.guarded {
                 for (value in values) {
