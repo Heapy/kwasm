@@ -47,6 +47,12 @@ public class WasiComponents(
         return bindings
     }
 
+    internal fun commandSignature(name: String): String? = when {
+        preview2 && name in p2 -> "()->result(_,_)"
+        preview3 && name in p3 -> "async ()->result(_,_)"
+        else -> null
+    }
+
     /** Ambiguous worlds require the exact declared export, including the patch. */
     public suspend fun run(
         component: Component,
@@ -55,8 +61,8 @@ public class WasiComponents(
     ): Int {
         val commands = component.exports.filter { key ->
             val name = component.exportName(key)?.implements ?: key
-            (preview2 && name in p2 || preview3 && name in p3) &&
-                component.exportSignature(key, "run") == if (name in p3) "async ()->result(_,_)" else "()->result(_,_)"
+            val signature = commandSignature(name) ?: return@filter false
+            component.exportSignature(key, "run") == signature
         }
         val export = entry ?: commands.singleOrNull()
             ?: throw ComponentLinkException("expected one enabled wasi:cli/run export, found $commands")

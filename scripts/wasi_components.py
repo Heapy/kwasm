@@ -276,7 +276,7 @@ def kotlin_bindings(packages, minor):
              "import io.heapy.kwasm.component.*", ""]
     types = []
     for package, surface in sorted(packages.items()):
-        if f"@0.{minor}." not in package:
+        if f"@0.{minor}." not in package or package.startswith("wasi:sockets@0.2."):
             continue
         description, = [pkg for pkg in surface.doc["packages"] if pkg["name"] == package]
         for iface, i in sorted(description["interfaces"].items()):

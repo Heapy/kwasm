@@ -48,6 +48,12 @@ kotlin {
     }
 }
 
+tasks.named<Test>("jvmTest") {
+    val wit = rootProject.layout.projectDirectory.file("wasm-tck/components/stable.wit.txt")
+    inputs.file(wit).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("kwasm.stableWit", wit.asFile.absolutePath)
+}
+
 publishing {
     publications.withType<MavenPublication>().configureEach {
         artifactId = if (name == "kotlinMultiplatform") "kwasm-wasi-components" else "kwasm-wasi-components-$name"

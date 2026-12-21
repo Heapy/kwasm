@@ -7,7 +7,7 @@ import io.heapy.kwasm.component.ComponentLinker
 internal class WasiBindings {
     class Member(val signature: String, val function: ComponentFunction)
     val interfaces = mutableMapOf<String, MutableMap<String, Member>>()
-    private val types = mutableMapOf<String, MutableMap<String, String>>()
+    val types = mutableMapOf<String, MutableMap<String, String>>()
 
     fun type(instance: String, name: String, signature: String) {
         types.getOrPut(instance) { mutableMapOf() }[name] = signature
