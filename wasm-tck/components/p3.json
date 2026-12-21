@@ -1,0 +1,1453 @@
+[
+  {
+    "entry": "wasi:cli/run@0.3.3",
+    "expect": {
+      "exit_code": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "imports": [],
+    "name": "async-p3.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "args": [
+            "a",
+            "b",
+            "42"
+          ],
+          "env": {
+            "baz": "42",
+            "foo": "bar"
+          },
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/environment@0.3.0",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "cli-env.wasm",
+    "sha256": "130adeb1eb6e5dae9865d1cf60a08f4979475c6e653ad76ae46750c652a84c16"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "exit_code": 1,
+          "type": "wait"
+        }
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/exit@0.3.0",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "cli-exit.wasm",
+    "sha256": "294d59cc87d409180119348ec63b488ecb7b73102f69533ecccb16f43de7a4a7"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "id": "stdin",
+          "payload": "Hello, world!",
+          "type": "write"
+        },
+        {
+          "id": "stdout",
+          "payload": "Hello, world!",
+          "type": "read"
+        },
+        {
+          "id": "stderr",
+          "payload": "Hello, world!",
+          "type": "read"
+        },
+        {
+          "type": "wait"
+        }
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stderr@0.3.0",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdin@0.3.0",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/stdout@0.3.0",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:cli/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "cli-stdio-roundtrip.wasm",
+    "sha256": "fe8b4875e6766f725bfdc70e40669fa0d71d581d56e2e16d56c79620d444ae48"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {},
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stderr@0.3.0",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdin@0.3.0",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/stdout@0.3.0",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:cli/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "cli-stdio.wasm",
+    "sha256": "54af11c4bc3a17e5ab52bc94510f7b5c6e618f90a8e01c2f9f6e321649292dc6"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "id": "stdout",
+          "payload": "READY",
+          "type": "read"
+        },
+        {
+          "id": "stdin",
+          "payload": "x",
+          "type": "write"
+        },
+        {
+          "type": "wait"
+        }
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdin@0.3.0",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/stdout@0.3.0",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:cli/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "cli-stdout-flush.wasm",
+    "sha256": "e10b54b6b618e7260d8003b755de3d1df966c7711620ae3d9448cb073c39c50e"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {},
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-input@0.3.0",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-output@0.3.0",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stderr@0.3.0",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdin@0.3.0",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:cli/terminal-stdout@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "cli-terminal.wasm",
+    "sha256": "b8c04d952e1edee4cf24a7961d01eaf6249ee09c868b17b4fc75ce38405864f5"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/system-clock@0.3.0",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-advise.wasm",
+    "sha256": "227004acf2b6b8a1da05aba7e2d7f89d48b17fd7ea83ba74d2593b9b1cfeff76"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-dotdot.wasm",
+    "sha256": "102d499fe4b94d853e0d5687baff3d66e309f3906d0cb528c2af47d104e071ba"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-flags-and-type.wasm",
+    "sha256": "83f5c7f00a214503a0aaf9818caff237cfc8a0926f018edb80dee6cafbacdffb"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-hard-links.wasm",
+    "sha256": "5d975fa2358cb6bea91feb504da7cba6742e64602eb170f61bd242bea25e7d3b"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/system-clock@0.3.0",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-io.wasm",
+    "sha256": "3b14bd4da3c30bfe5620cd62d506dc0bfe8c631c900ed0c47151eb2cda9e0c6f"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-is-same-object.wasm",
+    "sha256": "b5ec6d975f74ae906c8b91b88404ef033834d918852179763ff2682fb0cf5105"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/system-clock@0.3.0",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-metadata-hash.wasm",
+    "sha256": "92210a0534868cf57ec728a59965386808f8aa4081d6f9fddd189cdb87a85122"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-mkdir-rmdir.wasm",
+    "sha256": "8dea9a844c66f91c786bfaebe4310c914b7c4797351d2339c1a74cff94eb1842"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-open-errors.wasm",
+    "sha256": "b3a694667c49802a1961a17119bf7f41d04ecddbdef4bfd7217aa082b31d90bd"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-read-directory.wasm",
+    "sha256": "440dd32e64f8241dbed6f9ec778353edc94cda263a158a6ead891ee873fde05d"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-rename.wasm",
+    "sha256": "a1846efad95629e447ce8175ad1a1f3978657cd49fe3cd5c16c25eb85c9e9710"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/system-clock@0.3.0",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-set-size.wasm",
+    "sha256": "b3e3fd3a026d12fda31914275e3a5d27410f478fb0a990b8fd70ec478129c42d"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/system-clock@0.3.0",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-stat.wasm",
+    "sha256": "9c933cf9b47e761ff8e3c4ee0f696e95f9edd5ce680ddd8ddee4480aa9b9644c"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "root": "fs-tests.dir"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:filesystem/preopens@0.3.0",
+      "wasi:filesystem/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "filesystem-unlink-errors.wasm",
+    "sha256": "7c8c128b4a4e23913c5746edbce638431c1954c1e3012b1f0f2eadfcfcaf74ad"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "http"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:http/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "http-fields.wasm",
+    "sha256": "4dd294adb19578bcd2da99b13ebf19c724e71d4820e0adc15a685de617e5b483"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "http"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/types@0.3.0",
+      "wasi:http/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "http-request-options.wasm",
+    "sha256": "5aa14788d9a3fe5cc6a1cdd3f3ab522c37482ccfebd1e45b002d7cafa56b7ce2"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "http"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:http/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "http-request.wasm",
+    "sha256": "822ed58235cd8b8ba7efe8ffcad96c899fbd78c9ffe5f66acce9be0b39e2978b"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "http"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:http/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "http-response.wasm",
+    "sha256": "77057f2c9b98e68326ad31d656fb911bc548abb6c6323e4ee2d1b604b99dfc3e"
+  },
+  {
+    "entry": "wasi:http/handler@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "body": "hello, echo",
+          "method": "POST",
+          "path": "/echo",
+          "response": {
+            "body": "hello, echo",
+            "headers": {
+              "content-type": "application/octet-stream"
+            },
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "body": "",
+          "method": "POST",
+          "path": "/echo",
+          "response": {
+            "body": "",
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "headers": {
+            "x-echo": "ping"
+          },
+          "method": "GET",
+          "path": "/reflect-header",
+          "response": {
+            "headers": {
+              "x-echoed": "ping"
+            },
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "method": "GET",
+          "path": "/whatever",
+          "response": {
+            "status": 404
+          },
+          "type": "request"
+        },
+        {
+          "signal": "SIGINT",
+          "type": "kill"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "http"
+      ],
+      "world": "wasi:http/service"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:http/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "http-service-echo.wasm",
+    "sha256": "9f02f0697bb669f8745ad96d1be4d6c0585fefea0ee4e48924934fb74a014cfd"
+  },
+  {
+    "entry": "wasi:http/handler@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "method": "GET",
+          "path": "/whoami",
+          "response": {
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "signal": "SIGINT",
+          "type": "kill"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "http"
+      ],
+      "world": "wasi:http/service"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:http/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "http-service-uri.wasm",
+    "sha256": "e3532abe16a6ce15ee3adb2e73cd9cb7ac467ac1d33a156634a449c6afe61665"
+  },
+  {
+    "entry": "wasi:http/handler@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "method": "GET",
+          "path": "/",
+          "response": {
+            "body": "hey\n",
+            "headers": {
+              "content-type": "text/plain"
+            },
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "method": "GET",
+          "path": "/",
+          "response": {
+            "body": "hey\n",
+            "headers": {
+              "content-type": "text/plain"
+            },
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "method": "GET",
+          "path": "/whatever",
+          "response": {
+            "status": 404
+          },
+          "type": "request"
+        },
+        {
+          "method": "POST",
+          "path": "/whatever",
+          "response": {
+            "status": 405
+          },
+          "type": "request"
+        },
+        {
+          "signal": "SIGINT",
+          "type": "kill"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "http"
+      ],
+      "world": "wasi:http/service"
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:http/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "http-service.wasm",
+    "sha256": "8f7e156ae09c92b98cce3b3c3ed7258e9c629cae9961000b347753d841bbee1b"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {},
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/monotonic-clock@0.3.0",
+      "wasi:clocks/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "monotonic-clock.wasm",
+    "sha256": "f6535561a31e66502e4ace70f730fed112b4c05e28f2c4a6acd84698d4c09b6b"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {},
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/monotonic-clock@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "multi-clock-wait.wasm",
+    "sha256": "6a86f5cf347c1d5a840dce63f7af15066747d187399a2f934877f350a983f389"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {},
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:random/insecure-seed@0.3.0",
+      "wasi:random/insecure@0.3.0",
+      "wasi:random/random@0.3.0"
+    ],
+    "name": "random.wasm",
+    "sha256": "6a0a3111a66d8c50802fdf8cf44aa3c41b704bd02200957403af0788bcd53165"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "exit_code": 1,
+          "type": "wait"
+        }
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "run-with-err.wasm",
+    "sha256": "25acfc3111fc415b43c9720c7ed1a2a9675636adae54457b148baf3b4aae1cfc"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "id": "echo-server",
+          "protocol_type": "tcp",
+          "type": "connect"
+        },
+        {
+          "id": "echo-server",
+          "payload": "Hello, world",
+          "type": "send"
+        },
+        {
+          "id": "echo-server",
+          "payload": "Hello, world",
+          "type": "recv"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-echo.wasm",
+    "sha256": "3300edb721bee77416d650c3968a3875b9215c6c602f32a4ef857fe9c97aa6b3"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-tcp-bind.wasm",
+    "sha256": "06b2d5a92a24b41600c501b7dde799ea7e2a01b3e43d9a6bfaf42f6157af68a7"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-tcp-connect.wasm",
+    "sha256": "804d44f22ed559db57f1ee8f751763941185ef1cb72a70d8f9060155861f116c"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-tcp-listen.wasm",
+    "sha256": "47b15def1dec769de6060b9b3ef1e4557d42fc2353d8605c7433c78eb39ac509"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {},
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-tcp-properties.wasm",
+    "sha256": "0b0569106037adc872938a4e7e9506dcbd9401cb236d20327af40c75e0355f75"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-tcp-receive.wasm",
+    "sha256": "fe83a976a03afbec997053afc5c1c9887b1f12acb002673728950149e117b6d3"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-tcp-send.wasm",
+    "sha256": "7d6e00878330d616597eaf887c17ae7b2a77a37b02e2a976618d0ce8c6a3e74b"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-udp-bind.wasm",
+    "sha256": "f037150e42d63093207ef207061ddfbe8eebc2d2800b207509a7217f68af8995"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-udp-connect.wasm",
+    "sha256": "38b5f66301c1489df6132e443e264e6fb9d6f6cb4175b096cf6c65d0e510bcca"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {},
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-udp-properties.wasm",
+    "sha256": "05630dd89ada31d6d9c72e306c6b4d4b9979a093d70dc3986e968283b107a581"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-udp-receive.wasm",
+    "sha256": "e9b7bb9e04047595398fef1be60751792b6ca7dfd70d114b3821da65cd5ee654"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "proposals": [
+        "sockets"
+      ]
+    },
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4",
+      "wasi:sockets/types@0.3.0"
+    ],
+    "name": "sockets-udp-send.wasm",
+    "sha256": "248e7da0bf69ba57f1e7b0981fe8552bf5f877d322a60f64fdc0ec8ac2c4cd14"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.0",
+    "expect": {},
+    "imports": [
+      "wasi:cli/environment@0.2.4",
+      "wasi:cli/exit@0.2.4",
+      "wasi:cli/stderr@0.2.4",
+      "wasi:cli/stdin@0.2.4",
+      "wasi:cli/stdout@0.2.4",
+      "wasi:cli/terminal-input@0.2.4",
+      "wasi:cli/terminal-output@0.2.4",
+      "wasi:cli/terminal-stderr@0.2.4",
+      "wasi:cli/terminal-stdin@0.2.4",
+      "wasi:cli/terminal-stdout@0.2.4",
+      "wasi:clocks/system-clock@0.3.0",
+      "wasi:clocks/types@0.3.0",
+      "wasi:io/error@0.2.4",
+      "wasi:io/poll@0.2.4",
+      "wasi:io/streams@0.2.4"
+    ],
+    "name": "wall-clock.wasm",
+    "sha256": "4aa0581d942d1f299682a64363c933be500100cf4ac1bdca11430c419f87c935"
+  }
+]

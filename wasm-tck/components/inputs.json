@@ -1,0 +1,45 @@
+{
+  "wit": {
+    "repository": "WebAssembly/WASI",
+    "license": "W3C CLA",
+    "releases": {
+      "0.2.12": "2b0e47bc02953267ad163c6c1188b65baed1292351998cb032f3dcd28d005992",
+      "0.3.3": "d2e1419b128e66b6752320ab6de1fb9f43eabdf20224d14e6d6bf7dbd593a82d"
+    }
+  },
+  "component-model": {
+    "repository": "WebAssembly/component-model",
+    "license": "Apache-2.0",
+    "commit": "79e3205ce5226dbe7dcd0ab9e6279624b9785c8c",
+    "design/mvp": {
+      "Binary.md": "820a26593e22176ea7398dfa3903d2669f74d6cf22931536c16b956636791f0d",
+      "CanonicalABI.md": "596a19398e25eb54e3477712b575469e5d06cba552fe7ae94135621415923849",
+      "Concurrency.md": "6c400aebe602fe0be9ea29e2040cc500125396b438dc0802e5eee2b2e7003a15",
+      "Explainer.md": "be1865d6b064e060ef9b7612d3398cbba902ae644e46cb6ca17e0ba93d874699",
+      "WIT.md": "c730a7bacf4744b85fdc4b9e41d51615bf2dbf670e3b6179641c5d4b7c094f75"
+    }
+  },
+  "wasm-tools": {
+    "repository": "bytecodealliance/wasm-tools",
+    "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+    "version": "1.264.0",
+    "archives": "scripts/prepare-wasm-tools.sh"
+  },
+  "wasmtime": {
+    "repository": "bytecodealliance/wasmtime",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "version": "49.0.1",
+    "wasi_snapshot_preview1.command.wasm": "86c8831972e5a9786b778dbfd337fa38c29cc707762f9bb07f0b553029637f76",
+    "binaryArchives": {
+      "aarch64-macos": "93dde14d4efb20046e5af75517ac6a7f2246f6c2370fecff8f68839d4a9028f7",
+      "aarch64-linux": "7607529c40fed69c0f5d2a6fafa8c560b9e3c18ded31d8f1b13098afe49b7480",
+      "x86_64-linux": "c71f7e0d30a92e418f0d17db7c6d8f6664c1ad764340a1278678f4209deab534"
+    }
+  },
+  "testsuite": {
+    "repository": "WebAssembly/wasi-testsuite",
+    "license": "Apache-2.0",
+    "commit": "caf3b66fa3457cc17156864d971387a7e9f5933b",
+    "path": "tests/rust/testsuite/wasm32-wasip3"
+  }
+}

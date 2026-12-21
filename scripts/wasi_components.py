@@ -1,0 +1,249 @@
+"""Reproduce the WASI component contracts, using wasm-tools only at build time."""
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "wasm-tck/components"
+PINS = json.loads((FIXTURES / "inputs.json").read_text())
+ADAPTER = "wasi_snapshot_preview1.command.wasm"
+GUEST = ROOT / ("samples/wasi-cli/build/compileSync/wasmWasi/main/productionExecutable"
+                "/kotlin/kwasm-samples-wasi-cli.wasm")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def artifact(url, dest, expected):
+    if dest.exists():
+        data = dest.read_bytes()
+    else:
+        with urllib.request.urlopen(url, timeout=90) as response:
+            data = response.read()
+    if sha(data) != expected:
+        raise ValueError(f"{dest}: unexpected SHA-256 {sha(data)}")
+    if not dest.exists():
+        dest.write_bytes(data)
+    return data
+
+
+def release(project, version, name):
+    return f"https://github.com/{PINS[project]['repository']}/releases/download/v{version}/{name}"
+
+
+def wit(tool, source):
+    return json.loads(subprocess.check_output([tool, "component", "wit", source, "--json"]))
+
+
+def item_name(package, name):
+    module, version = package.split("@")
+    return f"{module}/{name}@{version}"
+
+
+class Surface:
+    """Strip docs, numeric IDs and resolver order, retaining the ABI and resource owners."""
+
+    def __init__(self, doc):
+        self.doc = doc
+        self.names = {
+            index: item_name(package["name"], name)
+            for package in doc["packages"]
+            for name, index in package["interfaces"].items()
+        }
+        self.memo = {}
+
+    def shape(self, index):
+        if index is None:
+            return "_"
+        if isinstance(index, str):
+            return index
+        if index in self.memo:
+            return self.memo[index]
+        value = self.doc["types"][index]
+        kind = value["kind"]
+        if kind == "resource":
+            result = self.names[value["owner"]["interface"]] + "#" + value["name"]
+        elif "type" in kind:
+            result = self.shape(kind["type"])
+        else:
+            (tag, body), = kind.items()
+            if tag in ("option", "list", "future", "stream"):
+                members = [self.shape(body)]
+            elif tag == "handle":
+                (tag, resource), = body.items()
+                members = [self.shape(resource)]
+            elif tag == "tuple":
+                members = [self.shape(v) for v in body["types"]]
+            elif tag == "result":
+                members = [self.shape(body[k]) for k in ("ok", "err")]
+            elif tag in ("record", "variant"):
+                members = [v["name"] + ":" + self.shape(v["type"]) for v in
+                           body["fields" if tag == "record" else "cases"]]
+            elif tag in ("enum", "flags"):
+                members = [v["name"] for v in body["flags" if tag == "flags" else "cases"]]
+            else:
+                raise ValueError(f"unhandled WIT type {kind}")
+            result = tag + "(" + ",".join(members) + ")"
+        self.memo[index] = result
+        return result
+
+    def functions(self, index):
+        for name, f in self.doc["interfaces"][index]["functions"].items():
+            kind = f["kind"]
+            asynchronous = (kind if isinstance(kind, str) else next(iter(kind))).startswith("async-")
+            args = [(arg["name"], self.shape(arg["type"])) for arg in f["params"]]
+            yield name, asynchronous, args, self.shape(f.get("result"))
+
+    def interface(self, index):
+        iface = self.doc["interfaces"][index]
+        prefix = self.names[index]
+        yield "interface " + prefix
+        for name, obj in iface["types"].items():
+            yield f"type {prefix}#{name} {self.shape(obj)}"
+        for name, asynchronous, args, result in self.functions(index):
+            params = ",".join(k + ":" + t for k, t in args)
+            yield f"func {prefix}#{name} {'async ' if asynchronous else ''}({params})->{result}"
+
+    def interfaces(self, world, field):
+        return [v["interface"]["id"] for v in world[field].values()]
+
+    def package(self, name):
+        package, = [pkg for pkg in self.doc["packages"] if pkg["name"] == name]
+        for index in package["interfaces"].values():
+            yield from self.interface(index)
+        for label, wid in package["worlds"].items():
+            world = self.doc["worlds"][wid]
+            fields = [
+                direction + "=" + ",".join(sorted(self.names[i] for i in self.interfaces(world, direction)))
+                for direction in ("imports", "exports")
+            ]
+            yield f"world {item_name(name, label)} " + " ".join(fields)
+
+
+def read_packages(tool, cache):
+    for version, digest in PINS["wit"]["releases"].items():
+        folder = "wasi-wit-" + version
+        name = folder + ".tar.gz"
+        archive = artifact(release("wit", version, name), cache / name, digest)
+        with tempfile.TemporaryDirectory() as tmp:
+            with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+                for entry in bundle:
+                    if not entry.isfile():
+                        continue
+                    parts = Path(entry.name).parts
+                    if parts[0] != folder or ".." in parts or not entry.name.endswith(".wit"):
+                        raise ValueError(entry.name)
+                    target = Path(tmp) / entry.name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(bundle.extractfile(entry).read())
+            for package in sorted((Path(tmp) / folder).iterdir()):
+                yield f"wasi:{package.name}@{version}", Surface(wit(tool, package))
+
+
+def output(path, body, update):
+    if update:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    elif not path.exists() or path.read_text(encoding="utf-8") != body:
+        raise ValueError(f"contract changed: {path}. Inspect the inputs before --update")
+
+
+def signatures(tool, cache, update):
+    packages = dict(read_packages(tool, cache))
+    rows = {line for pkg, surface in packages.items() for line in surface.package(pkg)}
+    if len(packages) != 13 or any("clocks/timezone@0.3." in r or "http/filter" in r for r in rows):
+        raise ValueError("unexpected set of stable packages")
+    output(FIXTURES / "stable.wit.txt", "\n".join(sorted(rows)) + "\n", update)
+    for version in PINS["wit"]["releases"]:
+        lines = [r for r in rows if "@" + version in r]
+        print(version, {k: sum(line.startswith(k + " ") for line in lines)
+                        for k in ("world", "interface", "func", "type")})
+    return packages
+
+
+def case(tool, source, target, metadata, contracts):
+    surface = Surface(wit(tool, source))
+    world, = surface.doc["worlds"]
+    imports = surface.interfaces(world, "imports")
+    exports = surface.interfaces(world, "exports")
+    for idx in imports + exports:
+        contracts.update(surface.interface(idx))
+    matches = [surface.names[i] for i in exports if surface.names[i].startswith(target)]
+    if len(matches) != 1:
+        raise ValueError(f"{source}: expected exactly one {target} entry, saw {matches}")
+    return dict(name=source.name, entry=matches[0],
+                imports=sorted(surface.names[i] for i in imports), expect=metadata)
+
+
+def validate_compatibility(contracts, stable):
+    import re
+    def line(s):
+        return re.sub(r"@0\.(\d+)\.\d+", r"@0.\1", s)
+    supported = {line(r) for r in stable if r.startswith("func ")}
+    required = {line(r) for r in contracts if r.startswith("func ")}
+    if not required or not required <= supported:
+        raise ValueError(f"unmatched component signatures: {sorted(required - supported)[:2]}")
+
+
+def fixtures(tool, cache, testsuite, update):
+    command = PINS["wasmtime"]
+    adapter = cache / ADAPTER
+    artifact(release("wasmtime", command["version"], ADAPTER), adapter, command[ADAPTER])
+    for path in sorted(FIXTURES.glob("*.wat")):
+        dest = cache / path.with_suffix(".wasm").name
+        subprocess.run([tool, "parse", path, "-o", dest], check=True)
+        subprocess.run([tool, "validate", "-f", "cm-async,cm-map,cm-implements,cm-threading", dest], check=True)
+    kotlin = cache / "sum-p2.wasm"
+    subprocess.run([tool, "component", "new", GUEST, "--adapt", f"wasi_snapshot_preview1={adapter}",
+                    "-o", kotlin], check=True)
+    subprocess.run([tool, "validate", kotlin], check=True)
+    contracts = set()
+    simple = {"exit_code": 0, "stdout": "", "stderr": ""}
+    p2 = [
+        case(tool, kotlin, "wasi:cli/run@0.2.", dict(simple, args=["10", "-3", "35"],
+                                                      stdout="sum = 42\n"), contracts),
+        case(tool, cache / "sync-p2.wasm", "wasi:cli/run@0.2.", simple, contracts),
+    ]
+    p3 = [case(tool, cache / "async-p3.wasm", "wasi:cli/run@0.3.", simple, contracts)]
+    folder = testsuite / PINS["testsuite"]["path"]
+    for path in sorted(folder.glob("*.wasm")):
+        spec = path.with_suffix(".json")
+        meta = json.loads(spec.read_text()) if spec.exists() else {}
+        entry = "wasi:http/handler@" if meta.get("world") == "wasi:http/service" else "wasi:cli/run@"
+        row = case(tool, path, entry + "0.3.", meta, contracts)
+        row["sha256"] = sha(path.read_bytes())
+        p3.append(row)
+    if len(p3) != 45 or sum(x["entry"].startswith("wasi:http/") for x in p3) != 3:
+        raise ValueError("expected 41 CLI and 3 HTTP components from the pinned suite")
+    for name, cases in [("p2", p2), ("p3", p3)]:
+        output(FIXTURES / f"{name}.json", json.dumps(cases, indent=2, sort_keys=True) + "\n", update)
+    validate_compatibility(contracts, (FIXTURES / "stable.wit.txt").read_text().splitlines())
+    output(FIXTURES / "guests.wit.txt", "\n".join(sorted(contracts)) + "\n", update)
+    print(f"Verified {len(p2)} P2 and {len(p3)} P3 components, including all 44 upstream fixtures")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tool", default="wasm-tools")
+    parser.add_argument("--cache", type=Path, default=ROOT / "build/wasi-components")
+    parser.add_argument("--testsuite", type=Path)
+    parser.add_argument("--update", action="store_true")
+    args = parser.parse_args()
+    version = subprocess.check_output([args.tool, "--version"], text=True).split()[1]
+    if version != PINS["wasm-tools"]["version"]:
+        raise ValueError(f"unverified wasm-tools {version}")
+    args.cache.mkdir(parents=True, exist_ok=True)
+    signatures(args.tool, args.cache, args.update)
+    if args.testsuite is not None:
+        fixtures(args.tool, args.cache, args.testsuite, args.update)
+
+
+if __name__ == "__main__":
+    main()
