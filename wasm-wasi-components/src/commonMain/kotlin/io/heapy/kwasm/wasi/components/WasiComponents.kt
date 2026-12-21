@@ -16,11 +16,14 @@ public class WasiComponents(
     public val sleep: suspend (ULong) -> Unit = { nanos ->
         if (nanos != 0uL) delay(((nanos - 1uL) / 1_000_000uL + 1uL).toLong())
     },
+    public val http: WasiHttp = WasiHttp(),
     public val network: WasiNetwork? = null,
     public val preview2: Boolean = true,
     public val preview3: Boolean = true,
 ) {
-    public fun linker(): ComponentLinker {
+    public fun linker(): ComponentLinker = ComponentLinker().also { bindings().install(it) }
+
+    internal fun bindings(): WasiBindings {
         val bindings = WasiBindings()
         val host = Host(this)
         if (preview2) {
@@ -31,7 +34,7 @@ public class WasiComponents(
             bindings.p3Types()
             host.preview3(bindings)
         }
-        return ComponentLinker().also { bindings.install(it) }
+        return bindings
     }
 
     /** Ambiguous worlds require the exact declared export, including the patch. */

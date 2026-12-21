@@ -36,5 +36,61 @@
     },
     "imports": [],
     "name": "sync-p2.wasm"
+  },
+  {
+    "entry": "wasi:http/incoming-handler@0.2.9",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "body": "hello, echo",
+          "method": "POST",
+          "path": "/echo",
+          "response": {
+            "body": "hello, echo",
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "headers": {
+            "x-echo": "ping"
+          },
+          "method": "GET",
+          "path": "/echo-headers",
+          "response": {
+            "headers": {
+              "x-echo": "ping"
+            },
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "signal": "SIGINT",
+          "type": "kill"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "world": "wasi:http/proxy"
+    },
+    "imports": [
+      "wasi:cli/stderr@0.2.9",
+      "wasi:cli/stdin@0.2.9",
+      "wasi:cli/stdout@0.2.9",
+      "wasi:clocks/monotonic-clock@0.2.9",
+      "wasi:clocks/wall-clock@0.2.9",
+      "wasi:http/outgoing-handler@0.2.9",
+      "wasi:http/types@0.2.9",
+      "wasi:io/error@0.2.9",
+      "wasi:io/poll@0.2.9",
+      "wasi:io/streams@0.2.9",
+      "wasi:random/random@0.2.9"
+    ],
+    "name": "kotlin-proxy.wasm"
   }
 ]

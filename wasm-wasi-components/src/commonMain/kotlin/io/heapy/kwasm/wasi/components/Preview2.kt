@@ -3,6 +3,10 @@ package io.heapy.kwasm.wasi.components
 import io.heapy.kwasm.component.ComponentResource
 import io.heapy.kwasm.component.ComponentTrap
 import io.heapy.kwasm.wasi.WasiProcessExit
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 
 internal fun Host.preview2(b: WasiBindings) {
     P2CliEnvironment(b).apply {
@@ -47,19 +51,34 @@ internal fun Host.preview2(b: WasiBindings) {
             val items = list.map { it as Pollable }
             val waits = items.map { it.delay() }
             val shortest = waits.min()
-            if (shortest > 0uL) services.sleep(shortest)
-            items.indices.filter { waits[it] <= shortest || items[it].delay() == 0uL }.also { ready ->
+            val signals = items.mapNotNull { it.ready }
+            val elapsed = when {
+                shortest == 0uL -> 0uL
+                signals.isEmpty() -> shortest.also { services.sleep(it) }
+                else -> coroutineScope {
+                    val timer = if (items.any { it.ready == null }) async { services.sleep(shortest) } else null
+                    try {
+                        select {
+                            timer?.onAwait { shortest }
+                            for (signal in signals) signal.onAwait { 0uL }
+                        }
+                    } finally { timer?.cancel() }
+                }
+            }
+            items.indices.filter { waits[it] <= elapsed || items[it].delay() == 0uL }.also { ready ->
                 for (i in ready) (items[i] as? Timer)?.completed = true
             }
         }
     }
     preview2Streams(b)
     preview2Files(b)
+    preview2Http(b)
 }
 
 internal fun remaining(deadline: ULong, now: ULong): ULong = if (deadline > now) deadline - now else 0uL
 
 internal interface Pollable : ComponentResource {
+    val ready: Deferred<Unit>? get() = null
     fun delay(): ULong
     suspend fun block()
 }

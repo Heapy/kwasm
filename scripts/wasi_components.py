@@ -146,7 +146,69 @@ def read_packages(tool, cache):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(bundle.extractfile(entry).read())
             for package in sorted((Path(tmp) / folder).iterdir()):
+                if version == "0.3.3" and package.name == "http":
+                    middleware(tool, package, cache)
                 yield f"wasi:{package.name}@{version}", Surface(wit(tool, package))
+
+
+def middleware(tool, package, cache):
+    core = cache / "middleware.core.wasm"
+    target = cache / "middleware.wasm"
+    subprocess.run([tool, "component", "embed", package, "-w", "middleware",
+                    FIXTURES / "worlds/middleware.wat", "-o", core], check=True)
+    subprocess.run([tool, "component", "new", core, "-o", target], check=True)
+    subprocess.run([tool, "validate", target], check=True)
+
+
+def proxy_source(name, cache, directory):
+    pin = PINS[name]
+    url = f"https://codeload.github.com/{pin['repository']}/legacy.tar.gz/{pin['commit']}"
+    data = artifact(url, cache / f"{name}.tar.gz", pin["sha256"])
+    source = directory / name
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for entry in archive:
+            if not entry.isfile():
+                continue
+            path = Path(entry.name)
+            if path.is_absolute() or ".." in path.parts or len(path.parts) < 2:
+                raise ValueError(f"unexpected archive path: {path}")
+            target = source.joinpath(*path.parts[1:])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.extractfile(entry).read())
+    return source
+
+
+def kotlin_proxy(tool, cache):
+    # The sample Makefile uses a moving branch. Select the matching generator
+    # revision, build only its Kotlin backend, and verify the resulting guest.
+    pin = PINS["kotlin-proxy"]
+    target = cache / "kotlin-proxy.wasm"
+    if target.exists() and sha(target.read_bytes()) == pin["component"]:
+        return target
+    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+        sample = proxy_source("kotlin-proxy", cache, Path(tmp))
+        generator = proxy_source("wit-bindgen", cache, Path(tmp))
+        reactor = sample / "wasi_snapshot_preview1.reactor.wasm"
+        if sha(reactor.read_bytes()) != pin["reactor"]:
+            raise ValueError("unexpected reactor adapter")
+        build = cache / "bindgen-target"
+        subprocess.run(["cargo", "build", "--locked", "--no-default-features", "--features", "kotlin",
+                        "--bin", "wit-bindgen", "--target-dir", build], cwd=generator, check=True)
+        subprocess.run([build / "debug/wit-bindgen", "kotlin", "--kotlin-imports", "impl.*",
+                        "--generate-cabi-realloc-export=false", "wit", "--out-dir=src/wasmWasiMain/kotlin/bindings"],
+                       cwd=sample, check=True)
+        subprocess.run([ROOT / "gradlew", "-p", sample, "-Pkotlin.compiler.execution.strategy=in-process",
+                        "compileDevelopmentExecutableKotlinWasmWasi"], check=True)
+        wasm = sample / "build/compileSync/wasmWasi/main/developmentExecutable/kotlin/sample-wasi-http-kotlin.wasm"
+        embedded = sample / "build/embedded.wasm"
+        subprocess.run([tool, "component", "embed", sample / "wit", wasm, "-o", embedded], check=True)
+        subprocess.run([tool, "component", "new", embedded, "--adapt", f"wasi_snapshot_preview1={reactor}",
+                        "-o", target], check=True)
+        subprocess.run([tool, "validate", target], check=True)
+    digest = sha(target.read_bytes())
+    if digest != pin["component"]:
+        raise ValueError(f"unexpected Kotlin proxy SHA-256 {digest}")
+    return target
 
 
 def output(path, body, update):
@@ -269,6 +331,14 @@ def fixtures(tool, cache, testsuite, update):
                                                       stdout="sum = 42\n"), contracts),
         case(tool, cache / "sync-p2.wasm", "wasi:cli/run@0.2.", simple, contracts),
     ]
+    proxy = {"world": "wasi:http/proxy", "operations": [
+        {"type": "run"},
+        {"type": "request", "method": "POST", "path": "/echo", "body": "hello, echo",
+         "response": {"status": 200, "body": "hello, echo"}},
+        {"type": "request", "method": "GET", "path": "/echo-headers", "headers": {"x-echo": "ping"},
+         "response": {"status": 200, "headers": {"x-echo": "ping"}}},
+        {"type": "kill", "signal": "SIGINT"}, {"type": "wait"}]}
+    p2.append(case(tool, kotlin_proxy(tool, cache), "wasi:http/incoming-handler@0.2.9", proxy, contracts))
     p3 = [case(tool, cache / "async-p3.wasm", "wasi:cli/run@0.3.", simple, contracts)]
     folder = testsuite / PINS["testsuite"]["path"]
     for path in sorted(folder.glob("*.wasm")):
@@ -280,6 +350,13 @@ def fixtures(tool, cache, testsuite, update):
         p3.append(row)
     if len(p3) != 45 or sum(x["entry"].startswith("wasi:http/") for x in p3) != 3:
         raise ValueError("expected 41 CLI and 3 HTTP components from the pinned suite")
+    forward = {"world": "wasi:http/middleware", "operations": [
+        {"type": "run"},
+        {"type": "request", "method": "GET", "path": "/", "response": {"status": 200, "body": "next"}},
+        {"type": "request", "method": "POST", "path": "/", "body": "message",
+         "response": {"status": 201, "body": "message"}},
+        {"type": "kill", "signal": "SIGINT"}, {"type": "wait"}]}
+    p3.append(case(tool, cache / "middleware.wasm", "wasi:http/handler@0.3.3", forward, contracts))
     for name, cases in [("p2", p2), ("p3", p3)]:
         output(FIXTURES / f"{name}.json", json.dumps(cases, indent=2, sort_keys=True) + "\n", update)
     validate_compatibility(contracts, (FIXTURES / "stable.wit.txt").read_text().splitlines())
@@ -317,9 +394,15 @@ def main():
     version = subprocess.check_output([args.tool, "--version"], text=True).split()[1]
     if version != PINS["wasm-tools"]["version"]:
         raise ValueError(f"unverified wasm-tools {version}")
+    args.cache = args.cache.resolve()
     args.cache.mkdir(parents=True, exist_ok=True)
     binary_tests(args.tool, args.cache, args.update)
     packages = signatures(args.tool, args.cache, args.update)
+    payload = base64.b64encode((args.cache / "middleware.wasm").read_bytes()).decode()
+    test = ROOT / "wasm-wasi-components/src/commonTest/kotlin/io/heapy/kwasm/wasi/components"
+    output(test / "HttpFixture.kt", "// Generated by scripts/wasi_components.py from worlds/middleware.wat.\n"
+           "package io.heapy.kwasm.wasi.components\n\n"
+           f'internal fun middlewareFixture() = kotlin.io.encoding.Base64.decode("{payload}")\n', args.update)
     dest = ROOT / "wasm-wasi-components/src/commonMain/kotlin/io/heapy/kwasm/wasi/components"
     for minor in ("2", "3"):
         output(dest / f"Preview{minor}Bindings.kt", kotlin_bindings(packages, minor), args.update)

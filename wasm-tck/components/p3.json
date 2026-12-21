@@ -1449,5 +1449,48 @@
     ],
     "name": "wall-clock.wasm",
     "sha256": "4aa0581d942d1f299682a64363c933be500100cf4ac1bdca11430c419f87c935"
+  },
+  {
+    "entry": "wasi:http/handler@0.3.3",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "method": "GET",
+          "path": "/",
+          "response": {
+            "body": "next",
+            "status": 200
+          },
+          "type": "request"
+        },
+        {
+          "body": "message",
+          "method": "POST",
+          "path": "/",
+          "response": {
+            "body": "message",
+            "status": 201
+          },
+          "type": "request"
+        },
+        {
+          "signal": "SIGINT",
+          "type": "kill"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "world": "wasi:http/middleware"
+    },
+    "imports": [
+      "wasi:http/client@0.3.3",
+      "wasi:http/handler@0.3.3",
+      "wasi:http/types@0.3.3"
+    ],
+    "name": "middleware.wasm"
   }
 ]

@@ -41,5 +41,20 @@
     "license": "Apache-2.0",
     "commit": "caf3b66fa3457cc17156864d971387a7e9f5933b",
     "path": "tests/rust/testsuite/wasm32-wasip3"
+  },
+  "kotlin-proxy": {
+    "repository": "Kotlin/sample-wasi-http-kotlin",
+    "license": "Apache-2.0",
+    "commit": "9fa5b53c74046a27f3f3e15e743832d2ba57dfb3",
+    "sha256": "f5bf9c892ce1bcfdd34071bcc272158f1a89c17af578d8094119fb9fe10e47e8",
+    "kotlin": "2.5.0",
+    "reactor": "2673e04f9b9353b5ab55f73ec5962b345bb6edbf0b19d0a41386539dba64eb27",
+    "component": "17fc7dfa268e1ac777e1dba334d56f5e87d86f759a480e00c499e9eacba0c4b5"
+  },
+  "wit-bindgen": {
+    "repository": "Kotlin/wit-bindgen",
+    "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+    "commit": "ec7639b7133e637565cf64e5cbf98d1288c5024d",
+    "sha256": "efbbd1a81cd05000879786be436e248aade9ed3050902e228a0f20885eec3c89"
   }
 }

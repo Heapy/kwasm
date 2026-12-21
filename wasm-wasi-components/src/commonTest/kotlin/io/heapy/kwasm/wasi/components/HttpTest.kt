@@ -1,0 +1,184 @@
+package io.heapy.kwasm.wasi.components
+
+import io.heapy.kwasm.component.*
+import io.heapy.kwasm.wasi.*
+import kotlinx.coroutines.*
+import kotlin.test.*
+
+class HttpTest {
+    private fun body(value: String) = WasiHttpBody(value.encodeToByteArray())
+    private fun field(value: String) = listOf("X-Example" to value.encodeToByteArray())
+
+    @Test
+    fun middlewareMovesStreamingRequestsAndResponsesThroughBothImports() = runBlocking {
+        withTimeout(5000) {
+            var reads = 0
+            var releases = 0
+            val client = WasiHttpHandler { request ->
+                assertEquals("POST", request.method)
+                assertEquals("/upload?q=1", request.pathWithQuery)
+                assertEquals("one", request.headers.single().second.decodeToString())
+                assertEquals(20uL, request.options?.connect)
+                yield()
+                WasiHttpResponse(201, field("two"), request.body)
+            }
+            val next = WasiHttpHandler { request ->
+                assertEquals("GET", request.method)
+                WasiHttpResponse(body = body("next"))
+            }
+            val http = WasiHttp(client = client, next = next)
+            val host = WasiComponents(http = http, preview2 = false)
+            val component = Component.decode(middlewareFixture())
+            assertEquals(setOf("wasi:http/handler@0.3.3"), component.exports)
+            val service = host.httpService(component)
+            try {
+                assertEquals("next", service.handle(WasiHttpRequest()).body.readAll().decodeToString())
+                val data = WasiHttpBody(
+                    source = WasiInput { if (reads++ < 10) byteArrayOf(42) else byteArrayOf() },
+                    finish = { field("end") },
+                    release = { releases++ },
+                )
+                val response = service.handle(WasiHttpRequest("POST", "/upload?q=1", headers = field("one"),
+                    body = data, options = WasiHttpOptions(connect = 20uL)))
+                assertEquals(201, response.status)
+                assertEquals(0, reads)
+                assertEquals("two", response.headers.single().second.decodeToString())
+                assertContentEquals(ByteArray(10) { 42 }, response.body.readAll())
+                assertEquals("end", response.body.trailers()!!.single().second.decodeToString())
+                assertEquals(1, releases)
+            } finally { service.close() }
+
+            val isolated = WasiComponents().httpService(component)
+            try {
+                val failure = assertFailsWith<WasiHttpException> { isolated.handle(WasiHttpRequest("POST")) }
+                assertEquals("HTTP-request-denied", failure.error.case)
+            } finally { isolated.close() }
+            assertFailsWith<ComponentLinkException> { WasiComponents(preview3 = false).httpService(component) }
+            Unit
+        }
+    }
+
+    @Test
+    fun trailerFailureReachesBothSidesAndCannotPrecedeEof() = runBlocking {
+        withTimeout(5000) {
+            val failure = ComponentVariant("HTTP-protocol-error")
+            val body = WasiHttpBody(
+                source = ByteArrayWasiInput(byteArrayOf(7)),
+                finish = { throw WasiHttpException(failure) },
+            )
+            val message = WasiHttp().reply(WasiHttpResponse(body = body))
+            val sent = message.pair()[1] as ComponentFuture
+            val (stream, trailers) = message.consumeBody(object : ComponentFuture {
+                override suspend fun await(): Any? = ok()
+            })
+            val reader = stream as ComponentStream
+            val tail = async(start = CoroutineStart.UNDISPATCHED) { (trailers as ComponentFuture).await() }
+            val tx = async(start = CoroutineStart.UNDISPATCHED) { sent.await() }
+            assertEquals(listOf<Any?>(7), reader.read(1))
+            assertFalse(tail.isCompleted)
+            assertFalse(tx.isCompleted)
+            assertNull(reader.read(1))
+            assertEquals(err(failure), tail.await())
+            assertEquals(err(failure), tx.await())
+        }
+    }
+
+    @Test
+    fun fieldUpdatesAreAtomicBoundedAndPreserveWireOrder() {
+        val fields = HttpFields(WasiHttp(maxHeaderBytes = 16))
+        val bytes = byteArrayOf(42)
+        fields.change("X", listOf(bytes))
+        fields.change("x", listOf("ok".encodeToByteArray()), append = true)
+        bytes[0] = 0
+        assertEquals(listOf("X", "X"), fields.list().map { it.first })
+        assertEquals(42, fields.get("x").first().single().toInt())
+        assertEquals(err(ComponentVariant("size-exceeded")), fieldsOp { fields.change("x", listOf(ByteArray(17) { 42 })) })
+        assertEquals(err(ComponentVariant("invalid-syntax")), fieldsOp { fields.change("X", listOf(byteArrayOf(13, 10))) })
+        assertEquals(err(ComponentVariant("immutable")), fieldsOp { fields.copy(true).delete("x") })
+        assertEquals(err(ComponentVariant("forbidden")), fieldsOp { fields.delete("Connection") })
+        assertEquals(2, fields.take("x").size)
+        assertFalse(fields.has("X"))
+    }
+
+    @Test
+    fun contentLengthLimitsEarlyCloseAndCancellationReleaseTheBodyOnce() = runBlocking {
+        var releases = 0
+        val http = WasiHttp(maxBodyBytes = 3)
+        val size = http.incoming(WasiHttpRequest(body = body("abcd"))).request()
+        val failure = assertFailsWith<WasiHttpException> { size.body.readAll() }
+        assertEquals(ComponentVariant("HTTP-request-body-size", option(3L)), failure.error)
+        val header = listOf("Content-Length" to byteArrayOf(51))
+        val response = http.reply(WasiHttpResponse(200, header, body("x"))).response()
+        val truncated = assertFailsWith<WasiHttpException> { response.body.readAll() }
+        assertEquals("HTTP-response-incomplete", truncated.error.case)
+        val interrupted = http.reply(WasiHttpResponse(body = WasiHttpBody(
+            source = WasiInput { awaitCancellation() }, release = { releases++ },
+        )))
+        val (message, sent) = interrupted.pair()
+        val stream = (message as HttpMessage).response().body
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { stream.read(8) }
+        job.cancelAndJoin()
+        stream.close()
+        assertEquals(err(ComponentVariant("connection-terminated")), (sent as ComponentFuture).await())
+        assertEquals(1, releases)
+        val broken = http.reply(WasiHttpResponse(body = WasiHttpBody(
+            source = WasiInput { httpFailure("connection-terminated") }, release = { releases++ },
+        )))
+        val (reader, status) = broken.consumeBody(object : ComponentFuture {
+            override suspend fun await(): Any? = ok()
+        })
+        assertNull((reader as ComponentStream).read(32))
+        assertEquals(err(ComponentVariant("connection-terminated")), (status as ComponentFuture).await())
+        assertEquals(2, releases)
+    }
+
+    @Test
+    fun preview2WaitsForResponseThenFinishesTrailersAndRejectsDuplicateGet() = runBlocking {
+        withTimeout(5000) {
+            val client = WasiHttpHandler { request ->
+                assertEquals("body", request.body.readAll().decodeToString())
+                assertEquals("sent", request.body.trailers()!!.single().second.decodeToString())
+                WasiHttpResponse(body = WasiHttpBody(byteArrayOf(5), field("seen")))
+            }
+            val host = WasiComponents(http = WasiHttp(client = client), preview3 = false)
+            val b = host.bindings()
+            val out = Outgoing(host.http, HttpFields(host.http), request = true)
+            val body = out.body().value as OutgoingBody
+            val input = b.member("http/outgoing-handler", "handle").call(listOf(out, option(null))) as ComponentVariant
+            val future = input.value as HttpFuture
+            assertEquals(option(null), future.get())
+            val subscription = future.subscribe()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                b.member("io/poll", "poll").call(listOf(listOf(subscription)))
+            }
+            val sink = body.open(20).value as Output
+            assertEquals(ok(), sink.write("body".encodeToByteArray(), true))
+            assertFailsWith<ComponentTrap> { body.finish(null) }
+            sink.drop()
+            assertEquals(ok(), body.finish(HttpFields(host.http).loadHost(field("sent"), true)))
+            assertEquals(listOf(0), pending.await())
+            subscription.drop()
+            val ready = future.get().value as ComponentVariant
+            val incoming = (ready.value as ComponentVariant).value as Incoming
+            assertEquals(option(err()), future.get())
+            future.drop()
+            val contents = incoming.consume().value as IncomingBody
+            assertEquals(err(), incoming.consume())
+            val stream = contents.open(42).value as Input
+            assertContentEquals(byteArrayOf(5), stream.read(10).value as ByteArray)
+            assertFailsWith<ComponentTrap> { contents.finish(host.http) }
+            stream.drop()
+            val trailers = contents.finish(host.http)
+            val signal = trailers.subscribe()
+            signal.block()
+            signal.drop()
+            val outer = trailers.get().value as ComponentVariant
+            val value = (outer.value as ComponentVariant).value as ComponentVariant
+            val fields = value.value as HttpFields
+            assertEquals("seen", fields.get("x-example").single().decodeToString())
+            fields.drop()
+            trailers.drop()
+            incoming.drop()
+        }
+    }
+}
