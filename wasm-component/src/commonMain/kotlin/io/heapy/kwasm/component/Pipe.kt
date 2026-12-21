@@ -1,0 +1,165 @@
+package io.heapy.kwasm.component
+
+import kotlinx.coroutines.CompletableDeferred
+
+/** A guest retains the buffer until its event is taken. Only matched elements are lifted. */
+internal class GuestBuffer(
+    private val abi: CanonicalABI,
+    val type: Wire,
+    private val address: Long,
+    val length: Int,
+) {
+    var progress = 0
+        private set
+    val remaining get() = length - progress
+    private val stride = type.layout.size
+    private val limit = abi.frame.runtime.limits
+    val chunk get() = minOf(remaining, limit.maxChunkElements, limit.maxElements)
+
+    init {
+        if (length !in 0 until (1 shl 28)) trap("invalid stream length")
+        if (type.kind != Kind.UNIT) {
+            if (address % type.layout.alignment != 0L) trap("misaligned stream buffer")
+            abi.storage.memory.checkRange(address, length.toLong() * stride)
+        }
+    }
+
+    private fun position(): Long = address + progress.toLong() * stride
+
+    suspend fun read(n: Int): List<Any?> {
+        if (n !in 0..chunk) trap("invalid stream read length")
+        return abi.scope.use {
+            val result = List(n) {
+                val value = if (type.kind == Kind.UNIT) Unit else abi.load(type, position())
+                progress++
+                value
+            }
+            result
+        }
+    }
+
+    suspend fun write(values: List<Any?>) {
+        if (values.size > chunk) trap("stream producer exceeded buffer bound")
+        abi.scope.use {
+            abi.frame.guarded {
+                for (value in values) {
+                    if (type.kind != Kind.UNIT) abi.store(type, value, position())
+                    progress++
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Rendezvous between the two ends of a guest channel. No write is buffered
+ * speculatively. A host reader asks the owner to lift at most one bounded chunk.
+ */
+internal class Pipe(val runtime: ComponentRuntime, val wire: Wire) {
+    var reader: ChannelEnd? = null
+    var writer: ChannelEnd? = null
+    var readerClosed = false
+        private set
+    var writerClosed = false
+        private set
+    private class Pull(val maximum: Int) {
+        val delivery = CompletableDeferred<List<Any?>?>()
+    }
+    private var pull: Pull? = null
+
+    suspend fun match(start: ChannelEnd?) {
+        val output = writer ?: return
+        val source = output.buffer ?: return
+        val input = reader
+        val host = pull
+        if (host != null) {
+            if (source.remaining == 0) {
+                output.notifyProgress()
+                return
+            }
+            val elements = source.read(minOf(source.chunk, host.maximum))
+            pull = null
+            host.delivery.complete(elements)
+            output.notifyProgress()
+            return
+        }
+        if (input == null || input.buffer == null) return
+        val target = checkNotNull(input.buffer)
+        val type = wire.parts.single().kind
+        if (output.owner === input.owner && type !in Kind.S8..Kind.F64 && type != Kind.UNIT) {
+            trap("non-numeric channel transfer within a component")
+        }
+        if (source.remaining > 0 && target.remaining > 0) {
+            val count = minOf(source.chunk, target.chunk)
+            target.write(source.read(count))
+            input.notifyProgress()
+            output.notifyProgress()
+        } else if (source.remaining == 0) {
+            // With two zero-length buffers the write receives the readiness signal.
+            output.notifyProgress()
+        } else {
+            input.notifyProgress()
+        }
+        if (start?.pending != null) start.buffer = null
+    }
+
+    suspend fun receive(maximum: Int): List<Any?>? {
+        if (maximum <= 0) trap("expected positive host read bound")
+        if (readerClosed) trap("read after drop")
+        if (writerClosed) return null
+        if (reader != null || pull != null) trap("concurrent channel read")
+        val request = Pull(maximum)
+        pull = request
+        try {
+            if (runtime.executing) {
+                runtime.scheduler.post { if (pull === request) match(null) }
+            } else {
+                runtime.execute {
+                    match(null)
+                    runtime.scheduler.drive { request.delivery.isCompleted }
+                }
+            }
+            return request.delivery.await()
+        } finally {
+            if (pull === request) pull = null
+        }
+    }
+
+    fun closeReader() {
+        reader = null
+        readerClosed = true
+        pull?.delivery?.complete(null)
+        pull = null
+        writer?.peerDropped()
+    }
+
+    fun closeWriter() {
+        writer = null
+        writerClosed = true
+        pull?.delivery?.complete(null)
+        pull = null
+        reader?.peerDropped()
+    }
+}
+
+internal sealed class PipeReader(val pipe: Pipe) : ComponentResource {
+    override suspend fun drop() { pipe.closeReader() }
+}
+
+internal class StreamReader(pipe: Pipe) : PipeReader(pipe), ComponentStream {
+    override suspend fun read(maxElements: Int): List<Any?>? = pipe.receive(maxElements)
+}
+
+internal class FutureReader(pipe: Pipe) : PipeReader(pipe), ComponentFuture {
+    private var consumed = false
+    override suspend fun await(): Any? {
+        if (consumed) trap("future already consumed")
+        val result = pipe.receive(1) ?: trap("future closed without a value")
+        consumed = true
+        return result.single()
+    }
+}
+
+internal class PipeWriter(val pipe: Pipe) : ComponentResource {
+    override suspend fun drop() { pipe.closeWriter() }
+}

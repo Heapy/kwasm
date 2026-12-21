@@ -165,7 +165,7 @@ internal fun Interface.instantiate(resources: MutableMap<Resource, Resource>): I
         if (!seen.add(type)) return
         for ((name, port) in type.fields) {
             when (val t = port.shape) {
-                is Resource -> resources.getOrPut(t) { Resource(name) }
+                is Resource -> if (t !in resources) resources[t] = Resource(name)
                 is Interface -> visit(t)
                 else -> Unit
             }

@@ -25,6 +25,7 @@ public interface ComponentFuture : ComponentResource {
 }
 
 public class ComponentLinkException(message: String) : IllegalArgumentException(message)
+public class ComponentCancelled : Exception("component task cancelled")
 public class ComponentTrap(message: String) : IllegalStateException(message)
 
 public fun interface ComponentFunction {

@@ -50,6 +50,7 @@ internal class HandleTable(private val runtime: ComponentRuntime) {
         }
         val index = free.removeLastOrNull() ?: slots.size.also { slots.add(null) }
         slots[index] = handle
+        if (handle is Waitable) handle.index = index
         handle.borrow?.borrowed?.add(index)
         return index
     }

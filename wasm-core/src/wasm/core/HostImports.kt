@@ -19,7 +19,6 @@ internal suspend fun invokeHostImport(
 ) {
     val store = instance.store
     val functionIndex = pending.functionIndex
-    val type = instance.functionType(functionIndex)
     if (entryCheckpoint && store.config.checkpointMode == CheckpointMode.Enabled) {
         store.entryCheckpoint()
         // A completed checkpoint reports Running; the pending import
@@ -40,6 +39,12 @@ internal suspend fun invokeHostImport(
         } finally {
             store.leaveHostImport()
         }
+    finishHostImport(instance, functionIndex, results)
+}
+
+internal fun finishHostImport(instance: Instance, functionIndex: Int, results: List<Value>) {
+    val store = instance.store
+    val type = instance.functionType(functionIndex)
     // A host can cancel and return synchronously. An exported host
     // function or tail call might never reach another guest checkpoint.
     store.checkPendingCancellation()

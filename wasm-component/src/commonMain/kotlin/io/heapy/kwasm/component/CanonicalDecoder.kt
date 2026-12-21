@@ -31,6 +31,7 @@ internal class Builtin(
     val resource: Resource? = null,
     val data: Wire? = null,
     val table: Ref? = null,
+    val slot: Int = 0,
 ) : Definition
 
 private fun Decoder.memory(): Ref = read(Sort.MEMORY).also {
@@ -125,8 +126,9 @@ internal fun Decoder.canonical() {
         }
         0x0a, 0x0b -> {
             expect(0x7f)
-            valid(index() == 0) { "unknown context slot" }
-            builtin(if (op == 0x0a) 0 else 1, op == 0x0a)
+            val index = index()
+            valid(index in 0..1) { "unknown context slot" }
+            builtin(if (op == 0x0a) 0 else 1, op == 0x0a, Builtin(op, slot = index))
         }
         0x0c, 0x29, in 0x2a..0x2d -> {
             expect(0)

@@ -74,6 +74,7 @@ internal fun Wire.layout(): Layout = when (kind) {
 }
 
 internal fun Signature.coreSignature(lift: Boolean, options: Options): FuncType {
+    valid(!options.async || async) { "async canonical option requires an async function type" }
     val lowerAsync = !lift && options.async
     val flatParams = params.flatMap { it.layout.flat }
     val flatResults = result.layout.flat
@@ -88,9 +89,9 @@ internal fun Signature.coreSignature(lift: Boolean, options: Options): FuncType 
         else -> flatResults
     }
     val receivesPointers = params.any { it.hasPointer } || indirect
-    val sendsPointers = !options.async || !lift
+    val indirectResult = if (options.async && lift) flatResults.size > 16 else resultPointer
     options.requireStorage(
-        memory = receivesPointers || (sendsPointers && (result.hasPointer || resultPointer)),
+        memory = receivesPointers || result.hasPointer || indirectResult,
         realloc = if (lift) receivesPointers else result.hasPointer,
     )
     return FuncType(if (outParam) input + I32 else input, output)

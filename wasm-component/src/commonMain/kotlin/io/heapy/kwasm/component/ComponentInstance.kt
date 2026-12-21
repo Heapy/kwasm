@@ -37,6 +37,9 @@ public class ComponentInstance internal constructor(
         return runtime.execute { entry.call(arguments) }
     }
 
+    /** Signal the currently waiting top-level task. Cancellation is delivered at its next callback. */
+    public fun requestCancellation(): Boolean = runtime.scheduler.requestCancellation()
+
     public suspend fun close() {
         if (closed) return
         store.requireHostShutdownAllowed()
@@ -58,6 +61,7 @@ internal class CoreSlot {
 
 internal class ComponentRuntime(val component: Component, val store: Store) {
     val limits = component.limits
+    val scheduler = Scheduler(this)
     val owners = mutableMapOf<Identity, Handle>()
     val activations = mutableListOf<Activation>()
     val instances = mutableListOf<Instance>()
@@ -71,7 +75,7 @@ internal class ComponentRuntime(val component: Component, val store: Store) {
     suspend fun <T> execute(block: suspend () -> T): T = store.withGuestExecution(limits.maxTasks) {
         current = it
         try {
-            block()
+            withContext(ComponentContext(scheduler)) { block() }
         } finally {
             current = null
         }
@@ -102,7 +106,7 @@ internal class ComponentRuntime(val component: Component, val store: Store) {
                         else -> linkError("invalid instance source")
                     }
                 }
-                is Lift -> ComponentFunction { frame.lift(def, it) }
+                is Lift -> Lifted(frame, def)
                 is Lower, is Builtin -> {
                     val function = HostFunction { values ->
                         when (def) {
@@ -153,6 +157,7 @@ internal class ComponentRuntime(val component: Component, val store: Store) {
     }
 
     suspend fun dispose() {
+        scheduler.dispose()
         var failure: Throwable? = null
         for (frame in activations.asReversed()) {
             try {
@@ -172,7 +177,18 @@ internal class Activation(val runtime: ComponentRuntime, private val parent: Act
     val direct = mutableMapOf<HostImport, HostFunction>()
     val handles = HandleTable(runtime)
     var mayLeave = true
-    var entering = false
+    var pressure = 0
+    var exclusive: GuestThread? = null
+    val threads = mutableMapOf<Int, GuestThread>()
+    var scratchContext = IntArray(2)
+
+    fun newThread(thread: GuestThread): Int {
+        if (threads.size >= runtime.limits.maxTasks) trap("too many component threads")
+        var index = 1
+        while (index in threads) index++
+        threads[index] = thread
+        return index
+    }
 
     fun bind(ref: Ref, value: Any) {
         values[ref] = value
@@ -208,6 +224,7 @@ internal class Activation(val runtime: ComponentRuntime, private val parent: Act
     suspend inline fun <T> guarded(block: () -> T): T {
         if (!mayLeave) trap("reentrant call during canonical transfer")
         mayLeave = false
+        scratchContext.fill(0)
         try {
             return block()
         } finally {

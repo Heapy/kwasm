@@ -17,27 +17,6 @@ internal suspend inline fun <T> CallScope.use(block: () -> T): T {
     return result
 }
 
-internal suspend fun Activation.lift(def: Lift, args: List<Any?>): Any? {
-    if (def.type.params.size != args.size) trap("wrong component argument count")
-    if (entering || !mayLeave) trap("cannot re-enter component")
-    entering = true
-    try {
-        val scope = CallScope(this)
-        val abi = CanonicalABI(scope, def.options)
-        return scope.use {
-            val flat = guarded { abi.lower(def.type.arguments, args, 16) }
-            scope.transfer()
-            if (def.options.async) return@use asyncLift(def, flat, scope)
-            val results = invoke(def.function, flat)
-            val value = abi.lift(def.type.result, results, 1)
-            def.options.post?.let { guarded { invoke(it, results) } }
-            value
-        }
-    } finally {
-        entering = false
-    }
-}
-
 internal suspend fun Activation.lower(def: Lower, values: List<Value>): List<Value> {
     if (!mayLeave) trap("cannot leave component during canonical transfer")
     val scope = CallScope(this)

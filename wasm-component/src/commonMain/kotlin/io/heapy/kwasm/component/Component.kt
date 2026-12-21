@@ -38,6 +38,7 @@ public data class ComponentLimits(
     public val maxTasks: Int = 1024,
     public val maxTransferBytes: Int = 64 * 1024 * 1024,
     public val maxElements: Int = 1_000_000,
+    public val maxChunkElements: Int = 65_536,
     public val core: ModuleValidationLimits = ModuleValidationLimits(),
     public val coreFeatures: ModuleFeatures = ModuleFeatures(),
 ) {
@@ -45,7 +46,7 @@ public data class ComponentLimits(
         require(maxBytes > 0 && maxDepth in 1..128 && maxDeclarations > 0)
         require(maxTypeNodes > 0 && maxInstances > 0 && maxStringBytes > 0)
         require(maxHandles in 1 until (1 shl 28) && maxTasks > 0)
-        require(maxTransferBytes in 1 until (1 shl 28) && maxElements > 0)
+        require(maxTransferBytes in 1 until (1 shl 28) && maxElements > 0 && maxChunkElements > 0)
     }
 }
 

@@ -97,6 +97,7 @@ public class Store(
     private var capturing: Instance? = null
     private var stateRevision: Long = 0
 
+    internal val suspendedGuests = mutableSetOf<GuestSuspended>()
     internal var guestExecution: GuestExecution? = null
     internal var componentGraph = false
     internal val code = ExecutionCode()
@@ -224,6 +225,10 @@ public class Store(
             current = current.parent
         }
         if (replacing != null) return
+        for (guest in suspendedGuests) {
+            guest.state.stack.visitReferences(trace)
+            guest.state.pending?.let { trace.values(it.arguments()) }
+        }
         guestExecution?.visitReferences(trace)
         stack.visitReferences(trace)
         currentPendingImport?.let { trace.values(it.arguments()) }

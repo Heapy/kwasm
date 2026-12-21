@@ -20,6 +20,7 @@ public class GuestExecution internal constructor(
     private val parked = mutableSetOf<Store.ParkedStack>()
     private val unused = ArrayDeque<ExecutionStack>()
     private var active = false
+    private var currentAddress: GuestFunctionAddress? = null
 
     internal fun visitReferences(trace: HeapTrace) {
         for (saved in parked) {
@@ -32,7 +33,7 @@ public class GuestExecution internal constructor(
     public suspend fun <T> park(block: suspend () -> T): T {
         requireAccess()
         check(active && store.status.value == StoreStatus.InHostImport) { "expected a Core host call" }
-        if (parked.size >= maxStacks) throw ExecutionTrap(TrapKind.CALL_STACK_EXHAUSTED, "too many parked Core stacks")
+        if (parked.size + store.suspendedGuests.size >= maxStacks) throw ExecutionTrap(TrapKind.CALL_STACK_EXHAUSTED, "too many parked Core stacks")
         val next = unused.removeLastOrNull() ?: ExecutionStack(store.config.limits, store.code)
         val saved = store.switchStack(Store.ParkedStack(next, null, null, StoreStatus.Running))
         parked.add(saved)
@@ -62,19 +63,54 @@ public class GuestExecution internal constructor(
         return invoke(address, arguments)
     }
 
-    private suspend fun invoke(address: GuestFunctionAddress, args: List<Value>): List<Value> {
+    /** Yield at a canonical host import without retaining a Kotlin continuation. */
+    public fun suspendCurrent(): Nothing {
+        check(active && store.status.value == StoreStatus.InHostImport)
+        if (parked.size + store.suspendedGuests.size >= maxStacks) {
+            throw ExecutionTrap(TrapKind.CALL_STACK_EXHAUSTED, "too many suspended Core stacks")
+        }
+        val stack = unused.removeLastOrNull() ?: ExecutionStack(store.config.limits, store.code)
+        val state = store.switchStack(Store.ParkedStack(stack, null, null, StoreStatus.Running))
+        val suspended = GuestSuspended(checkNotNull(currentAddress), state)
+        store.suspendedGuests.add(suspended)
+        throw suspended
+    }
+
+    /** Complete the import exactly once, then resume at the instruction following the call. */
+    public suspend fun resume(guest: GuestSuspended, results: List<Value>): List<Value> {
+        requireAccess()
+        if (active) return park { invoke(guest.address, results, guest) }
+        return invoke(guest.address, results, guest)
+    }
+
+    private suspend fun invoke(
+        address: GuestFunctionAddress,
+        args: List<Value>,
+        suspended: GuestSuspended? = null,
+    ): List<Value> {
         val instance = address.instance
         val index = address.functionIndex
         val type = address.type
-        requireArguments(instance, type, args, index)
+        if (suspended == null) requireArguments(instance, type, args, index)
         store.ensureInvocationActive()
+        val previous = currentAddress
+        currentAddress = address
         active = true
         try {
-            store.gcHeap.checkBoundary(args)
-            if (instance.prepareCall(index, tail = false, arguments = args)) {
-                store.invokePendingImport(entryCheckpoint = true)
-            } else if (store.config.checkpointMode == CheckpointMode.Enabled) {
-                store.entryCheckpoint()
+            if (suspended != null) {
+                check(store.suspendedGuests.remove(suspended)) { "stale or foreign guest stack" }
+                val state = suspended.state
+                val unusedStack = store.switchStack(state).stack
+                if (unused.size < 4) unused.addLast(unusedStack)
+                store.leaveHostImport()
+                finishHostImport(checkNotNull(state.owner), checkNotNull(state.pending).functionIndex, args)
+            } else {
+                store.gcHeap.checkBoundary(args)
+                if (instance.prepareCall(index, tail = false, arguments = args)) {
+                    store.invokePendingImport(entryCheckpoint = true)
+                } else if (store.config.checkpointMode == CheckpointMode.Enabled) {
+                    store.entryCheckpoint()
+                }
             }
             Interpreter.run(store)
             store.checkPendingCancellation()
@@ -90,9 +126,21 @@ public class GuestExecution internal constructor(
         } catch (failure: HostImportFailure) {
             throw failure.original
         } finally {
+            currentAddress = previous
             active = false
             store.stack.clear()
         }
+    }
+}
+
+/** A detached stack is a GC root until resumed or discarded by the owning scheduler. */
+@InternalKwasmApi
+public class GuestSuspended internal constructor(
+    internal val address: GuestFunctionAddress,
+    internal val state: Store.ParkedStack,
+) : Throwable() {
+    public fun discard() {
+        if (address.instance.store.suspendedGuests.remove(this)) state.stack.clear()
     }
 }
 
