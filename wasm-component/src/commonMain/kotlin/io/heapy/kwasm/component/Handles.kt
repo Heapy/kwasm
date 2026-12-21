@@ -103,12 +103,13 @@ internal class CallScope(val frame: Activation) {
     fun take(id: Int): ComponentResource = frame.handles.remove(id).value.also { pending.add(it) }
 
     fun give(handle: Handle): Int {
-        if (handle.borrow == null) pending.add(handle.value)
-        val index = frame.handles.add(handle)
-        if (handle.borrow == null) {
-            pending.removeLast()
-            added.add(index)
+        val index = try {
+            frame.handles.add(handle)
+        } catch (failure: Throwable) {
+            if (handle.borrow == null) pending.add(handle.value)
+            throw failure
         }
+        if (handle.borrow == null) added.add(index)
         return index
     }
 
