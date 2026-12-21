@@ -2,6 +2,7 @@ package io.heapy.kwasm.component
 
 import io.heapy.kwasm.*
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.snapshot.HostIdentity
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
@@ -78,7 +79,7 @@ internal class ComponentRuntime(
     val bindings = mutableListOf<Binding>()
     val limits = component.limits
     val scheduler = Scheduler(this)
-    val owners = mutableMapOf<Identity, Handle>()
+    val owners = mutableMapOf<HostIdentity, Handle>()
     val activations = mutableListOf<Activation>()
     val instances = mutableListOf<Instance>()
     private val initializers = mutableListOf<suspend (Boolean) -> Unit>()

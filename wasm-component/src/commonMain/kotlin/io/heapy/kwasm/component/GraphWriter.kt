@@ -2,6 +2,7 @@ package io.heapy.kwasm.component
 
 import io.heapy.kwasm.GuestSuspended
 import io.heapy.kwasm.HostSnapshotHooks
+import io.heapy.kwasm.snapshot.HostIdentity
 import io.heapy.kwasm.snapshot.SnapshotLimits
 import kotlinx.coroutines.Job
 
@@ -89,7 +90,7 @@ internal class GraphWriter(
         flag(transfer != null)
         if (transfer != null) {
             val sink = transfer.sink
-            if (runtime.sinks[sink.id] !== sink || runtime.owners[Identity(transfer)] !is ChannelEnd) {
+            if (runtime.sinks[sink.id] !== sink || runtime.owners[HostIdentity(transfer)] !is ChannelEnd) {
                 invalidState("stream sink or completion future has no registered owner")
             }
             text(sink.id, limits.maxHostParticipantIdBytes)

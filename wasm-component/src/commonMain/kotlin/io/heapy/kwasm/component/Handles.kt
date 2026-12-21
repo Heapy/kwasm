@@ -1,6 +1,7 @@
 package io.heapy.kwasm.component
 
 import io.heapy.kwasm.Value
+import io.heapy.kwasm.snapshot.HostIdentity
 
 internal class ResourceType(val origin: Activation? = null, val destructor: Ref? = null)
 
@@ -20,11 +21,6 @@ internal class GuestResource(val type: ResourceType, val representation: Int) : 
     }
 }
 
-internal class Identity(val value: ComponentResource) {
-    override fun equals(other: Any?): Boolean = other is Identity && other.value === value
-    override fun hashCode(): Int = value.hashCode()
-}
-
 internal open class Handle(
     val value: ComponentResource,
     val type: ResourceType? = null,
@@ -42,7 +38,7 @@ internal class HandleTable(private val runtime: ComponentRuntime) {
     val free = ArrayDeque<Int>()
 
     fun restore(index: Int, handle: Handle) {
-        if (handle.borrow != null || runtime.owners.put(Identity(handle.value), handle) != null) {
+        if (handle.borrow != null || runtime.owners.put(HostIdentity(handle.value), handle) != null) {
             invalidState("duplicate or borrowed resource")
         }
         slots[index] = handle
@@ -52,7 +48,7 @@ internal class HandleTable(private val runtime: ComponentRuntime) {
     fun add(handle: Handle): Int {
         if (free.isEmpty() && slots.size > runtime.limits.maxHandles) trap("component handle limit exceeded")
         if (handle.borrow == null) {
-            val key = Identity(handle.value)
+            val key = HostIdentity(handle.value)
             if (runtime.owners.containsKey(key)) trap("resource already has an owner")
             runtime.owners[key] = handle
         }
@@ -74,7 +70,7 @@ internal class HandleTable(private val runtime: ComponentRuntime) {
         if (handle.lenders > 0) trap("handle $index is still lent")
         slots[index] = null
         free.addLast(index)
-        if (handle.borrow == null) runtime.owners.remove(Identity(handle.value))
+        if (handle.borrow == null) runtime.owners.remove(HostIdentity(handle.value))
         else handle.borrow.borrowed.remove(index)
         return handle
     }
@@ -84,7 +80,7 @@ internal class HandleTable(private val runtime: ComponentRuntime) {
         for (i in slots.indices.reversed()) {
             val handle = slots[i] ?: continue
             slots[i] = null
-            if (handle.borrow == null) runtime.owners.remove(Identity(handle.value))
+            if (handle.borrow == null) runtime.owners.remove(HostIdentity(handle.value))
             try {
                 handle.dispose()
             } catch (cleanup: Throwable) {
@@ -145,12 +141,24 @@ internal class CallScope(val frame: Activation) {
         loans.clear()
         val escaped = borrowed.isNotEmpty()
         while (borrowed.isNotEmpty()) frame.handles.remove(borrowed.first())
-        if (!success || escaped) {
-            for (id in added) pending.add(frame.handles.remove(id).value)
-            for (value in pending) if (Identity(value) !in frame.runtime.owners) value.drop()
+        if (success && !escaped) {
+            transfer()
+            return
         }
+        for (id in added) pending.add(frame.handles.remove(id).value)
+        // The rejected argument may alias one of the handles just rolled back.
+        val resources = pending.distinctBy(::HostIdentity)
         transfer()
-        if (escaped && success) trap("borrowed handle escaped its call")
+        var failure: Throwable? = if (success) ComponentTrap("borrowed handle escaped its call") else null
+        for (value in resources) {
+            if (HostIdentity(value) in frame.runtime.owners) continue
+            try {
+                value.drop()
+            } catch (cleanup: Throwable) {
+                if (failure == null) failure = cleanup else failure.addSuppressed(cleanup)
+            }
+        }
+        failure?.let { throw it }
     }
 }
 

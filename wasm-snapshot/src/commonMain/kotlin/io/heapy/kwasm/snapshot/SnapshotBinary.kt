@@ -9,6 +9,7 @@ import io.heapy.kwasm.GuestException
 import io.heapy.kwasm.GuestHeapNode
 import io.heapy.kwasm.ImportAliases
 import io.heapy.kwasm.Instance
+import io.heapy.kwasm.InternalKwasmApi
 import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.RuntimeBodyBranch
 import io.heapy.kwasm.RuntimeBodyPathBuilder
@@ -2207,7 +2208,8 @@ private class DecodedGraph(
 internal expect fun hostIdentityHash(value: Any): Int
 
 // A host object can define arbitrary equality and hashing. Neither participates in ref identity.
-private class HostIdentity(private val value: Any) {
+@InternalKwasmApi
+public class HostIdentity(private val value: Any) {
     override fun hashCode(): Int = hostIdentityHash(value)
     override fun equals(other: Any?): Boolean = other is HostIdentity && value === other.value
 }

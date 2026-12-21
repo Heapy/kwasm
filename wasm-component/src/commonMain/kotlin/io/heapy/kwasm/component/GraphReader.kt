@@ -3,6 +3,7 @@ package io.heapy.kwasm.component
 import io.heapy.kwasm.GuestSuspended
 import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.snapshot.HostIdentity
 import io.heapy.kwasm.snapshot.SnapshotLimits
 
 internal class GraphReader(
@@ -90,7 +91,7 @@ internal class GraphReader(
                 (pipe.reader == null) != (pipe.readerClosed || pipe.transfer != null)
             ) malformedState("incomplete channel graph")
             val transfer = pipe.transfer ?: continue
-            if (runtime.owners[Identity(transfer)] !is ChannelEnd) malformedState("missing transfer future")
+            if (runtime.owners[HostIdentity(transfer)] !is ChannelEnd) malformedState("missing transfer future")
             if (transfer.pending.isNotEmpty()) {
                 val writer = pipe.writer ?: malformedState("no writer for pending transfer")
                 val progress = writer.buffer?.progress

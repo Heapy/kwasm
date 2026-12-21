@@ -126,5 +126,46 @@ class CanonicalTest {
         handles.close()
     }
 
+    @Test
+    fun aliasesInFailedTransferRunEachDestructorOnceEvenAfterFailure() = exercise {
+        val own = Wire(Kind.OWN, resource = Resource("token"))
+        val destroyed = mutableListOf<Int>()
+        class Token(val id: Int) : ComponentResource {
+            override suspend fun drop() {
+                destroyed += id
+                if (id == 1) error("cleanup")
+            }
+        }
+        val a = Token(1)
+        val b = Token(2)
+        val duplicate = assertFailsWith<ComponentTrap> {
+            scope.use {
+                lower(Wire(Kind.TUPLE, listOf(own, own, own)), listOf(a, b, a), 16)
+            }
+        }
+        assertEquals(listOf(1, 2), destroyed.sorted())
+        assertEquals("cleanup", duplicate.suppressedExceptions.single().message)
+        assertTrue(scope.settled)
+        assertTrue(frame.runtime.owners.isEmpty())
+    }
+
+    @Test
+    fun handleIdentityDoesNotInvokeHostEqualityOrHashing() = exercise {
+        class Token : ComponentResource {
+            override fun hashCode(): Int = error("user hash")
+            override fun equals(other: Any?): Boolean = error("user equality")
+        }
+        val a = Token()
+        val b = Token()
+        val own = Wire(Kind.OWN, resource = Resource("token"))
+        val first = scope.lower(own, a)
+        val second = scope.lower(own, b)
+        scope.transfer()
+        assertSame(a, scope.lift(own, first))
+        assertSame(b, scope.lift(own, second))
+        scope.finish(success = true)
+        assertTrue(frame.runtime.owners.isEmpty())
+    }
+
     private class Ticket : ComponentResource
 }
