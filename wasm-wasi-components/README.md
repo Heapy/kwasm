@@ -36,7 +36,7 @@ suspend fun sum(bytes: ByteArray): String {
 }
 ```
 
-Decode once and create fresh host state per independent invocation. `run`
+Decode once. Use a fresh configuration and linker for each independent instance. `run`
 selects a single enabled command or requires the exact export name. A trap,
 link error or explicit error result never retries a different entry. For a
 named interface with `implements`, pass its declared name. `external-id`
@@ -76,29 +76,34 @@ with both synchronous and callback adapters. The [guest manifest](../wasm-tck/co
 records which entries run. Signature and link coverage alone cannot establish
 behavioral conformance for every operation.
 
-| WASI 0.3.3 package | Worlds | Exercised behavior and host limits |
-| --- | --- | --- |
-| `wasi:cli` | `imports`, `command` | Async `run`, arguments, environment, cwd, exit status, terminals and byte streams. No inherited streams or environment. |
-| `wasi:clocks` | `imports` | System and monotonic clocks, relative and absolute waits. Supply `sleep` to control scheduling. |
-| `wasi:random` | `imports` | Separate secure and insecure sources. The insecure seed is stable within a host instance. |
-| `wasi:filesystem` | `imports` | Explicit preopens and rights, metadata, directories, links and streaming I/O. [Backend limits](../wasm-wasi/README.md) apply, including Native symlink handling. |
-| `wasi:sockets` | `imports` | DNS, TCP and UDP require `WasiNetwork`. The default grant confines addresses to loopback and resolves `localhost`. Other DNS names need an explicit resolver. Socket options depend on the platform. |
-| `wasi:http` | `service`, `middleware` | Streaming messages, trailers, client and next-handler capabilities. The embedding application supplies HTTP dispatch. |
+| WASI 0.3.3 package | Functions | Worlds | Exercised behavior and host limits |
+| --- | ---: | --- | --- |
+| `wasi:cli` | 12 | `imports`, `command` | Async `run`, arguments, environment, cwd, exit status, terminals and byte streams. No inherited streams or environment. |
+| `wasi:clocks` | 6 | `imports` | System and monotonic clocks, relative and absolute waits. Supply `sleep` to control scheduling. |
+| `wasi:random` | 5 | `imports` | Separate secure and insecure sources. Byte lists may be short and are capped at 64 KiB and the host transfer limit. |
+| `wasi:filesystem` | 26 | `imports` | Explicit preopens and rights, metadata, directories, links and streaming I/O. [Backend limits](../wasm-wasi/README.md) apply, including Native symlink handling. |
+| `wasi:sockets` | 41 | `imports` | DNS, TCP and UDP require `WasiNetwork`. The default grant confines addresses to loopback and resolves `localhost`. Other DNS names need an explicit resolver. Socket options depend on the platform. |
+| `wasi:http` | 37 | `service`, `middleware` | Streaming messages, trailers, client and next-handler capabilities. The embedding application supplies HTTP dispatch. |
+
+The [guest signatures](../wasm-tck/components/guests.wit.txt) include 0.3.0
+in all six packages and 0.3.3 in all except sockets. The socket world links at
+0.3.3 and [host tests](src/commonTest/kotlin/io/heapy/kwasm/wasi/components/SocketsTest.kt)
+exercise it directly, including IPv4, IPv6, cancellation and timeouts.
 
 The [0.2 guests](../wasm-tck/components/p2.json) and mixed-version fixtures
 use a **subset** of the 0.2.12 provider. It installs 102 of 177 function
 contracts including the command export. The versions below describe the
 [observed binary contracts](../wasm-tck/components/guests.wit.txt).
 
-| WASI 0.2 package | Guest versions | Scope |
-| --- | --- | --- |
-| `wasi:cli` | 0.2.0, 0.2.4, 0.2.9, 0.2.12 | `command`, including the Kotlin adapter and an independent 0.2.12 command. The 0.2.0 exports of mixed guests are tracked separately. |
-| `wasi:io` | 0.2.4, 0.2.9, 0.2.12 | `imports` with streams, errors and polling |
-| `wasi:clocks` | 0.2.9, 0.2.12 | `imports` with wall and monotonic clocks |
-| `wasi:random` | 0.2.9, 0.2.12 | Random bytes and words required by the guests |
-| `wasi:filesystem` | 0.2.12 | Seven operations from `imports`. Preopens, descriptor type and stat, read/write/append via streams and filesystem error codes. |
-| `wasi:http` | 0.2.9 | Kotlin `proxy` with incoming and outgoing handlers, headers, bodies and trailers |
-| `wasi:sockets` | — | No 0.2 socket provider |
+| WASI 0.2 package | Functions | Guest versions | Scope |
+| --- | ---: | --- | --- |
+| `wasi:cli` | 12 | 0.2.0, 0.2.4, 0.2.9, 0.2.12 | `command`, including the Kotlin adapter and an independent 0.2.12 command. The 0.2.0 exports of mixed guests are tracked separately. |
+| `wasi:io` | 19 | 0.2.4, 0.2.9, 0.2.12 | `imports` with streams, errors and polling |
+| `wasi:clocks` | 6 | 0.2.9, 0.2.12 | `imports` with wall and monotonic clocks |
+| `wasi:random` | 5 | 0.2.9, 0.2.12 | `imports` with exact-length random bytes, words and seed |
+| `wasi:filesystem` | 7 | 0.2.12 | Subset of `imports` with preopens, descriptor type and stat, read/write/append via streams and filesystem error codes. |
+| `wasi:http` | 53 | 0.2.9 | Kotlin `proxy` with incoming and outgoing handlers, headers, bodies and trailers |
+| `wasi:sockets` | 0 | — | No 0.2 socket provider |
 
 The 0.3.0 corpus uses 0.2.4 imports. A separate set of guests exercises 0.3.3
 without 0.2. See [reproduction commands](../wasm-tck/components/README.md) and
