@@ -21,6 +21,14 @@ converter-excluded scripts (not executed): 0
 """
 RESULT = "TCK: 258 manifest(s), 65199 command(s), 65199 passed, 0 failed, 0 excluded, 0 manifest error(s)"
 WASI = "kwasm official WASI Preview 1: 72 fixture(s), 72 passed, 0 failed, 0 excluded"
+for minor, upstream in ((2, 0), (3, 44)):
+    cases = json.loads((VERIFY.parents[1] / f"wasm-tck/components/p{minor}.json").read_text())
+    for case in cases:
+        WASI += f'\nkwasm WASI 0.{minor} PASS {case["name"]} {case["entry"]}'
+    WASI += f"\nkwasm WASI 0.{minor} corpus: {len(cases)}/{len(cases)} passed, {upstream} upstream, 0 skipped"
+for enabled in ("false", "true"):
+    for reverse in ("false", "true"):
+        WASI += f"\nkwasm WASI compatibility preview3={enabled} reverse={reverse} passed"
 STEPPED = "kwasm stepped opcodes: " + " ".join(f"{n:x}" for n in sorted(core_opcodes() - TRUNCATIONS))
 EXTRA = "kwasm supplemental opcodes: " + " ".join(f"{n:x}" for n in sorted(TRUNCATIONS))
 COMPOSER = "kwasm WAT composer: 2134 module(s), 65199 commands passed"
@@ -189,6 +197,16 @@ class PinnedWasmTest(unittest.TestCase):
             self.verify(":tck:jvmTest", valid=False)
         report("GeneratedSpecCorpus", f"{runtime}\n{COMPOSER}")
         self.verify(":tck:jvmTest", valid=True)
+        for broken in (
+            WASI.replace("cli-env.wasm wasi:cli/run@0.3.0", "cli-env.wasm wasi:cli/run@0.2.0"),
+            WASI.replace("reverse=true", "reverse=false"),
+            WASI.replace("3/3 passed", "2/3 passed"),
+            WASI + "\nkwasm WASI 0.2 PASS sum-p2.wasm wasi:cli/run@0.2.12",
+            WASI.split("\n")[0],
+        ):
+            report("ConfiguredWasiTestsuite", broken)
+            self.verify(":tck:jvmTest", valid=False)
+        report("ConfiguredWasiTestsuite", WASI)
         self.verify(":tck:jvmTest", ":tck:macosArm64Test", valid=False)
         report("RelaxedSimd", EXTRA.replace("101fd", "100fd"))
         self.verify(":tck:jvmTest", valid=False)

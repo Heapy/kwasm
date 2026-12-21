@@ -19,7 +19,87 @@ env:
   WASI_TESTSUITE_COMMIT: caf3b66fa3457cc17156864d971387a7e9f5933b
 
 jobs:
+  guests:
+    name: Verify WIT, Kotlin guests and Wasmtime reference
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: WebAssembly/wasi-testsuite
+          ref: ${{ env.WASI_TESTSUITE_COMMIT }}
+          path: upstream/wasi-testsuite
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6.5.0
+      - name: Generate the shared component suite
+        env:
+          RUSTUP_TOOLCHAIN: 1.94.0
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          ./gradlew --stacktrace :samples-wasi-cli:compileProductionExecutableKotlinWasmWasi
+          python3 scripts/wasi_components.py --tool "$(bash scripts/prepare-wasm-tools.sh)" \
+            --testsuite upstream/wasi-testsuite
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wasi-guest-suite
+          path: build/wasi-components/suite/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Compare component exports and traps with Wasmtime
+        run: |
+          set -euo pipefail
+          python3 scripts/check_wasi_reference.py | tee build/wasi-components/reference.log
+          tail -3 build/wasi-components/reference.log >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wasi-reference
+          path: build/wasi-components/reference.*
+          if-no-files-found: warn
+          retention-days: 14
+
+  measures:
+    name: WASI host costs / ${{ matrix.runner }}
+    needs: guests
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6.5.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: wasi-guest-suite
+          path: build/wasi-components/suite
+      - name: Measure matched Preview 1 pairs and component workloads
+        run: |
+          python3 benchmarks/tools/wasi_study.py
+          cat build/wasi-study/results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wasi-costs-${{ matrix.runner }}
+          path: build/wasi-study/results.*
+          if-no-files-found: error
+          retention-days: 14
+
   conformance:
+    needs: guests
     name: Wasm 3.0 and WASI / ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
@@ -104,7 +184,12 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6.5.0
 
-      - name: Run both pinned corpora
+      - uses: actions/download-artifact@v8
+        with:
+          name: wasi-guest-suite
+          path: build/wasi-components/suite
+
+      - name: Run pinned Core, Preview 1 and component corpora
         id: conformance
         shell: bash
         env:
@@ -114,8 +199,6 @@ jobs:
           mkdir -p artifacts
           wasm_tools="$(bash scripts/prepare-wasm-tools.sh)"
           "$wasm_tools" --version | tee artifacts/wasm-tools.txt
-          ./gradlew --stacktrace :samples-wasi-cli:compileProductionExecutableKotlinWasmWasi
-          python3 scripts/wasi_components.py --tool "$wasm_tools" --testsuite upstream/wasi-testsuite
           read -r -a gradle_tasks <<< "$GRADLE_TASKS"
           tasks=("${gradle_tasks[@]}")
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -128,14 +211,15 @@ jobs:
             :tck:verifyWast2JsonExclusions \
             :tck:verifyWasiTestsuiteExclusions \
             "${tasks[@]}" \
+            -Pkwasm.wasi.componentsDir="$GITHUB_WORKSPACE/build/wasi-components/suite" \
             -Pkwasm.wasi.testsuiteDir="$GITHUB_WORKSPACE/upstream/wasi-testsuite" \
             -Pkwasm.tck.wastDir="$GITHUB_WORKSPACE/upstream/spec-core-wg3" \
             -Pkwasm.tck.converterExclusions=wg-3.0-core \
             -Pkwasm.tck.wasmTools="$wasm_tools" \
             -Pkwasm.wabt.wast2json="$GITHUB_WORKSPACE/upstream/wabt/build/wast2json" \
             2>&1 | tee "artifacts/${{ matrix.id }}.log"
-          python3 scripts/verify-pinned-results.py "${gradle_tasks[@]}" | tee artifacts/counts.md
-          python3 scripts/verify-snapshot-transfer.py --write artifacts/portable.bin "${gradle_tasks[@]}" |
+          python3 scripts/verify-pinned-results.py --reports artifacts/reports "${gradle_tasks[@]}" | tee artifacts/counts.md
+          python3 scripts/verify-snapshot-transfer.py --reports artifacts/reports --write artifacts/portable.bin "${gradle_tasks[@]}" |
             tee -a artifacts/counts.md
 
       - name: Resume the macOS and iOS fixture on the JVM
@@ -146,14 +230,15 @@ jobs:
           ./gradlew --stacktrace --console=plain :tck:jvmTest --tests '*GeneratedSpecCorpusTest.portableSnapshot*' \
             -Pkwasm.tck.snapshotInput="$GITHUB_WORKSPACE/artifacts/portable.bin" \
             -Pkwasm.tck.transferInput="$GITHUB_WORKSPACE/artifacts"
-          python3 scripts/verify-snapshot-transfer.py --received artifacts/portable.bin jvmTest |
+          python3 scripts/verify-snapshot-transfer.py --reports artifacts/reports --received artifacts/portable.bin jvmTest |
             tee -a artifacts/counts.md
 
       - name: Package Linux arm64 test executable and converted core corpus
         if: runner.os == 'Linux'
         run: |
           tar -czf "$RUNNER_TEMP/arm64.tar.gz" \
-            artifacts/{portable,vector,memory64,pause,fuel,import}.bin \
+            artifacts/{portable,vector,memory64,pause,fuel,import,timer,write}.bin \
+            build/wasi-components/suite \
             wasm-tck/build/bin/linuxArm64/debugTest/test.kexe \
             wasm-tck/build/bin/linuxX64/debugTest/test.kexe \
             wasm-tck/build/generated/tck
@@ -180,7 +265,7 @@ jobs:
             echo "- WebAssembly spec: \`$SPEC_TAG\` at \`$SPEC_COMMIT\`"
             echo "- WABT: \`$WABT_COMMIT\`"
             echo "- wasi-testsuite: \`$WASI_TESTSUITE_COMMIT\`"
-            echo "- Scope: 258 core scripts across eight directories and 72 Preview 1 fixtures"
+            echo "- Scope: 258 Core scripts, 72 Preview 1 fixtures, 3 WASI 0.2 and 48 WASI 0.3 entries, 8 snapshots"
             if test -s artifacts/wasm-tools.txt; then
               echo "- $(cat artifacts/wasm-tools.txt) converts 28 scripts unsupported by WABT and two requiring a zero data count."
             fi
@@ -244,6 +329,7 @@ jobs:
           KWASM_TCK_SNAPSHOT_INPUT: ${{ github.workspace }}/artifacts/portable.bin
           KWASM_TCK_GENERATED_DIR: ${{ github.workspace }}/wasm-tck/build/generated/tck
           KWASM_TCK_EXCLUSIONS_DIR: ${{ github.workspace }}/wasm-tck/src/commonMain/resources/exclusions
+          KWASM_WASI_COMPONENTS_DIR: ${{ github.workspace }}/build/wasi-components/suite
           KWASM_WASI_TESTSUITE_DIR: ${{ github.workspace }}/upstream/wasi-testsuite
           KWASM_WASI_TESTSUITE_EXCLUSIONS: ${{ github.workspace }}/wasm-tck/src/commonMain/resources/wasi-exclusions/preview1.txt
         run: |
@@ -252,12 +338,12 @@ jobs:
           test "$(git -C upstream/wasi-testsuite rev-parse HEAD)" = "$WASI_TESTSUITE_COMMIT"
           tar -xzf "$RUNNER_TEMP/arm64.tar.gz"
           mkdir -p "$KWASM_TCK_TRANSFER_OUTPUT"
-          for kind in portable vector memory64 pause fuel import; do
+          for kind in portable vector memory64 pause fuel import timer write; do
             cmp "$RUNNER_TEMP/apple-evidence/artifacts/$kind.bin" "artifacts/$kind.bin"
           done
           wasm-tck/build/bin/linuxArm64/debugTest/test.kexe 2>&1 | tee artifacts/linux-arm64.log
-          python3 scripts/verify-pinned-results.py linuxArm64 | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 scripts/verify-snapshot-transfer.py --received "$KWASM_TCK_SNAPSHOT_INPUT" \
+          python3 scripts/verify-pinned-results.py --reports artifacts/reports linuxArm64 | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/verify-snapshot-transfer.py --reports artifacts/reports --received "$KWASM_TCK_SNAPSHOT_INPUT" \
             --reply-dir artifacts/return linuxArm64 |
             tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -298,11 +384,11 @@ jobs:
           export KWASM_TCK_SNAPSHOT_INPUT="$KWASM_TCK_TRANSFER_INPUT/portable.bin"
           wasm-tck/build/bin/linuxX64/debugTest/test.kexe --ktest_filter='*portableSnapshot' 2>&1 |
             tee artifacts/linux-x64.log
-          python3 scripts/verify-snapshot-transfer.py --received "$KWASM_TCK_SNAPSHOT_INPUT" linuxX64 |
+          python3 scripts/verify-snapshot-transfer.py --reports artifacts/reports --received "$KWASM_TCK_SNAPSHOT_INPUT" linuxX64 |
             tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: pinned-linux-return
-          path: artifacts/linux-x64.log
+          path: artifacts/
           if-no-files-found: error
           retention-days: 14

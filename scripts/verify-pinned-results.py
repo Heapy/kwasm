@@ -1,9 +1,10 @@
 """Require complete pinned corpus reports from every requested TCK target."""
 
 import argparse
+import json
 from pathlib import Path
 
-from pinned_wasm import CORPORA, REQUIRED, TRUNCATIONS, core_opcodes, inventory, test_output
+from pinned_wasm import CORPORA, REQUIRED, TRUNCATIONS, core_opcodes, inventory, save_evidence, test_output
 
 
 def verify_conversion(corpus):
@@ -31,7 +32,31 @@ def charged(target, test, source):
     return {int(code, 16) for code in lines[0].split()}
 
 
-def verify(target, corpus):
+def verify_components(target, reports):
+    fixtures = Path(__file__).resolve().parents[1] / "wasm-tck/components"
+    lines = test_output(target, "ConfiguredWasiTestsuite").splitlines()
+    for minor, size, upstream in ((2, 3, 0), (3, 48, 44)):
+        cases = json.loads((fixtures / f"p{minor}.json").read_text())
+        if len({case["name"] for case in cases}) != size or sum("sha256" in c for c in cases) != upstream:
+            raise SystemExit(f"unexpected 0.{minor} component inventory")
+        prefix = f"kwasm WASI 0.{minor} "
+        required = [f'{prefix}PASS {case["name"]} {case["entry"]}' for case in cases]
+        summary = f"{prefix}corpus: {size}/{size} passed, {upstream} upstream, 0 skipped"
+        actual = [line for line in lines if line.startswith(prefix)]
+        if sorted(actual) != sorted(required + [summary]):
+            raise SystemExit(f"{target}: missing, duplicate or wrong WASI 0.{minor} execution. Expected {summary}")
+        save_evidence(reports, target, f"wasi-0.{minor}", {"summary": summary, "executions": required})
+        print(f"- `{target}` — {summary}")
+    prefix = "kwasm WASI compatibility "
+    required = [f"{prefix}preview3={enabled} reverse={reverse} passed"
+                for enabled in ("false", "true") for reverse in ("false", "true")]
+    if sorted(line for line in lines if line.startswith(prefix)) != required:
+        raise SystemExit(f"{target}: incomplete WASI compatibility matrix")
+    save_evidence(reports, target, "compatibility", required)
+    print(f"- `{target}` — WASI compatibility 4/4 (both profiles and execution orders)")
+
+
+def verify(target, corpus, reports):
     size = len(corpus.scripts)
     commands = sum(corpus.scripts.values())
     native = "" if target == "jvmTest" else "Native "
@@ -59,6 +84,7 @@ def verify(target, corpus):
         if lines.count(summary) != 1:
             raise SystemExit(f"{target}: missing or incomplete execution of {test_class}. Expected {summary}")
         print(f"- `{target}` — {summary}")
+    core = {"checks": [summary for test, summary in checks if test != "ConfiguredWasiTestsuite"]}
     if not corpus.omit:
         observed = charged(target, "GeneratedSpecCorpus", "stepped")
         extra = charged(target, "RelaxedSimd", "supplemental")
@@ -66,16 +92,21 @@ def verify(target, corpus):
         if observed != expected - TRUNCATIONS or observed | extra != expected:
             difference = (observed ^ (expected - TRUNCATIONS)) | ((observed | extra) ^ expected)
             raise SystemExit(f"{target}: unexpected opcode coverage {sorted(map(hex, difference))}")
+        core["opcodes"] = len(expected)
         print(f"- `{target}` — reached {len(observed)} opcodes in wg-3.0 and {len(extra - observed)} more in "
               f"RelaxedSimdTest ({len(expected)} total)")
+    save_evidence(reports, target, "core", core)
+    save_evidence(reports, target, "wasi-0.1", {"summary": dict(checks)["ConfiguredWasiTestsuite"]})
+    verify_components(target, reports)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="+", help="Gradle TCK tasks or linuxArm64")
     parser.add_argument("--corpus", choices=CORPORA, default=REQUIRED)
+    parser.add_argument("--reports", type=Path, help="write separate per-target JSON evidence")
     args = parser.parse_args()
     corpus = CORPORA[args.corpus]
     verify_conversion(corpus)
     for task in args.targets:
-        verify(task.removeprefix(":tck:"), corpus)
+        verify(task.removeprefix(":tck:"), corpus, args.reports)

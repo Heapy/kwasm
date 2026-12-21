@@ -64,7 +64,10 @@ jobs:
           tests=(
             :core:jvmTest
             :snapshot:jvmTest
+            :component:jvmTest
             :wasi:jvmTest
+            :wasi-components:jvmTest
+            :samples-wasi-cli:jvmTest
             :bindgen-api:jvmTest
             :bindgen-runtime:jvmTest
             :bindgen-ksp:test
@@ -127,13 +130,17 @@ jobs:
               --continue
               :core:compileAndroidMain
               :snapshot:compileAndroidMain
+              :component:compileAndroidMain
               :wasi:compileAndroidMain
+              :wasi-components:compileAndroidMain
               :bindgen-api:compileAndroidMain
               :bindgen-runtime:compileAndroidMain
               :tck:compileAndroidMain
               :core:testAndroidHostTest
               :snapshot:testAndroidHostTest
+              :component:testAndroidHostTest
               :wasi:testAndroidHostTest
+              :wasi-components:testAndroidHostTest
               :bindgen-api:testAndroidHostTest
               :bindgen-runtime:testAndroidHostTest
               :tck:testAndroidHostTest
@@ -144,7 +151,9 @@ jobs:
             tasks: >-
               :core:linuxX64Test
               :snapshot:linuxX64Test
+              :component:linuxX64Test
               :wasi:linuxX64Test
+              :wasi-components:linuxX64Test
               :bindgen-api:linuxX64Test
               :bindgen-runtime:linuxX64Test
               :tck:linuxX64Test
@@ -157,7 +166,9 @@ jobs:
             tasks: >-
               :core:compileTestKotlinLinuxArm64
               :snapshot:compileTestKotlinLinuxArm64
+              :component:compileTestKotlinLinuxArm64
               :wasi:compileTestKotlinLinuxArm64
+              :wasi-components:compileTestKotlinLinuxArm64
               :bindgen-api:compileTestKotlinLinuxArm64
               :bindgen-runtime:compileTestKotlinLinuxArm64
               :tck:compileTestKotlinLinuxArm64
@@ -173,7 +184,9 @@ jobs:
               --continue
               :core:macosArm64Test
               :snapshot:macosArm64Test
+              :component:macosArm64Test
               :wasi:macosArm64Test
+              :wasi-components:macosArm64Test
               :bindgen-api:macosArm64Test
               :bindgen-runtime:macosArm64Test
               :tck:macosArm64Test
@@ -183,13 +196,17 @@ jobs:
               :samples-wasi-cli:linkDebugExecutableMacosArm64
               :core:iosSimulatorArm64Test
               :snapshot:iosSimulatorArm64Test
+              :component:iosSimulatorArm64Test
               :wasi:iosSimulatorArm64Test
+              :wasi-components:iosSimulatorArm64Test
               :bindgen-api:iosSimulatorArm64Test
               :bindgen-runtime:iosSimulatorArm64Test
               :tck:iosSimulatorArm64Test
               :core:compileKotlinIosArm64
               :snapshot:compileKotlinIosArm64
+              :component:compileKotlinIosArm64
               :wasi:compileKotlinIosArm64
+              :wasi-components:compileKotlinIosArm64
               :bindgen-api:compileKotlinIosArm64
               :bindgen-runtime:compileKotlinIosArm64
               :tck:compileKotlinIosArm64

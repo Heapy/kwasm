@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 import re
 
-from pinned_wasm import test_output
+from pinned_wasm import save_evidence, test_output
 
 
 def snapshots(target, received):
@@ -44,6 +44,7 @@ def main():
     mode.add_argument("--received", type=Path, help="check the incoming bytes against the receiving test")
     parser.add_argument("--reply-dir", type=Path, help="export bytes captured by one receiving host for the return trip")
     parser.add_argument("targets", nargs="+", help="Gradle TCK tasks or linuxArm64")
+    parser.add_argument("--reports", type=Path, help="write per-target JSON evidence")
     args = parser.parse_args()
     targets = [name.removeprefix(":tck:") for name in args.targets]
     if args.reply_dir and (not args.received or len(targets) != 1):
@@ -62,6 +63,11 @@ def main():
             if payload != expected[name]:
                 raise SystemExit(f"{target}: {name} bytes differ")
             print(f"- `{target}` {name} ({len(payload)} bytes) SHA-256 `{hashlib.sha256(payload).hexdigest()}`")
+        save_evidence(args.reports, target, "snapshots", {
+            "mode": "restored" if args.received else "produced",
+            "files": {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                      for name, data in actual.items()},
+        })
     if args.reply_dir:
         args.reply_dir.mkdir(parents=True, exist_ok=True)
         for name, payload in actual.items():

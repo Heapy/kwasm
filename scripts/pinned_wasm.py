@@ -3,6 +3,8 @@
 import argparse
 from dataclasses import dataclass
 import json
+import os
+import subprocess
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -65,6 +67,16 @@ def inventory(root, extension, corpus=CORPORA[REQUIRED]):
             if not isinstance(commands, list) or len(commands) != count:
                 raise SystemExit(f"{path}: expected {count} commands")
     return sorted(paths)
+
+
+def save_evidence(directory, target, family, results):
+    if directory is None:
+        return
+    revision = os.getenv("GITHUB_SHA") or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    folder = directory / target
+    folder.mkdir(parents=True, exist_ok=True)
+    evidence = dict(revision=revision, target=target, family=family, results=results)
+    (folder / f"{family}.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
 
 
 def test_output(target, test_class):
