@@ -132,7 +132,11 @@
   },
   {
     "entry": "wasi:cli/run@0.3.0",
-    "expect": {},
+    "expect": {
+      "exit_code": 0,
+      "stderr": "\u0000",
+      "stdout": "\u0000"
+    },
     "imports": [
       "wasi:cli/environment@0.2.4",
       "wasi:cli/exit@0.2.4",
@@ -1449,6 +1453,25 @@
     ],
     "name": "wall-clock.wasm",
     "sha256": "4aa0581d942d1f299682a64363c933be500100cf4ac1bdca11430c419f87c935"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.3",
+    "expect": {
+      "args": [
+        "x"
+      ],
+      "exit_code": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "imports": [
+      "wasi:cli/environment@0.3.3",
+      "wasi:clocks/monotonic-clock@0.3.3",
+      "wasi:filesystem/preopens@0.3.3",
+      "wasi:filesystem/types@0.3.3",
+      "wasi:random/random@0.3.3"
+    ],
+    "name": "pure-p3.wasm"
   },
   {
     "entry": "wasi:http/handler@0.3.3",

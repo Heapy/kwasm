@@ -385,7 +385,7 @@ private object WasiTestsuiteJson {
         require(world == null || world == "wasi:cli/command") {
             "WASI Preview 1 adapter supports only the wasi:cli/command world"
         }
-        val operations = root.array("operations").orEmpty()
+        val operations = root.optionalArray("operations").orEmpty()
         if (operations.isEmpty()) return WasiTestsuiteSpec()
 
         var run: JsonValue.Object? = null
@@ -394,7 +394,7 @@ private object WasiTestsuiteJson {
         var stderr: String? = null
         operations.forEachIndexed { index, value ->
             val operation = value.asObject("operations[$index]")
-            when (val type = operation.requiredString("type")) {
+            when (val type = operation.expectString("type")) {
                 "run" -> {
                     require(run == null && wait == null) { "run must occur once and before wait" }
                     operation.requireOnlyKeys(setOf("type", "args", "env", "root"))
@@ -474,7 +474,7 @@ private fun validateRelativeRoot(path: String) {
     validateImagePath(path, "root")
 }
 
-private fun validateImagePath(path: String, kind: String) {
+internal fun validateImagePath(path: String, kind: String) {
     require(path.isNotEmpty()) { "$kind path must not be empty" }
     require('\u0000' !in path) { "$kind path must not contain NUL" }
     val normalized = normalizePath(path)
@@ -508,36 +508,36 @@ private fun String.quoted(): String =
         append('"')
     }
 
-private fun JsonValue.asObject(context: String): JsonValue.Object =
+internal fun JsonValue.asObject(context: String): JsonValue.Object =
     this as? JsonValue.Object ?: throw IllegalArgumentException("$context must be an object")
 
-private fun JsonValue.Object.requireOnlyKeys(allowed: Set<String>) {
+internal fun JsonValue.Object.requireOnlyKeys(allowed: Set<String>) {
     val unknown = entries.keys - allowed
     require(unknown.isEmpty()) { "unknown WASI test specification field(s): ${unknown.sorted()}" }
 }
 
-private fun JsonValue.Object.requiredString(name: String): String =
+internal fun JsonValue.Object.expectString(name: String): String =
     optionalString(name) ?: throw IllegalArgumentException("missing string '$name'")
 
-private fun JsonValue.Object.optionalString(name: String): String? = when (val value = this[name]) {
+internal fun JsonValue.Object.optionalString(name: String): String? = when (val value = this[name]) {
     null, JsonValue.Null -> null
     is JsonValue.StringValue -> value.value
     else -> throw IllegalArgumentException("'$name' must be a string")
 }
 
-private fun JsonValue.Object.array(name: String): List<JsonValue>? = when (val value = this[name]) {
+internal fun JsonValue.Object.optionalArray(name: String): List<JsonValue>? = when (val value = this[name]) {
     null, JsonValue.Null -> null
     is JsonValue.Array -> value.values
     else -> throw IllegalArgumentException("'$name' must be an array")
 }
 
-private fun JsonValue.Object.stringArray(name: String): List<String>? =
-    array(name)?.mapIndexed { index, value ->
+internal fun JsonValue.Object.stringArray(name: String): List<String>? =
+    optionalArray(name)?.mapIndexed { index, value ->
         (value as? JsonValue.StringValue)?.value
             ?: throw IllegalArgumentException("'$name[$index]' must be a string")
     }
 
-private fun JsonValue.Object.stringMap(name: String): Map<String, String>? = when (val value = this[name]) {
+internal fun JsonValue.Object.stringMap(name: String): Map<String, String>? = when (val value = this[name]) {
     null, JsonValue.Null -> null
     is JsonValue.Object -> value.entries.mapValues { (key, entry) ->
         (entry as? JsonValue.StringValue)?.value
@@ -546,7 +546,7 @@ private fun JsonValue.Object.stringMap(name: String): Map<String, String>? = whe
     else -> throw IllegalArgumentException("'$name' must be an object")
 }
 
-private fun JsonValue.Object.uint(name: String): UInt? = when (val value = this[name]) {
+internal fun JsonValue.Object.uint(name: String): UInt? = when (val value = this[name]) {
     null, JsonValue.Null -> null
     is JsonValue.NumberValue -> value.source.toULongOrNull()
         ?.takeIf { it <= UInt.MAX_VALUE.toULong() }

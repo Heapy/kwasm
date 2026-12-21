@@ -6,6 +6,17 @@ import kotlin.test.assertTrue
 
 class ConfiguredWasiTestsuiteNativeTest {
     @Test
+    fun configuredPreview2() = components(2)
+
+    @Test
+    fun configuredPreview3() = components(3)
+
+    private fun components(minor: Int) = runBlocking {
+        val root = environment("KWASM_WASI_COMPONENTS_DIR") ?: return@runBlocking
+        verifyComponents(minor, { readNativeBytes("$root/$it") }, ::connectLoopback)
+    }
+
+    @Test
     fun configuredCompatibility() = runBlocking {
         val root = environment("KWASM_WASI_COMPONENTS_DIR") ?: return@runBlocking
         verifyWasiCompatibility { name -> readNativeBytes("$root/$name") }

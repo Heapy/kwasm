@@ -3,6 +3,7 @@ func wasi:cli/environment@0.2.4#get-environment ()->list(tuple(string,string))
 func wasi:cli/environment@0.3.0#get-arguments ()->list(string)
 func wasi:cli/environment@0.3.0#get-environment ()->list(tuple(string,string))
 func wasi:cli/environment@0.3.0#get-initial-cwd ()->option(string)
+func wasi:cli/environment@0.3.3#get-arguments ()->list(string)
 func wasi:cli/exit@0.2.4#exit (status:result(_,_))->_
 func wasi:cli/exit@0.3.0#exit (status:result(_,_))->_
 func wasi:cli/run@0.2.0#run ()->result(_,_)
@@ -37,6 +38,7 @@ func wasi:clocks/monotonic-clock@0.3.0#get-resolution ()->u64
 func wasi:clocks/monotonic-clock@0.3.0#now ()->u64
 func wasi:clocks/monotonic-clock@0.3.0#wait-for async (how-long:u64)->_
 func wasi:clocks/monotonic-clock@0.3.0#wait-until async (when:u64)->_
+func wasi:clocks/monotonic-clock@0.3.3#get-resolution ()->u64
 func wasi:clocks/system-clock@0.3.0#get-resolution ()->u64
 func wasi:clocks/system-clock@0.3.0#now ()->record(seconds:s64,nanoseconds:u32)
 func wasi:clocks/wall-clock@0.2.12#now ()->record(seconds:u64,nanoseconds:u32)
@@ -44,6 +46,7 @@ func wasi:clocks/wall-clock@0.2.9#now ()->record(seconds:u64,nanoseconds:u32)
 func wasi:clocks/wall-clock@0.2.9#resolution ()->record(seconds:u64,nanoseconds:u32)
 func wasi:filesystem/preopens@0.2.12#get-directories ()->list(tuple(own(wasi:filesystem/types@0.2.12#descriptor),string))
 func wasi:filesystem/preopens@0.3.0#get-directories ()->list(tuple(own(wasi:filesystem/types@0.3.0#descriptor),string))
+func wasi:filesystem/preopens@0.3.3#get-directories ()->list(tuple(own(wasi:filesystem/types@0.3.3#descriptor),string))
 func wasi:filesystem/types@0.2.12#[method]descriptor.append-via-stream (self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(own(wasi:io/streams@0.2.12#output-stream),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))
 func wasi:filesystem/types@0.2.12#[method]descriptor.get-type (self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(enum(unknown,block-device,character-device,directory,fifo,symbolic-link,regular-file,socket),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))
 func wasi:filesystem/types@0.2.12#[method]descriptor.read-via-stream (self:borrow(wasi:filesystem/types@0.2.12#descriptor),offset:u64)->result(own(wasi:io/streams@0.2.12#input-stream),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))
@@ -204,6 +207,7 @@ func wasi:random/random@0.2.9#get-random-bytes (len:u64)->list(u8)
 func wasi:random/random@0.2.9#get-random-u64 ()->u64
 func wasi:random/random@0.3.0#get-random-bytes (max-len:u64)->list(u8)
 func wasi:random/random@0.3.0#get-random-u64 ()->u64
+func wasi:random/random@0.3.3#get-random-bytes (max-len:u64)->list(u8)
 func wasi:sockets/types@0.3.0#[method]tcp-socket.bind (self:borrow(wasi:sockets/types@0.3.0#tcp-socket),local-address:variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)))->result(_,variant(access-denied:_,not-supported:_,invalid-argument:_,out-of-memory:_,timeout:_,invalid-state:_,address-not-bindable:_,address-in-use:_,remote-unreachable:_,connection-refused:_,connection-broken:_,connection-reset:_,connection-aborted:_,datagram-too-large:_,other:option(string)))
 func wasi:sockets/types@0.3.0#[method]tcp-socket.connect async (self:borrow(wasi:sockets/types@0.3.0#tcp-socket),remote-address:variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)))->result(_,variant(access-denied:_,not-supported:_,invalid-argument:_,out-of-memory:_,timeout:_,invalid-state:_,address-not-bindable:_,address-in-use:_,remote-unreachable:_,connection-refused:_,connection-broken:_,connection-reset:_,connection-aborted:_,datagram-too-large:_,other:option(string)))
 func wasi:sockets/types@0.3.0#[method]tcp-socket.get-address-family (self:borrow(wasi:sockets/types@0.3.0#tcp-socket))->enum(ipv4,ipv6)
@@ -244,6 +248,7 @@ func wasi:sockets/types@0.3.0#[static]udp-socket.create (address-family:enum(ipv
 interface wasi:cli/environment@0.2.12
 interface wasi:cli/environment@0.2.4
 interface wasi:cli/environment@0.3.0
+interface wasi:cli/environment@0.3.3
 interface wasi:cli/exit@0.2.4
 interface wasi:cli/exit@0.3.0
 interface wasi:cli/run@0.2.0
@@ -276,14 +281,17 @@ interface wasi:cli/types@0.3.0
 interface wasi:clocks/monotonic-clock@0.2.12
 interface wasi:clocks/monotonic-clock@0.2.9
 interface wasi:clocks/monotonic-clock@0.3.0
+interface wasi:clocks/monotonic-clock@0.3.3
 interface wasi:clocks/system-clock@0.3.0
 interface wasi:clocks/types@0.3.0
 interface wasi:clocks/wall-clock@0.2.12
 interface wasi:clocks/wall-clock@0.2.9
 interface wasi:filesystem/preopens@0.2.12
 interface wasi:filesystem/preopens@0.3.0
+interface wasi:filesystem/preopens@0.3.3
 interface wasi:filesystem/types@0.2.12
 interface wasi:filesystem/types@0.3.0
+interface wasi:filesystem/types@0.3.3
 interface wasi:http/client@0.3.3
 interface wasi:http/handler@0.3.0
 interface wasi:http/handler@0.3.3
@@ -306,6 +314,7 @@ interface wasi:random/insecure@0.3.0
 interface wasi:random/random@0.2.12
 interface wasi:random/random@0.2.9
 interface wasi:random/random@0.3.0
+interface wasi:random/random@0.3.3
 interface wasi:sockets/types@0.3.0
 type wasi:cli/stderr@0.2.12#output-stream wasi:io/streams@0.2.12#output-stream
 type wasi:cli/stderr@0.2.4#output-stream wasi:io/streams@0.2.4#output-stream
@@ -345,6 +354,7 @@ type wasi:clocks/wall-clock@0.2.12#datetime record(seconds:u64,nanoseconds:u32)
 type wasi:clocks/wall-clock@0.2.9#datetime record(seconds:u64,nanoseconds:u32)
 type wasi:filesystem/preopens@0.2.12#descriptor wasi:filesystem/types@0.2.12#descriptor
 type wasi:filesystem/preopens@0.3.0#descriptor wasi:filesystem/types@0.3.0#descriptor
+type wasi:filesystem/preopens@0.3.3#descriptor wasi:filesystem/types@0.3.3#descriptor
 type wasi:filesystem/types@0.2.12#datetime record(seconds:u64,nanoseconds:u32)
 type wasi:filesystem/types@0.2.12#descriptor wasi:filesystem/types@0.2.12#descriptor
 type wasi:filesystem/types@0.2.12#descriptor-stat record(type:enum(unknown,block-device,character-device,directory,fifo,symbolic-link,regular-file,socket),link-count:u64,size:u64,data-access-timestamp:option(record(seconds:u64,nanoseconds:u32)),data-modification-timestamp:option(record(seconds:u64,nanoseconds:u32)),status-change-timestamp:option(record(seconds:u64,nanoseconds:u32)))
@@ -369,6 +379,7 @@ type wasi:filesystem/types@0.3.0#metadata-hash-value record(lower:u64,upper:u64)
 type wasi:filesystem/types@0.3.0#new-timestamp variant(no-change:_,now:_,timestamp:record(seconds:s64,nanoseconds:u32))
 type wasi:filesystem/types@0.3.0#open-flags flags(create,directory,exclusive,truncate)
 type wasi:filesystem/types@0.3.0#path-flags flags(symlink-follow)
+type wasi:filesystem/types@0.3.3#descriptor wasi:filesystem/types@0.3.3#descriptor
 type wasi:http/client@0.3.3#error-code variant(DNS-timeout:_,DNS-error:record(rcode:option(string),info-code:option(u16)),destination-not-found:_,destination-unavailable:_,destination-IP-prohibited:_,destination-IP-unroutable:_,connection-refused:_,connection-terminated:_,connection-timeout:_,connection-read-timeout:_,connection-write-timeout:_,connection-limit-reached:_,TLS-protocol-error:_,TLS-certificate-error:_,TLS-alert-received:record(alert-id:option(u8),alert-message:option(string)),HTTP-request-denied:_,HTTP-request-length-required:_,HTTP-request-body-size:option(u64),HTTP-request-method-invalid:_,HTTP-request-URI-invalid:_,HTTP-request-URI-too-long:_,HTTP-request-header-section-size:option(u32),HTTP-request-header-size:option(record(field-name:option(string),field-size:option(u32))),HTTP-request-trailer-section-size:option(u32),HTTP-request-trailer-size:record(field-name:option(string),field-size:option(u32)),HTTP-response-incomplete:_,HTTP-response-header-section-size:option(u32),HTTP-response-header-size:record(field-name:option(string),field-size:option(u32)),HTTP-response-body-size:option(u64),HTTP-response-trailer-section-size:option(u32),HTTP-response-trailer-size:record(field-name:option(string),field-size:option(u32)),HTTP-response-transfer-coding:option(string),HTTP-response-content-coding:option(string),HTTP-response-timeout:_,HTTP-upgrade-failed:_,HTTP-protocol-error:_,loop-detected:_,configuration-error:_,internal-error:option(string))
 type wasi:http/client@0.3.3#request wasi:http/types@0.3.3#request
 type wasi:http/client@0.3.3#response wasi:http/types@0.3.3#response

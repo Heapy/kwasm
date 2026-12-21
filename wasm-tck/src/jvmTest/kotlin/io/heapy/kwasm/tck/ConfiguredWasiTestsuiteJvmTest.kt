@@ -6,6 +6,17 @@ import kotlin.test.assertTrue
 
 class ConfiguredWasiTestsuiteJvmTest {
     @Test
+    fun configuredPreview2() = components(2)
+
+    @Test
+    fun configuredPreview3() = components(3)
+
+    private fun components(minor: Int) = runBlocking {
+        val root = System.getProperty("kwasm.wasi.components.dir") ?: return@runBlocking
+        verifyComponents(minor, { java.nio.file.Files.readAllBytes(java.nio.file.Path.of(root, it)) }, ::connectLoopback)
+    }
+
+    @Test
     fun configuredCompatibility() = runBlocking {
         val root = System.getProperty("kwasm.wasi.components.dir") ?: return@runBlocking
         verifyWasiCompatibility { name -> java.nio.file.Files.readAllBytes(java.nio.file.Path.of(root, name)) }

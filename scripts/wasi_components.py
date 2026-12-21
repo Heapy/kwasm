@@ -344,6 +344,9 @@ def fixtures(tool, cache, testsuite, update):
     for path in sorted(folder.glob("*.wasm")):
         spec = path.with_suffix(".json")
         meta = json.loads(spec.read_text()) if spec.exists() else {}
+        if path.name == "cli-stdio.wasm" and not meta:
+            # The Rust guest drops both writable ends after writing one NUL to each stream.
+            meta = dict(simple, stdout="\0", stderr="\0")
         entry = "wasi:http/handler@" if meta.get("world") == "wasi:http/service" else "wasi:cli/run@"
         row = case(tool, path, entry + "0.3.", meta, contracts)
         row["sha256"] = sha(path.read_bytes())
@@ -356,6 +359,7 @@ def fixtures(tool, cache, testsuite, update):
         {"type": "request", "method": "POST", "path": "/", "body": "message",
          "response": {"status": 201, "body": "message"}},
         {"type": "kill", "signal": "SIGINT"}, {"type": "wait"}]}
+    p3.append(case(tool, cache / "pure-p3.wasm", "wasi:cli/run@0.3.3", dict(simple, args=["x"]), contracts))
     p3.append(case(tool, cache / "middleware.wasm", "wasi:http/handler@0.3.3", forward, contracts))
     p3.append(case(tool, cache / "two-runs.wasm", "wasi:cli/run@0.3.3", dict(simple, exit_code=1), contracts))
     for name, cases in [("p2", p2), ("p3", p3)]:
