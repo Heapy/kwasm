@@ -57,7 +57,7 @@ The [conformance report](wasm-tck/CORE-3.0.md) maps rules to implementation and 
 | Stack switching | **Out of scope** | The Runtime's own suspension mechanism covers the host-side use cases; guest-visible stack switching is not exposed | <https://github.com/WebAssembly/stack-switching> |
 | Custom `name` section | **SHOULD** | Lazy, read-only module, function, local, label, type, table, memory, global, element, data, field and tag names. Malformed payloads are ignored. | [Core appendix](https://webassembly.github.io/spec/core/appendix/custom.html), [extended names](https://github.com/WebAssembly/extended-name-section/blob/main/proposals/extended-name-section/Overview.md) |
 | Wide Arithmetic | **Opt-in extension** | Pass `features = ModuleFeatures(wideArithmetic = true)` to `Module.decode` or `ModuleValidator.validate`. Four operations at `0xfc 19–22` return low and high `i64` words in that order. | [Proposal](https://github.com/WebAssembly/wide-arithmetic/blob/main/proposals/wide-arithmetic/Overview.md) |
-| Component Model / WIT | **Planned above the core VM** | [WASI 0.3 implementation plan](WASI-0.3-PLAN.md) covers component execution and versioned interfaces. See §5.7 for bindgen. | <https://github.com/WebAssembly/component-model> |
+| Component Model / WIT | **Experimental** | [Component hosting](wasm-wasi-components/README.md) covers the Canonical ABI and versioned WASI interfaces. See §5.7 for independent Kotlin bindgen. | <https://github.com/WebAssembly/component-model> |
 
 `[SPEC-1]` The Runtime MUST reject unsupported features at **validation** time with a diagnostic naming the feature, never by trapping mid-execution.
 
@@ -183,6 +183,10 @@ Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capa
 `[WASI-4]` Filesystem backends: real FS (jvm/native) behind preopens, plus an in-memory FS in `commonMain` for tests and iOS-friendly embedding.
 
 `[WASI-5]` A snapshot MUST preserve the descriptor table, a pending close and completed vectors of a suspended read or write. Restore MUST validate the pending vector operation against the target binding and memory before committing host state. Resource hooks own replay of the in-flight host operation. See [WASI snapshots](wasm-wasi/README.md).
+
+`[WASI-6]` A component host MUST check the full interface name and member types before running guest initializers. A patch fallback requires a declared rule within one minor line. Mixed 0.2 and 0.3 imports MUST remain independent. Ambiguous command or HTTP exports require an explicit choice.
+
+`[WASI-7]` Preserve the direct Preview 1 path independently of the [component host](wasm-wasi-components/README.md). Check the [pinned manifests](wasm-tck/components/README.md), worlds and executed exports separately on each TCK target. A component snapshot MUST preserve the complete recoverable graph or reject capture.
 
 ### 5.7 Toolchain: shared-interface bindgen `[BIND]`
 

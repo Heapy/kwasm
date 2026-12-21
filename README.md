@@ -38,9 +38,10 @@ This project uses the Maven group `io.heapy.kwasm`. The
 
 ## Compatibility
 
-kwasm runs **WebAssembly Core 3.0** binaries. The host supplies the imports
-declared by the module. For a [Kotlin command-line guest](#run-a-kotlin-script-as-a-wasi-command),
-compile for `wasmWasi` and link WASI Preview 1 on the host.
+kwasm runs **WebAssembly Core 3.0 modules** and **WebAssembly components**.
+The [Kotlin 2.5.0 command](#run-a-kotlin-script-as-a-wasi-command) built with
+`wasmWasi` uses Preview 1 directly. The same binary packaged with a command
+adapter runs as WASI 0.2.12. The Kotlin HTTP sample uses a 0.2.9 component.
 
 | Guest or feature | Support |
 | --- | --- |
@@ -49,11 +50,15 @@ compile for `wasmWasi` and link WASI Preview 1 on the host.
 | [Kotlin `wasmWasi`](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md) | CI runs guests built with **Kotlin 2.5.0 and 2.4.21** on the JVM and Kotlin/Native (Linux x64). Both compilers are tested with standard `try_table` and legacy `try`/`catch` exception handling. |
 | [Kotlin `wasmJs`](wasm-bindgen-runtime/RUNTIME_ABI.md#required-guest-memory-and-function-exports) | The host must supply JavaScript-specific imports. CI checks the generated allocator and callbacks in Node.js 24. |
 | [WASI Preview 1](#wasi-preview-1) | `:wasi` supplies `wasi_snapshot_preview1` imports using guest memory 0. File access requires explicit preopens. Sockets are unsupported. |
+| [Component Model](wasm-wasi-components/README.md#runtime-boundaries) | `:component` decodes and links nested modules, implements the Canonical ABI, resources, maps, name attributes, async tasks, futures, streams and cooperative threads. |
+| [WASI 0.2](wasm-wasi-components/README.md#version-and-world-coverage) | Subset of 0.2.12 for Kotlin commands, HTTP proxy and mixed guests. Includes `wasi:io`. Filesystem coverage is partial. No 0.2 sockets. |
+| [WASI 0.3](wasm-wasi-components/README.md#version-and-world-coverage) | The six stable 0.3.3 packages cover CLI, clocks, random, filesystem, sockets and HTTP. All eight worlds link in both ABI forms. Execution evidence covers the [listed guests](wasm-tck/components/p3.json). |
 | Wide Arithmetic | Opt in at decode time with `Module.decode(bytes, features = ModuleFeatures(wideArithmetic = true))`. |
 
-The [Kotlin bindings](#bindgen-and-gradle-plugin) require one wasm32 memory.
-Use the Core module produced by `wasmWasi` directly. kwasm cannot yet load
-WebAssembly components, including WASI 0.2 and 0.3. See the [WASI 0.3 plan](WASI-0.3-PLAN.md).
+The [Kotlin bindings](#bindgen-and-gradle-plugin) use a separate Core ABI
+with one wasm32 memory. [WASI component hosting](wasm-wasi-components/README.md)
+resolves each interface independently, so 0.2 and 0.3 imports can coexist.
+Select the exact export when a guest has multiple enabled commands. Parallel
 Wasm threads, shared memory, atomics and guest stack switching are unsupported.
 
 ### Supported targets
@@ -66,7 +71,8 @@ Wasm threads, shared memory, atomics and guest stack switching are unsupported.
 | iOS | `iosSimulatorArm64`, `iosArm64` | Core and WASI suites on the simulator. CI compiles the device target without running it. |
 | Android (API 26+) | `android` | Compilation and host tests on JDK 17. No emulator or device tests. |
 
-`:core` and `:bindgen-runtime` share these host targets. `:bindgen-api` and
+`:core`, `:component`, `:wasi`, `:wasi-components` and `:bindgen-runtime`
+share these host targets. `:bindgen-api` and
 `:annotations` also declare experimental `wasmJs` and `wasmWasi` guest targets.
 
 ### Conformance
@@ -103,8 +109,10 @@ Kotlin/Native compiler itself and rendering a native UI are still untested.
 |---|---|
 | `:annotations` | Shared pre-1.0 and internal API opt-in markers |
 | `:core` | Bounded binary decoder, validator, common IR, runtime state and suspendable interpreter |
+| `:component` | Component Model decoder, linker, canonical transfers, scheduler and graph snapshots |
 | `:snapshot` | Versioned snapshot encode/inspect/restore and host-state hooks |
 | `:wasi` | Coroutine-friendly WASI Preview 1 host module plus in-memory and confined host filesystems |
+| `:wasi-components` | [Versioned WASI interfaces](wasm-wasi-components/README.md) for commands, services and middleware |
 | `:bindgen-api` | Shared boundary annotations and versioned scalar ABI |
 | `:bindgen-ksp` | KSP processor for host/guest boundary source generation |
 | `:bindgen-runtime` | kwasm `Instance` and linear-memory adapter for generated host clients |
@@ -113,10 +121,11 @@ Kotlin/Native compiler itself and rendering a native UI are still untested.
 | `:benchmarks` | JVM/Native performance evidence, normalized history, and regression gates |
 | `:test-support-wat` | WAT composer for tests, samples and benchmarks |
 | `:samples-cli` | End-to-end JVM smoke program |
-| `:samples-wasi-cli` | Kotlin/Native host for WASI Preview 1 commands and a small Kotlin/Wasm guest |
+| `:samples-wasi-cli` | Kotlin/Native host for Core and component commands, with a Kotlin/Wasm guest |
 
 The reserved publication coordinates are under `io.heapy.kwasm`, including
-`kwasm-core`, `kwasm-snapshot`, `kwasm-wasi`, `kwasm-bindgen-api`,
+`kwasm-core`, `kwasm-component`, `kwasm-snapshot`, `kwasm-wasi`,
+`kwasm-wasi-components`, `kwasm-bindgen-api`,
 `kwasm-bindgen-runtime`, and `kwasm-bindgen-ksp`. Until a release is published,
 consume the projects from a source checkout or publish the snapshot artifacts
 to your local Maven repository.
@@ -158,6 +167,8 @@ target being built. Use the checked-in Gradle wrapper:
 ./gradlew :core:jvmTest \
   :snapshot:jvmTest \
   :wasi:jvmTest \
+  :component:jvmTest \
+  :wasi-components:jvmTest \
   :bindgen-api:jvmTest \
   :bindgen-runtime:jvmTest \
   :bindgen-ksp:test \
@@ -200,8 +211,16 @@ or `linuxArm64` in the executable path. To measure a release build, use
 or its Linux counterpart. The output directories then change to
 `productionExecutable` for the guest and `releaseExecutable` for the host.
 
-Pass another Preview 1 command with memory zero and an exported `_start`
-to run a different guest. Recompile only the Wasm guest when editing the script.
+Use the same executable with another Preview 1 command exporting `_start`
+or with a component exporting `wasi:cli/run`. After [staging component guests](wasm-tck/components/README.md),
+run the packaged Kotlin command and a pure 0.3.3 command.
+
+```sh
+suite=build/wasi-components/suite
+"$cli" "$suite/sum-p2.wasm" 10 -3 35
+# sum = 42
+"$cli" --entry=wasi:cli/run@0.3.3 "$suite/pure-p3.wasm" x
+```
 
 The [host](samples/wasi-cli/src/nativeMain/kotlin/io/heapy/kwasm/cli/Main.kt)
 limits the logical GC heap and linear memory to 64 MiB each and tables to
@@ -607,6 +626,10 @@ timestamps. Absolute guest paths or link targets, and any `..` traversal that
 would climb above the granted directory, fail with `NOTCAPABLE`.
 
 ### Snapshots
+
+For components, [capture the entire instance graph](wasm-wasi-components/README.md#runtime-boundaries)
+with `ComponentInstance.captureSnapshot`. The Core API below handles a single
+Core instance.
 
 Portable snapshots require `StoreConfig(canonicalizeNaNs = true)` and may be
 captured only at a defined suspension point: an observed explicit pause, a
