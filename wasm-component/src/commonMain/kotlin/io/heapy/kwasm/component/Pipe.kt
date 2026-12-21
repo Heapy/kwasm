@@ -1,6 +1,7 @@
 package io.heapy.kwasm.component
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 
 /** A guest retains the buffer until its event is taken. Only matched elements are lifted. */
 internal class GuestBuffer(
@@ -62,7 +63,7 @@ internal class Pipe(val runtime: ComponentRuntime, val wire: Wire) {
         private set
     var writerClosed = false
         private set
-    private class Pull(val maximum: Int) {
+    private class Pull(val maximum: Int, val sink: (suspend (List<Any?>) -> Unit)?) {
         val delivery = CompletableDeferred<List<Any?>?>()
     }
     private var pull: Pull? = null
@@ -79,8 +80,20 @@ internal class Pipe(val runtime: ComponentRuntime, val wire: Wire) {
             }
             val elements = source.read(minOf(source.chunk, host.maximum))
             pull = null
-            host.delivery.complete(elements)
-            output.notifyProgress()
+            val sink = host.sink
+            if (sink == null) {
+                host.delivery.complete(elements)
+                output.notifyProgress()
+            } else {
+                // In particular, stat() following a completed file write must
+                // observe that write even before the status future is awaited.
+                output.send(runtime.scheduler, { sink(elements) }) { result ->
+                    result.fold(
+                        onSuccess = { host.delivery.complete(elements) },
+                        onFailure = { host.delivery.completeExceptionally(it) },
+                    )
+                }
+            }
             return
         }
         if (input == null || input.buffer == null) return
@@ -103,15 +116,15 @@ internal class Pipe(val runtime: ComponentRuntime, val wire: Wire) {
         if (start?.pending != null) start.buffer = null
     }
 
-    suspend fun receive(maximum: Int): List<Any?>? {
+    suspend fun receive(maximum: Int, sink: (suspend (List<Any?>) -> Unit)? = null): List<Any?>? {
         if (maximum <= 0) trap("expected positive host read bound")
         if (readerClosed) trap("read after drop")
         if (writerClosed) return null
         if (reader != null || pull != null) trap("concurrent channel read")
-        val request = Pull(maximum)
+        val request = Pull(maximum, sink)
         pull = request
         try {
-            if (runtime.executing) {
+            if (currentCoroutineContext()[ComponentContext]?.scheduler === runtime.scheduler) {
                 runtime.scheduler.post { if (pull === request) match(null) }
             } else {
                 runtime.execute {
@@ -148,6 +161,11 @@ internal sealed class PipeReader(val pipe: Pipe) : ComponentResource {
 
 internal class StreamReader(pipe: Pipe) : PipeReader(pipe), ComponentStream {
     override suspend fun read(maxElements: Int): List<Any?>? = pipe.receive(maxElements)
+    override suspend fun consume(maxElements: Int, sink: suspend (List<Any?>) -> Unit) {
+        while (pipe.receive(maxElements, sink) != null) {
+            // Request the next chunk only after committing the previous one.
+        }
+    }
 }
 
 internal class FutureReader(pipe: Pipe) : PipeReader(pipe), ComponentFuture {

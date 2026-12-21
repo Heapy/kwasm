@@ -17,6 +17,11 @@ public interface ComponentResource {
 /** A read returns null at end of stream. Implementations must respect the consumer's bound. */
 public interface ComponentStream : ComponentResource {
     public suspend fun read(maxElements: Int): List<Any?>?
+
+    /** Acknowledge a chunk only after [sink] has applied its effects. */
+    public suspend fun consume(maxElements: Int, sink: suspend (List<Any?>) -> Unit) {
+        while (true) sink(read(maxElements) ?: break)
+    }
 }
 
 /** Reading consumes the only result. Dropping the reader cancels any pending transfer. */

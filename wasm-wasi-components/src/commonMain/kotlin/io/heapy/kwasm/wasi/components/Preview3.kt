@@ -3,6 +3,7 @@ package io.heapy.kwasm.wasi.components
 import io.heapy.kwasm.wasi.WasiProcessExit
 
 internal fun Host.preview3(b: WasiBindings) {
+    preview3Files(b)
     P3CliEnvironment(b).apply {
         getArguments { config.arguments }
         getEnvironment { environment() }

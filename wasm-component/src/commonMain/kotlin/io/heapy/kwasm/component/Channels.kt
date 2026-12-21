@@ -66,6 +66,13 @@ internal class ChannelEnd(val owner: Activation, val wire: Wire, value: Componen
         return completion(op.options.async)
     }
 
+    suspend fun send(scheduler: Scheduler, consume: suspend () -> Unit, ack: (Result<Unit>) -> Unit) {
+        job = scheduler.hostCall(consume) { result ->
+            ack(result)
+            notifyProgress()
+        }
+    }
+
     private suspend fun readHost(target: GuestBuffer) {
         val source = value
         job = owner.runtime.scheduler.hostCall({

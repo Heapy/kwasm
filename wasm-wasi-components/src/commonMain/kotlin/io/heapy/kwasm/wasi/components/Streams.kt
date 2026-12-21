@@ -63,8 +63,7 @@ internal suspend fun Host.writeBytes(
     try {
         val maximum = minOf(transferLimit, 65536)
         if (maximum == 0) throw WasiFileSystemException(WasiErrno.TOOBIG)
-        while (true) {
-            val next = source.read(maximum) ?: break
+        source.consume(maximum) { next ->
             if (next.size !in 1..maximum) throw ComponentTrap("invalid stream chunk")
             target.writeAll(next.bytes())
         }
