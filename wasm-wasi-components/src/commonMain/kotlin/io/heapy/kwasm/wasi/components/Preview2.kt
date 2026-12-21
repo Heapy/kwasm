@@ -3,7 +3,7 @@ package io.heapy.kwasm.wasi.components
 import io.heapy.kwasm.component.ComponentResource
 import io.heapy.kwasm.component.ComponentTrap
 import io.heapy.kwasm.wasi.WasiProcessExit
-import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
@@ -45,29 +45,10 @@ internal fun Host.preview2(b: WasiBindings) {
     P2RandomInsecureSeed(b).insecureSeed { seed() }
     P2IoPoll(b).apply {
         pollableBlock { (it as Pollable).block() }
-        pollableReady { (it as Pollable).delay() == 0uL }
+        pollableReady { (it as Pollable).ready() }
         poll { list ->
             if (list.size !in 1..config.limits.maxPollSubscriptions) throw ComponentTrap("invalid poll request")
-            val items = list.map { it as Pollable }
-            val waits = items.map { it.delay() }
-            val shortest = waits.min()
-            val signals = items.mapNotNull { it.ready }
-            val elapsed = when {
-                shortest == 0uL -> 0uL
-                signals.isEmpty() -> shortest.also { services.sleep(it) }
-                else -> coroutineScope {
-                    val timer = if (items.any { it.ready == null }) async { services.sleep(shortest) } else null
-                    try {
-                        select {
-                            timer?.onAwait { shortest }
-                            for (signal in signals) signal.onAwait { 0uL }
-                        }
-                    } finally { timer?.cancel() }
-                }
-            }
-            items.indices.filter { waits[it] <= elapsed || items[it].delay() == 0uL }.also { ready ->
-                for (i in ready) (items[i] as? Timer)?.completed = true
-            }
+            poll(list.map { it as Pollable })
         }
     }
     preview2Streams(b)
@@ -77,18 +58,47 @@ internal fun Host.preview2(b: WasiBindings) {
 
 internal fun remaining(deadline: ULong, now: ULong): ULong = if (deadline > now) deadline - now else 0uL
 
+/** A completed operation is ready even if the next I/O call will return an error. */
 internal interface Pollable : ComponentResource {
-    val ready: Deferred<Unit>? get() = null
-    fun delay(): ULong
-    suspend fun block()
+    suspend fun signal(): Job? = null
+    suspend fun ready(): Boolean = signal()?.isCompleted != false
+    suspend fun block() { signal()?.join() }
+}
+
+private suspend fun Host.poll(items: List<Pollable>): List<Int> {
+    val signals = items.map { it.signal() }
+    val delays = items.map { (it as? Timer)?.delay() }
+    val shortest = delays.filterNotNull().minOrNull()
+    val immediate = items.indices.any { delays[it] == null && signals[it]?.isCompleted != false }
+    val elapsed = when {
+        immediate || shortest == 0uL -> 0uL
+        signals.all { it == null } -> checkNotNull(shortest).also { services.sleep(it) }
+        else -> coroutineScope {
+            val timer = shortest?.let { async { services.sleep(it) } }
+            try {
+                select {
+                    timer?.onAwait { checkNotNull(shortest) }
+                    for (signal in signals.filterNotNull().distinct()) signal.onJoin { 0uL }
+                }
+            } finally { timer?.cancel() }
+        }
+    }
+    return items.indices.filter { i ->
+        val item = items[i]
+        if (item is Timer) {
+            item.completed = checkNotNull(delays[i]) <= elapsed || item.ready()
+            item.completed
+        } else signals[i]?.isCompleted != false
+    }
 }
 
 private class Timer(val host: Host, private val duration: ULong) : Pollable {
     private val start = host.now(1)
     var completed = false
-    override fun delay(): ULong = if (completed) 0uL else remaining(duration, host.now(1) - start)
+    fun delay(): ULong = if (completed) 0uL else remaining(duration, host.now(1) - start)
+    override suspend fun ready() = delay() == 0uL
     override suspend fun block() {
-        host.services.sleep(delay())
+        if (!ready()) host.services.sleep(delay())
         completed = true
     }
 }

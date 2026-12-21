@@ -2,7 +2,7 @@ package io.heapy.kwasm.wasi.components
 
 import io.heapy.kwasm.component.*
 import io.heapy.kwasm.wasi.*
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import kotlin.test.*
 
 internal fun WasiBindings.member(id: String, function: String, release: String = "0.2.12"): ComponentFunction =
@@ -78,6 +78,122 @@ class Preview2Test {
         assertFailsWith<ComponentTrap> { call("io/poll", "poll", emptyList<Pollable>()) }
         input.drop()
         stream.drop()
+    }
+
+    @Test
+    fun inputPollRacesTimerAndRetainsUnreadBytesForSkipAndBlockingRead() = runBlocking {
+        withTimeout(5_000) {
+            val source = CompletableDeferred<ByteArray>()
+            var calls = 0
+            val stream = Input(WasiInput { if (calls++ == 0) source.await() else byteArrayOf() }, 64)
+            val sub = stream.subscribe()
+            val timeout = call("clocks/monotonic-clock", "subscribe-duration", 3L) as Pollable
+            val ready = "[method]pollable.ready"
+            assertEquals(false, call("io/poll", ready, sub))
+            assertContentEquals(byteArrayOf(), stream.read(8).value as ByteArray)
+            assertEquals(listOf(1), call("io/poll", "poll", listOf(sub, timeout)))
+            assertEquals(listOf(3uL), waits)
+            val blocked = async(start = CoroutineStart.UNDISPATCHED) {
+                call("io/poll", "poll", listOf(sub, sub))
+            }
+            assertFalse(blocked.isCompleted)
+            source.complete("abcd".encodeToByteArray())
+            assertEquals(listOf(0, 1), blocked.await())
+            assertEquals(ok(2L), call("io/streams", "[method]input-stream.skip", stream, 2L))
+            assertEquals(true, call("io/poll", ready, sub))
+            val read = call("io/streams", "[method]input-stream.blocking-read", stream, 20L) as ComponentVariant
+            assertContentEquals("cd".encodeToByteArray(), read.value as ByteArray)
+            assertEquals(1, calls)
+            assertEquals(true, call("io/poll", ready, sub))
+            assertEquals(err(ComponentVariant("closed")), stream.read(1))
+            sub.drop()
+            stream.drop()
+        }
+    }
+
+    @Test
+    fun deferredOutputStopsPermitsUntilFlushAndDeliversFailuresOnce() = runBlocking {
+        withTimeout(5_000) {
+            val release = CompletableDeferred<Unit>()
+            val bytes = "go".encodeToByteArray()
+            val stream = Output(WasiOutput {
+                release.await()
+                throw WasiFileSystemException(WasiErrno.PIPE)
+            }, 32)
+            val sub = stream.subscribe()
+            assertEquals(ok(32L), stream.checkWrite())
+            try {
+                assertEquals(ok(), stream.write(bytes, blocking = false))
+                assertFalse(release.isCompleted)
+                assertEquals(ok(), call("io/streams", "[method]output-stream.flush", stream))
+                assertEquals(ok(0L), stream.checkWrite())
+                assertEquals(false, call("io/poll", "[method]pollable.ready", sub))
+                val ready = async(start = CoroutineStart.UNDISPATCHED) { sub.block() }
+                assertFalse(ready.isCompleted)
+                release.complete(Unit)
+                ready.await()
+                val status = call("io/streams", "[method]output-stream.blocking-flush", stream) as ComponentVariant
+                assertEquals("last-operation-failed", (status.value as ComponentVariant).case)
+                assertEquals(err(ComponentVariant("closed")), stream.checkWrite())
+                assertEquals(true, call("io/poll", "[method]pollable.ready", sub))
+            } finally {
+                release.complete(Unit)
+                sub.drop()
+                stream.drop()
+            }
+        }
+    }
+
+    @Test
+    fun spliceLeavesSourceAloneDuringBackpressure() = runBlocking {
+        withTimeout(5_000) {
+            val gate = CompletableDeferred<Unit>()
+            val output = Output(WasiOutput {
+                gate.await()
+                target.write(it)
+            }, 4)
+            var requested = 0
+            val input = Input(WasiInput { requested += it; ByteArray(it) { 97 } }, 8)
+            val streams = "io/streams"
+            assertEquals(ok(4L), output.checkWrite())
+            assertEquals(ok(), output.write(byteArrayOf(120), false))
+            assertEquals(ok(0L), call(streams, "[method]output-stream.splice", output, input, 8L))
+            val blocked = async(start = CoroutineStart.UNDISPATCHED) {
+                call(streams, "[method]output-stream.blocking-splice", output, input, 8L)
+            }
+            assertFalse(blocked.isCompleted)
+            assertEquals(0, requested)
+            gate.complete(Unit)
+            assertEquals(ok(4L), blocked.await())
+            assertEquals(4, requested)
+            assertEquals(ok(), output.flush(true))
+            assertEquals("xaaaa", target.text())
+            input.drop()
+            output.drop()
+        }
+    }
+
+    @Test
+    fun pollingEofIsVisibleToZeroLengthReadsAndDropCancelsPendingRead() = runBlocking {
+        withTimeout(5_000) {
+            val input = Input(WasiInput { byteArrayOf() }, 64)
+            assertContentEquals(byteArrayOf(), input.read(0).value as ByteArray)
+            val eof = input.subscribe()
+            assertTrue(eof.ready())
+            assertEquals(err(ComponentVariant("closed")), input.read(0))
+            eof.drop()
+            input.drop()
+
+            val events = mutableListOf<String>()
+            val pending = Input(WasiInput {
+                try { awaitCancellation() } finally { events.add("cancel") }
+            }, 64) { events.add("release") }
+            val subscription = pending.subscribe()
+            assertFalse(subscription.ready())
+            subscription.drop()
+            pending.drop()
+            assertEquals(listOf("cancel", "release"), events)
+        }
     }
 
     @Test

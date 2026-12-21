@@ -86,9 +86,7 @@ internal class HttpFuture : HttpParent() {
     fun subscribe(): Pollable {
         val release = child()
         return object : Pollable {
-            override val ready = signal
-            override fun delay() = if (signal.isCompleted) 0uL else ULong.MAX_VALUE
-            override suspend fun block() = signal.await()
+            override suspend fun signal() = this@HttpFuture.signal
             override suspend fun drop() = release()
         }
     }
