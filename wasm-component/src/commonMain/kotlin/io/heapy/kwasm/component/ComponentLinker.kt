@@ -52,6 +52,10 @@ public class ComponentLinker {
     public fun defineFunction(name: String, signature: String, call: ComponentFunction): ComponentLinker =
         define(name, HostInterface.Member(signature, call))
 
+    /** Bind a standalone type import. For a fresh abstract resource the signature is its name. */
+    public fun defineType(name: String, signature: String): ComponentLinker =
+        define(name, HostInterface.Member(signature, null))
+
     public fun defineModule(name: String, module: Module): ComponentLinker = define(name, module)
     public fun defineComponent(name: String, component: Component): ComponentLinker = define(name, component)
 
@@ -78,10 +82,11 @@ public class ComponentLinker {
     }
 
     private fun member(
-        path: String, type: Shape, binding: HostInterface.Member?,
+        path: String, port: Port, binding: HostInterface.Member?,
         resources: MutableMap<Resource, ResourceType>,
     ): Any {
         if (binding == null) linkError("missing component binding '$path'")
+        val type = port.shape
         val required = when (type) {
             is Resource -> type.qualified
             is Signature -> type.render()
@@ -89,9 +94,9 @@ public class ComponentLinker {
             else -> linkError("unsupported host type for '$path'")
         }
         checkType(path, binding.signature, required)
-        if (type is Signature) return binding.call ?: linkError("expected function '$path'")
+        if (port.sort == Sort.FUNCTION) return binding.call ?: linkError("expected function '$path'")
         if (binding.call != null) linkError("expected type '$path'")
-        return if (type is Resource) resources.getOrPut(type) { ResourceType() } else type
+        return if (type is Resource) resources.getOrPut(type.identity) { ResourceType() } else type
     }
 
     internal fun link(component: Component, store: Store): ComponentInstance {
@@ -105,11 +110,11 @@ public class ComponentLinker {
             when {
                 shape is Interface && actual is HostInterface -> Namespace(
                     shape.fields.mapValues { (field, port) ->
-                        member("$text#$field", port.shape, actual.fields[field], resources)
+                        member("$text#$field", port, actual.fields[field], resources)
                     },
                 )
-                actual is HostInterface.Member && ref.sort == Sort.FUNCTION ->
-                    member(text, shape, actual, resources)
+                actual is HostInterface.Member && (ref.sort == Sort.FUNCTION || ref.sort == Sort.TYPE) ->
+                    member(text, ref.port, actual, resources)
                 shape is ModuleType && actual is Module -> {
                     checkMatch(Port(Sort.MODULE, actual.componentType()), ref.port, text)
                     actual

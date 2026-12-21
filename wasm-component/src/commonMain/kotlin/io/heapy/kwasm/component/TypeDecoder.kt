@@ -89,10 +89,11 @@ internal inline fun <reified T : Shape> Decoder.typeIndex(): T =
 
 internal fun Decoder.externalType(name: String): Port {
     val sort = sort()
+    var fresh = false
     val shape: Shape = when (sort) {
         Sort.TYPE -> when (byte()) {
             0 -> read(Sort.TYPE).shape
-            1 -> Resource(name)
+            1 -> Resource(name).also { fresh = true }
             else -> malformed("invalid type bound")
         }
         Sort.INSTANCE -> typeIndex<Interface>().fresh(name)
@@ -101,7 +102,7 @@ internal fun Decoder.externalType(name: String): Port {
         Sort.MODULE -> read(Sort.CORE_TYPE).shape as? ModuleType ?: invalid("expected module type")
         else -> malformed("unsupported component external")
     }
-    return Port(sort, shape)
+    return Port(sort, shape, fresh)
 }
 
 private fun Decoder.value(): Wire {
@@ -184,7 +185,7 @@ internal fun Decoder.type(): Shape {
             return Resource("resource", destructor, local = true)
         }
         0x41, 0x42 -> {
-            val child = Decoder(r, Scope(scope.budget, scope, typeOnly = true))
+            val child = Decoder(r, Scope(scope.budget, scope, typeOnly = true, instanceType = code == 0x42))
             repeat(count()) {
                 when (byte()) {
                     0 -> child.coreType()
@@ -215,14 +216,14 @@ internal fun checkAnnotation(text: String, shape: Shape, previous: Map<String, R
     when {
         text.startsWith("[method]") -> {
             val first = function.params.firstOrNull()
-            valid(function.names.firstOrNull() == "self" && first?.kind == Kind.BORROW && first.resource === resource) {
+            valid(function.names.firstOrNull() == "self" && first?.kind == Kind.BORROW && first.resource?.identity === resource.identity) {
                 "invalid receiver for '$text'"
             }
         }
         text.startsWith("[constructor]") -> {
             val result = function.result
             val own = if (result.kind == Kind.RESULT) result.parts.first() else result
-            valid(own.kind == Kind.OWN && own.resource === resource) { "invalid constructor '$text'" }
+            valid(own.kind == Kind.OWN && own.resource?.identity === resource.identity) { "invalid constructor '$text'" }
         }
     }
 }

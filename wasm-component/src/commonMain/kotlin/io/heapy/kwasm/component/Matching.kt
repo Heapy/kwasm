@@ -150,14 +150,17 @@ internal fun Interface.fresh(name: String): Interface {
     val replacements = mutableMapOf<Resource, Resource>()
     for ((_, port) in fields) {
         val resource = port.shape as? Resource ?: continue
-        if (resource.provider == null && !resource.local) {
+        if (port.freshResource) {
             replacements[resource] = Resource(resource.name).also { it.provider = name }
         }
     }
     return substitute(replacements)
 }
 
-internal fun Interface.instantiate(resources: MutableMap<Resource, Resource>): Interface {
+internal fun Interface.instantiate(
+    resources: MutableMap<Resource, Resource>,
+    types: Map<Shape, Shape>,
+): Interface {
     // Abstract resources and local definitions are generative, including those
     // exported through an instance. A caller never gets access to the private rep.
     val seen = mutableSetOf<Interface>()
@@ -165,29 +168,34 @@ internal fun Interface.instantiate(resources: MutableMap<Resource, Resource>): I
         if (!seen.add(type)) return
         for ((name, port) in type.fields) {
             when (val t = port.shape) {
-                is Resource -> if (t !in resources) resources[t] = Resource(name)
+                is Resource -> if (t !in resources) resources[t] = resources.getOrPut(t.identity) { Resource(name) }
                 is Interface -> visit(t)
                 else -> Unit
             }
         }
     }
     visit(this)
-    return substitute(resources)
+    return substitute(resources, types)
 }
 
-internal fun Interface.substitute(resources: Map<Resource, Resource>): Interface {
-    if (resources.isEmpty()) return this
-    val memo = mutableMapOf<Shape, Shape>()
+internal fun Interface.substitute(
+    resources: Map<Resource, Resource>,
+    types: Map<Shape, Shape> = emptyMap(),
+): Interface {
+    if (resources.isEmpty() && types.isEmpty()) return this
+    val memo = types.toMutableMap()
     fun substituteType(t: Shape): Shape = memo.getOrPut(t) {
         when (t) {
             is Resource -> resources[t] ?: t
-            is Wire -> if (!t.containsHandle) t else Wire(
-                t.kind, t.parts.map { substituteType(it) as Wire }, t.names, resources[t.resource] ?: t.resource,
-            )
+            is Wire -> if (!t.containsHandle && types.isEmpty()) t else {
+                val parts = t.parts.map { substituteType(it) as Wire }
+                val resource = resources[t.resource] ?: t.resource
+                if (resource === t.resource && parts == t.parts) t else Wire(t.kind, parts, t.names, resource)
+            }
             is Signature -> Signature(
                 t.names, t.params.map { substituteType(it) as Wire }, substituteType(t.result) as Wire, t.async,
             )
-            is Interface -> Interface(t.fields.mapValues { Port(it.value.sort, substituteType(it.value.shape)) })
+            is Interface -> Interface(t.fields.mapValues { Port(it.value.sort, substituteType(it.value.shape), it.value.freshResource) })
             else -> t
         }
     }

@@ -38,9 +38,52 @@ class ComponentTest {
 
     @Test
     fun staticFailuresAreRejectedAtDecode() {
-        for (name in listOf("duplicate", "destructor", "type", "map-key", "map-value", "implements", "realloc")) {
+        for (name in listOf(
+            "duplicate", "destructor", "type", "map-key", "map-value", "implements", "realloc",
+            "table", "table64", "private-resource", "private-instance", "outer-resource", "reexport-resource",
+            "private-record",
+        )) {
             assertFailsWith<KwasmException>(name) { Component.decode(fixture("$name.bad")) }
         }
+    }
+
+    @Test
+    fun exportedResourcesKeepTheirIdentityInsideAnInterface() = runBlocking {
+        Component.decode(fixture("outer-abstract"))
+        val instance = ComponentLinker().instantiate(Component.decode(fixture("public-instance")))
+        try {
+            val value = instance.call("tokens", "mint", listOf(42)) as GuestResource
+            assertEquals(42, value.representation)
+            value.drop()
+        } finally {
+            instance.close()
+            instance.store.cancel()
+        }
+    }
+
+    @Test
+    fun standaloneTypeImportsAreCheckedBeforeTheFirstHostCall() = runBlocking {
+        var issued = 0
+        var dropped = 0
+        val component = Component.decode(fixture("host-resource"))
+        fun linker(name: String) = ComponentLinker().defineType("token", name)
+            .defineFunction("issue", "()->own(token)") {
+                issued++
+                object : ComponentResource {
+                    override suspend fun drop() { dropped++ }
+                }
+            }
+        assertFailsWith<ComponentLinkException> { linker("other").instantiate(component) }
+        assertEquals(0, issued)
+        val instance = linker("token").instantiate(component)
+        try {
+            instance.call("run")
+        } finally {
+            instance.close()
+            instance.store.cancel()
+        }
+        assertEquals(1, issued)
+        assertEquals(1, dropped)
     }
 
     @Test

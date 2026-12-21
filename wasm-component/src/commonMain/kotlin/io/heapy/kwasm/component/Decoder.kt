@@ -15,7 +15,13 @@ internal class Budget(val limits: ComponentLimits) {
     }
 }
 
-internal class Scope(val budget: Budget, val parent: Scope? = null, val typeOnly: Boolean = false) {
+internal class Scope(
+    val budget: Budget,
+    val parent: Scope? = null,
+    val typeOnly: Boolean = false,
+    val instanceType: Boolean = false,
+) {
+    val names = VisibleTypes()
     val plan = Plan()
     val depth: Int = (parent?.depth ?: 0) + 1
     val space = Array(Sort.entries.size) { mutableListOf<Ref>() }
@@ -137,8 +143,15 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
                     !scope.typeOnly && (sort == Sort.MODULE || sort == Sort.COMPONENT)
                 ) { "invalid outer alias sort $sort" }
                 var outer = scope
-                repeat(index()) { outer = outer.parent ?: invalid("unknown outer scope") }
+                var crossesComponent = false
+                repeat(index()) {
+                    if (!outer.instanceType) crossesComponent = true
+                    outer = outer.parent ?: invalid("unknown outer scope")
+                }
                 val target = outer.get(sort, index())
+                if (sort == Sort.TYPE && crossesComponent) {
+                    valid(!target.shape.capturesResource()) { "outer type captures a component resource" }
+                }
                 scope.add(target)
             }
             else -> malformed("unknown alias kind")
@@ -183,10 +196,15 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
             }
             is ComponentType -> {
                 val substitution = mutableMapOf<Resource, Resource>()
+                val types = mutableMapOf<Shape, Shape>()
                 for ((name, required) in shape.imports) {
-                    checkMatch(bindings[name]?.port, required, name, substitution)
+                    val actual = bindings[name]
+                    checkMatch(actual?.port, required, name, substitution)
+                    if (required.sort == Sort.TYPE && required.shape is Wire) {
+                        types[required.shape] = checkNotNull(actual).shape
+                    }
                 }
-                shape.exports.instantiate(substitution)
+                shape.exports.instantiate(substitution, types)
             }
             else -> invalid("invalid instantiation source")
         }
@@ -198,6 +216,7 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
         val port = externalType(name.implements ?: name.text)
         requireExternal(name, port.sort)
         checkAnnotation(name.text, port.shape, if (import) plan.imports else plan.exports)
+        if (!scope.instanceType) scope.names.check(port, name.text, import)
         val ref = Ref(port, name)
         if (import) {
             valid(scope.importKeys.add(canonicalName(name.text))) { "duplicate import ${name.text}" }
@@ -218,7 +237,9 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
         val declared = optional { externalType(name.text) }
         if (declared != null) checkMatch(source.port, declared, name.text)
         valid(scope.exportKeys.add(canonicalName(name.text))) { "duplicate export ${name.text}" }
-        val ref = Ref(declared ?: source.port, name)
+        val exposed = (declared ?: source.port).exportAlias()
+        scope.names.check(exposed, name.text, import = false)
+        val ref = Ref(exposed, name)
         checkAnnotation(name.text, ref.shape, plan.exports)
         plan.exports[name.text] = ref
         scope.add(ref, Definition.Forward(source))

@@ -1,5 +1,6 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.MemoryType
@@ -161,9 +162,11 @@ internal fun Decoder.canonical() {
             val type = read(Sort.CORE_TYPE).shape as? CoreType
             valid(type?.type == FuncType(listOf(I32), emptyList())) { "invalid thread entry type" }
             val table = read(Sort.TABLE)
-            val indexType = (table.coreType as TableType).limits.indexType
-            val address = if (indexType == IndexType.I32) I32 else I64
-            scope.add(Ref(coreFunction(listOf(address, I32), listOf(I32))), Builtin(op, table = table))
+            val target = table.coreType as TableType
+            valid(target.limits.indexType == IndexType.I32 && target.element == FuncRefType) {
+                "thread.new-indirect requires a 32-bit funcref table"
+            }
+            builtin(2, true, Builtin(op, table = table))
         }
         else -> malformed("unsupported canonical operation 0x${op.toString(16)}")
     }

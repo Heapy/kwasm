@@ -16,8 +16,10 @@ internal class Resource(
     val name: String,
     val destructor: Ref? = null,
     val local: Boolean = false,
+    alias: Resource? = null,
 ) : Shape {
-    var provider: String? = null
+    val identity: Resource = alias?.identity ?: this
+    var provider: String? = alias?.provider
     val qualified: String get() = provider?.let { "$it#$name" } ?: name
 }
 
@@ -47,7 +49,7 @@ internal class Wire(
 
     fun equivalent(other: Wire, resources: Map<Resource, Resource> = emptyMap()): Boolean =
         this === other || kind == other.kind && names == other.names &&
-            (resource?.let { resources[it] ?: it } === other.resource) && parts.size == other.parts.size &&
+            (resource?.let { resources[it] ?: it }?.identity === other.resource?.identity) && parts.size == other.parts.size &&
             parts.indices.all { parts[it].equivalent(other.parts[it], resources) }
 
     fun render(out: StringBuilder) {
@@ -121,7 +123,7 @@ public data class ComponentName(
 )
 
 internal typealias Name = ComponentName
-internal class Port(val sort: Sort, val shape: Shape)
+internal class Port(val sort: Sort, val shape: Shape, val freshResource: Boolean = false)
 internal class Ref(val port: Port, val name: Name? = null) {
     val sort get() = port.sort
     val shape get() = port.shape
