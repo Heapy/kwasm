@@ -75,3 +75,8 @@ if (providers.gradleProperty("kwasm.vectorStudy").orNull == "true") {
     include(":vector-study")
     project(":vector-study").projectDir = file("benchmarks/vector-study")
 }
+
+if (providers.gradleProperty("kwasm.wasiStudy").orNull == "true") {
+    include(":wasi-study")
+    project(":wasi-study").projectDir = file("benchmarks/wasi-study")
+}
