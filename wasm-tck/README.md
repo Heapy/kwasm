@@ -7,12 +7,17 @@ results. Upstream tests are fetched separately.
 
 Check out the [pinned revisions](#pinned-scheduled-conformance-gate) and build
 `wast2json` from that WABT checkout. From the kwasm root, stage an empty output
-directory and run the following in Bash. The helpers verify downloaded archives.
+directory and run the following in Bash with the [component prerequisites](components/README.md).
+The helpers verify downloaded archives.
 
 ```bash
 set -euo pipefail
 python3 scripts/pinned_wasm.py /path/to/spec/test/core build/spec-core-wg3 --corpus core
+./gradlew :samples-wasi-cli:compileProductionExecutableKotlinWasmWasi
+python3 scripts/wasi_components.py --tool "$(bash scripts/prepare-wasm-tools.sh)" \
+  --testsuite /path/to/wasi-testsuite
 inputs=(
+  -Pkwasm.wasi.componentsDir="$PWD/build/wasi-components/suite"
   -Pkwasm.tck.wastDir="$PWD/build/spec-core-wg3"
   -Pkwasm.tck.converterExclusions=wg-3.0-core
   -Pkwasm.tck.wasmTools="$(bash scripts/prepare-wasm-tools.sh)"
@@ -45,7 +50,7 @@ python3 scripts/verify-pinned-results.py "${tasks[@]}"
 
 ### Transfer snapshots
 
-On Apple silicon with an arm64 iOS simulator, compare six captures from
+On Apple silicon with an arm64 iOS simulator, compare eight captures from
 two producers and resume each on a third target. Supply both the original
 fixture path and the directory containing the other files. Keep this
 directory separate from Gradle task outputs.
@@ -219,7 +224,7 @@ WABT converts 228 scripts and wasm-tools converts 30. The workflow
 rechecks all 28 WABT parser exclusions, verifies the two zero-count conversions
 separately, and checks the manifest count for each directory.
 
-The workflow runs both suites on JVM, Linux x64, Linux arm64, macOS arm64
+The workflow runs all four corpora on JVM, Linux x64, Linux arm64, macOS arm64
 and the arm64 iOS simulator. It checks the following counts separately for
 each target with `scripts/verify-pinned-results.py`. A missing summary,
 partial run or unexpected exclusion fails the job.
@@ -228,6 +233,15 @@ partial run or unexpected exclusion fails the job.
   execution, then with unit instruction costs forcing source-level steps, then
   with deterministic arithmetic NaNs for portable snapshots.
 - All 72 pinned C, Rust and AssemblyScript `wasm32-wasip1` fixtures.
+- Three [WASI 0.2 entries](components/p2.json) including the Kotlin command and HTTP proxy.
+- 48 [WASI 0.3 entries](components/p3.json) including all 44 upstream guests.
+  The selected export must match each manifest, including the patch.
+- All eight stable 0.3.3 worlds linked using two ABI forms. These are separate
+  from execution results. Four further checks vary the order and host profile.
+
+Use `--reports build/conformance` with either verification script to save the
+individual JSON reports with the revision and target. Manual workflow runs
+also produce [WASI measurements](../benchmarks/wasi-study/README.md).
 
 The stepped run records the instructions reached, including trapping operations.
 The pinned scripts reach 493 of 497 execution opcodes. The truncation script
@@ -266,7 +280,9 @@ bytes in `wasm-tck/build/transfer/<task>` and checks for a successful restore.
 Three more files exercise a Relaxed SIMD calculation across a requested pause,
 fuel exhaustion and a suspended import. `memory64.bin` carries a live address,
 a uniform 4 GiB range and one raw page. The resumed guest reads below and
-above 4 GiB. A final Linux x64 job restores all six files captured on arm64.
+above 4 GiB. [Two component transfers](src/commonTest/kotlin/io/heapy/kwasm/tck/ComponentTransfer.kt)
+preserve a timer's remaining duration and the exact acknowledged prefix of
+a partial write. A final Linux x64 job restores all eight files captured on arm64.
 
 For local diagnosis, `scripts/pinned_wasm.py` and `scripts/verify-pinned-results.py`
 accept `--corpus scalar`, `--corpus simd` and the default `--corpus core`.

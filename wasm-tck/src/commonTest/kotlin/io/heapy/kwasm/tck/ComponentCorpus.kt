@@ -71,11 +71,38 @@ private class Exchange : WasiInput, WasiOutput {
     }
 }
 
+/** These generated WIT templates check every imported interface. Their placeholder exports are never called. */
+private suspend fun linkStableWorlds(read: (String) -> ByteArray) {
+    val worlds = read("worlds/manifest.txt").decodeToString(throwOnInvalidSequence = true).trimEnd().lines()
+    assertEquals(8, worlds.toSet().size)
+    fun interfaces(text: String) = text.substringAfter('=').split(',').filter(String::isNotEmpty).toSet()
+    val abiNames = listOf("sync", "callback")
+    for (world in worlds) {
+        val columns = world.split(' ')
+        val name = columns[1]
+        val slug = name.removePrefix("wasi:").removeSuffix("@0.3.3").replace('/', '-')
+        require(slug.matches(Regex("[a-z]+-[a-z]+")))
+        for (abi in abiNames) {
+            val component = Component.decode(read("worlds/$slug-$abi.wasm"))
+            assertEquals(interfaces(columns[2]), component.imports, name)
+            assertEquals(interfaces(columns[3]), component.exports, name)
+            val store = Store()
+            try {
+                WasiComponents(preview2 = false).linker().instantiate(component, store).close()
+            } finally {
+                store.cancel()
+            }
+            println("kwasm WIT link $name $abi")
+        }
+    }
+}
+
 internal suspend fun verifyComponents(
     minor: Int,
     read: (String) -> ByteArray,
     connect: suspend (Int) -> ComponentPeer,
 ) {
+    if (minor == 3) linkStableWorlds(read)
     val cases = componentCases(read("p$minor.json").decodeToString(throwOnInvalidSequence = true), minor)
     val official = cases.count { it.digest != null }
     assertEquals(if (minor == 3) 44 else 0, official)

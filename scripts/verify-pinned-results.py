@@ -47,6 +47,14 @@ def verify_components(target, reports):
             raise SystemExit(f"{target}: missing, duplicate or wrong WASI 0.{minor} execution. Expected {summary}")
         save_evidence(reports, target, f"wasi-0.{minor}", {"summary": summary, "executions": required})
         print(f"- `{target}` — {summary}")
+    stable = (fixtures / "stable.wit.txt").read_text().splitlines()
+    worlds = [line.split()[1] for line in stable if line.startswith("world ") and "@0.3.3 " in line]
+    prefix = "kwasm WIT link "
+    links = [f"{prefix}{world} {abi}" for world in worlds for abi in ("sync", "callback")]
+    if len(set(worlds)) != 8 or sorted(line for line in lines if line.startswith(prefix)) != sorted(links):
+        raise SystemExit(f"{target}: missing or duplicate stable WASI world linkage")
+    save_evidence(reports, target, "wit-link", links)
+    print(f"- `{target}` — 8 stable WASI 0.3.3 worlds linked with sync and callback adapters")
     prefix = "kwasm WASI compatibility "
     required = [f"{prefix}preview3={enabled} reverse={reverse} passed"
                 for enabled in ("false", "true") for reverse in ("false", "true")]

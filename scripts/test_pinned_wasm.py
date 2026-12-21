@@ -26,6 +26,10 @@ for minor, upstream in ((2, 0), (3, 44)):
     for case in cases:
         WASI += f'\nkwasm WASI 0.{minor} PASS {case["name"]} {case["entry"]}'
     WASI += f"\nkwasm WASI 0.{minor} corpus: {len(cases)}/{len(cases)} passed, {upstream} upstream, 0 skipped"
+for line in (VERIFY.parents[1] / "wasm-tck/components/stable.wit.txt").read_text().splitlines():
+    if line.startswith("world ") and "@0.3.3 " in line:
+        for abi in ("sync", "callback"):
+            WASI += f"\nkwasm WIT link {line.split()[1]} {abi}"
 for enabled in ("false", "true"):
     for reverse in ("false", "true"):
         WASI += f"\nkwasm WASI compatibility preview3={enabled} reverse={reverse} passed"
@@ -200,6 +204,7 @@ class PinnedWasmTest(unittest.TestCase):
         for broken in (
             WASI.replace("cli-env.wasm wasi:cli/run@0.3.0", "cli-env.wasm wasi:cli/run@0.2.0"),
             WASI.replace("reverse=true", "reverse=false"),
+            WASI.replace("wasi:http/middleware@0.3.3 callback", "wasi:http/middleware@0.3.3 sync"),
             WASI.replace("3/3 passed", "2/3 passed"),
             WASI + "\nkwasm WASI 0.2 PASS sum-p2.wasm wasi:cli/run@0.2.12",
             WASI.split("\n")[0],
