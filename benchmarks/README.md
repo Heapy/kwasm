@@ -8,9 +8,10 @@ memory and the main regression checks. Separate studies isolate
 and [Memory64 page storage](MEMORY64.md).
 
 This module supplies the evidence and gates for `TCK-9`, `SUSP-5`, `SNAP-6`,
-and the measurable parts of `NFR-1`. It uses
-`org.jetbrains.kotlinx.benchmark` 0.5.0 on JVM and the host Kotlin/Native
-target. Reports use average wall time in `ms/op`.
+and the measurable parts of `NFR-1`. JVM and host Kotlin/Native benchmarks
+use `org.jetbrains.kotlinx.benchmark` and report average wall time in `ms/op`.
+The `benchmark` entry in the [Gradle version catalog](../gradle/libs.versions.toml)
+sets the version for both the plugin and the runtime.
 
 No performance number is claimed from a checked-in placeholder. CI creates
 the external-comparison report from both runtimes in the same benchmark run
