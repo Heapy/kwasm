@@ -110,6 +110,20 @@ Host adapters own external resource lifetimes and replay contracts.
 - `Value` and `Value.Ref` carry host-visible arguments, results and references. The operand and local stacks keep numeric values and `i31ref` unboxed.
 - WasmGC arrays use typed storage. Structs share a layout per type. The [reference lifetime rules](README.md#wasmgc-memory-and-reference-lifetime) describe which references retain instances.
 
+### 4.4 Runtime invariants
+
+`[ARCH-5]` **Keep types available at runtime.** Each execution tier MUST be able to recover the Wasm types of live values at host calls, GC points and exits to the interpreter. Validated layouts and stack maps MAY supply this information for unboxed slots. Check reference subtyping, nullability and ownership at host boundaries.
+
+`[ARCH-6]` **Keep host pointers private.** Guest-facing APIs MUST NOT expose host addresses. Validate guest offsets and lengths against the current linear memory before access. For host resources, use opaque references or handles and reject stale handles and access by the wrong owner.
+
+`[ARCH-7]` **Keep stack storage private.** Host callbacks, heap objects and continuations MUST NOT retain pointers or borrowed views into live stack slots. Detach host arguments before calling out. Test stack growth, tail-call frame reuse and suspension with live references to ensure the values survive and retain their identity.
+
+`[ARCH-8]` **Provide deep, low-overhead telemetry.** Hosts SHOULD be able to attribute work, calls, tier transitions, exits and compilation refusals to guest locations. Detailed collection MUST be optional and bounded. Measure its time and allocation cost on real guests on JVM and Native with collection off, sampled and fully enabled. Document sampling bias and any change of execution tier caused by instrumentation.
+
+`[ARCH-9]` **Represent execution state as data.** At a supported suspension point, the runtime MUST be able to materialize guest frames, PCs, operands, live references, pending effects and fuel independently of the host call stack. Verify same-revision transfers between JVM and Native and between ARM64 and x64, including shared reference identity and effect order.
+
+`[ARCH-10]` **Make compiled code disposable.** A resumable guest MUST be able to continue in the interpreter with the original module and compatible host bindings after all compiled code, caches and profiles are discarded. Compare cold restore against uninterrupted execution for results, traps, guest frames, effects and exact fuel.
+
 ## 5. Functional requirements
 
 ### 5.1 Decoding `[DEC]`

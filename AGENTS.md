@@ -8,6 +8,7 @@ together, and keep snapshots portable across supported targets at the current re
 
 Aim for a best-in-class WebAssembly runtime on both JVM and Kotlin/Native. Measure both
 targets and use real guest programs when making performance or architecture decisions.
+Check changes against the [runtime invariants](kwasm-spec.md#44-runtime-invariants).
 Evaluate designs against these four intended workloads.
 
 - Compiler plugins and Kotlin/Native compiler workloads.
