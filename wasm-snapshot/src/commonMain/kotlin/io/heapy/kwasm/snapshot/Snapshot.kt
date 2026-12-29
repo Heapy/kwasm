@@ -139,7 +139,7 @@ public class SnapshotHeader internal constructor(
 /** Versioned portable snapshot encoder and restorer. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public object KwasmSnapshot {
-    public const val FORMAT_VERSION: Int = 5
+    public const val FORMAT_VERSION: Int = 6
 
     /**
      * Capture [instance] at a defined suspension point.
@@ -197,11 +197,24 @@ public object KwasmSnapshot {
         return output.written
     }
 
+    /** Record fixed-width cell offsets in a regular snapshot for a statically compiled integer guest. */
+    @io.heapy.kwasm.InternalKwasmApi
+    public fun captureIntegerImage(
+        instance: Instance,
+        memories: IntArray,
+        globals: IntArray,
+    ): ByteArray {
+        require(instance.module.imports.isEmpty() && memories.size == instance.memories.size &&
+            globals.size == instance.globals.size)
+        return capture(instance, null, SnapshotLimits(), null, SnapshotBinary.ImageOffsets(memories, globals))
+    }
+
     private fun capture(
         instance: Instance,
         hooks: SnapshotHooks?,
         limits: SnapshotLimits,
         output: SnapshotBinary.Destination?,
+        image: SnapshotBinary.ImageOffsets? = null,
     ): ByteArray {
         val store = instance.store
         requireSnapshotConfiguration(store)
@@ -209,9 +222,10 @@ public object KwasmSnapshot {
             instance,
             hooks,
             beforeCopy = { SnapshotBinary.checkInstanceLimits(instance, limits) },
+            idleImage = image != null,
         ) { state, directMemories ->
             SnapshotBinary.encode(
-                instance, store, state, hooks, limits, directMemories = directMemories, destination = output,
+                instance, store, state, hooks, limits, directMemories = directMemories, destination = output, image = image,
             )
         }
     }

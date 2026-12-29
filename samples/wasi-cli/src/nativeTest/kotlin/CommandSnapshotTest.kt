@@ -11,9 +11,15 @@ import kotlin.test.Test
 
 class CommandSnapshotTest {
     @OptIn(ExperimentalForeignApi::class)
+    private val root = getenv("KWASM_COMMAND_TEST_DIR")?.toKString() ?: "."
+
+    @Test
+    fun runLinkedCommandOnNative() {
+        verifyCommandHost(Path(root, GUEST).toString())
+    }
+
     @Test
     fun resumeJvmCommandOnNative() {
-        val root = getenv("KWASM_COMMAND_TEST_DIR")?.toKString() ?: "."
         fun read(name: String): ByteArray =
             SystemFileSystem.source(Path(root, name)).buffered().use { it.readByteArray() }
 

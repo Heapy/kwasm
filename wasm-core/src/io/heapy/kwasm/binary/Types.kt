@@ -31,8 +31,12 @@ public sealed class HeapType {
     public object Extern : HeapType() { override fun toString(): String = "extern" }
     public object NoExtern : HeapType() { override fun toString(): String = "noextern" }
     public object Exn : HeapType() { override fun toString(): String = "exn" }
+    public object Cont : HeapType() { override fun toString(): String = "cont" }
+    public object NoCont : HeapType() { override fun toString(): String = "nocont" }
     public object NoExn : HeapType() { override fun toString(): String = "noexn" }
-    public data class Index(val value: Int) : HeapType() { override fun toString(): String = "type[$value]" }
+    public data class Index(public val value: Int, public val exact: Boolean = false) : HeapType() {
+        override fun toString(): String = if (exact) "(exact $value)" else "type[$value]"
+    }
 }
 
 /** A (possibly nullable) reference type with an explicit heap type. */
@@ -98,6 +102,14 @@ public data class FuncType(
         "(func${params.joinToString("") { " (param $it)" }}${results.joinToString("") { " (result $it)" }})"
 }
 
+/** A one-shot continuation resumes with the parameters and returns the results of this function type. */
+@io.heapy.kwasm.ExperimentalKwasmApi
+public data class ContType(
+    public val functionType: Int,
+    override val isFinal: Boolean = true,
+    override val supertypes: List<Int> = emptyList(),
+) : DefinedType
+
 /** GC packed field storage types. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public sealed class StorageType {
@@ -117,6 +129,8 @@ public data class StructType(
     public val fields: List<FieldType>,
     override val isFinal: Boolean = true,
     override val supertypes: List<Int> = emptyList(),
+    public val descriptor: Int? = null,
+    public val describes: Int? = null,
 ) : DefinedType {
     internal val layout by lazy(LazyThreadSafetyMode.PUBLICATION) { StructLayout(this) }
 }
@@ -167,10 +181,23 @@ public data class TableType(
     override fun toString(): String = "(table $limits $element)"
 }
 
-/** Memory type is just limits in the current model. */
+/** Limits count guest pages. Keep the decoded size unsigned until validation. */
 @io.heapy.kwasm.ExperimentalKwasmApi
-public data class MemoryType(public val limits: Limits) {
-    override fun toString(): String = "(memory $limits)"
+public data class MemoryType(
+    public val limits: Limits,
+    public val pageSize: ULong = DEFAULT_PAGE_SIZE.toULong(),
+) {
+    internal val maxPageCount: ULong get() = when (pageSize) {
+        1uL -> if (limits.indexType == IndexType.I32) UInt.MAX_VALUE.toULong() else ULong.MAX_VALUE
+        DEFAULT_PAGE_SIZE.toULong() -> if (limits.indexType == IndexType.I32) 65_536uL else 1uL shl 48
+        else -> throw IllegalArgumentException("invalid page size $pageSize")
+    }
+
+    override fun toString(): String = "(memory $limits (pagesize $pageSize))"
+
+    public companion object {
+        public const val DEFAULT_PAGE_SIZE: Int = 65_536
+    }
 }
 
 /** Mutability flag for globals. */

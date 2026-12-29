@@ -36,7 +36,7 @@ public open class LinearMemoryBenchmark {
                 i32.const 1 i32.load8_u))
         """.trimIndent()))
         check(moveOverlappingMiB() == 'x'.code)
-        check(growOnce() == 32 * MemoryInstance.PAGE_SIZE && growOnePageAtATime() == growOnce())
+        check(growOnce() == 32 * MemoryType.DEFAULT_PAGE_SIZE && growOnePageAtATime() == growOnce())
     }
 
     @Benchmark public open fun moveOverlappingMiB(): Int =

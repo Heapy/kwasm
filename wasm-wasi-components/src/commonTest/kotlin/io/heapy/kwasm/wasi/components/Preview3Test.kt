@@ -91,6 +91,7 @@ class Preview3Test {
         val b = WasiBindings().also { host.preview3(it) }
         suspend fun call(id: String, fn: String, vararg args: Any?) =
             b.member(id, fn, "0.3.3").call(args.toList())
+        assertEquals(255u, assertFailsWith<WasiProcessExit> { call("cli/exit", "exit-with-code", 255) }.exitCode)
         assertEquals(42L, call("clocks/monotonic-clock", "now"))
         assertEquals(time(999uL), call("clocks/system-clock", "now"))
         call("clocks/monotonic-clock", "wait-until", 45L)

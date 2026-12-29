@@ -32,7 +32,7 @@ private inline fun probe(addresses: LongArray, read: (Long) -> Int, write: (Long
 /** One backend per process. Report setup, first touch and one million read/modify/write pairs. */
 public fun main(args: Array<String>) {
     val (backend, pattern) = args
-    val scale = MemoryInstance.PAGE_SIZE.toLong()
+    val scale = MemoryType.DEFAULT_PAGE_SIZE.toLong()
     val pages = if (pattern == "small") WIDTH.toLong() else PAGES
     val addresses = LongArray(WIDTH) { i ->
         when (pattern) {

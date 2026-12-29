@@ -37,6 +37,7 @@ include(
     ":bindgen-api",
     ":bindgen-ksp",
     ":bindgen-runtime",
+    ":compiler",
     ":component",
     ":core",
     ":footprint-baseline",
@@ -57,6 +58,7 @@ project(":benchmarks").projectDir = file("benchmarks")
 project(":bindgen-api").projectDir = file("wasm-bindgen-api")
 project(":bindgen-ksp").projectDir = file("wasm-bindgen-ksp")
 project(":bindgen-runtime").projectDir = file("wasm-bindgen-runtime")
+project(":compiler").projectDir = file("wasm-compiler")
 project(":component").projectDir = file("wasm-component")
 project(":core").projectDir = file("wasm-core")
 project(":footprint-baseline").projectDir = file("benchmarks/footprint/baseline")
@@ -70,8 +72,22 @@ project(":test-support-wat").projectDir = file("wasm-wat")
 project(":wasi").projectDir = file("wasm-wasi")
 project(":wasi-components").projectDir = file("wasm-wasi-components")
 
-// Isolate the Vector API, native intrinsics and code generators from runtime builds.
-if (providers.gradleProperty("kwasm.vectorStudy").orNull == "true") {
+// Hosts can request the precompiled kernels without the experimental code generators.
+if (providers.gradleProperty("kwasm.optimizingStudy").orNull == "true") {
+    include(":optimizing-study")
+    project(":optimizing-study").projectDir = file("benchmarks/optimizing")
+}
+val vectorStudy = providers.gradleProperty("kwasm.vectorStudy").orNull == "true"
+val moduleStudy = providers.gradleProperty("kwasm.moduleStudy").orNull == "true"
+if (moduleStudy) {
+    include(":module-study")
+    project(":module-study").projectDir = file("benchmarks/module-study")
+}
+if (vectorStudy || moduleStudy || providers.gradleProperty("kwasm.vector").orNull == "true") {
+    include(":vector")
+    project(":vector").projectDir = file("wasm-vector")
+}
+if (vectorStudy) {
     include(":vector-study")
     project(":vector-study").projectDir = file("benchmarks/vector-study")
 }
@@ -79,4 +95,9 @@ if (providers.gradleProperty("kwasm.vectorStudy").orNull == "true") {
 if (providers.gradleProperty("kwasm.wasiStudy").orNull == "true") {
     include(":wasi-study")
     project(":wasi-study").projectDir = file("benchmarks/wasi-study")
+}
+
+if (providers.gradleProperty("kwasm.compilerPluginStudy").orNull == "true") {
+    include(":compiler-plugin-study")
+    project(":compiler-plugin-study").projectDir = file("benchmarks/compiler-plugin")
 }

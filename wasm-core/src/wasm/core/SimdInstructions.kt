@@ -1,6 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.Instr.Simd
+import io.heapy.kwasm.binary.SimdOperator
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.lane
 import io.heapy.kwasm.ir.packed
@@ -77,50 +78,62 @@ internal inline fun simdMemory(
     high: Long,
     result: (Long, Long) -> Unit,
 ) {
-    val op = ins.operation.subOpcode
-    val bytes = ins.operation.memoryBytes
-    val bits = bytes * 8
-    when (op) {
-        0x00 -> {
-            memory.checkRange(address, 16)
-            result(memory.loadI64(address), memory.loadI64(address + 8))
+    if (ins.operation.memoryBytes == 16) memory.checkRange(address, 16)
+    simdAccess(ins.operation, ins.lane, low, high, read = { delta, bytes ->
+        val p = address + delta
+        when (bytes) {
+            1 -> memory.loadByte(p).toLong()
+            2 -> memory.loadU16(p).toLong()
+            4 -> memory.loadI32(p).toUInt().toLong()
+            8 -> memory.loadI64(p)
+            else -> error("invalid vector load")
         }
+    }, write = { delta, bytes, value ->
+        val p = address + delta
+        when (bytes) {
+            1 -> memory.storeByte(p, value.toInt())
+            2 -> memory.storeI16(p, value.toInt())
+            4 -> memory.storeI32(p, value.toInt())
+            8 -> memory.storeI64(p, value)
+            else -> error("invalid vector store")
+        }
+    }, result = result)
+}
+
+/** The backing store must check all 16 bytes before the first half of a vector store. */
+internal inline fun simdAccess(
+    operation: SimdOperator,
+    index: Int,
+    low: Long,
+    high: Long,
+    read: (delta: Int, bytes: Int) -> Long,
+    write: (delta: Int, bytes: Int, value: Long) -> Unit,
+    result: (Long, Long) -> Unit,
+) {
+    val bytes = operation.memoryBytes
+    val bits = bytes * 8
+    when (val op = operation.subOpcode) {
+        0x00 -> result(read(0, 8), read(8, 8))
         0x0b -> {
-            // Validate both halves before the first write.
-            memory.checkRange(address, 16)
-            memory.storeI64(address, low)
-            memory.storeI64(address + 8, high)
+            write(0, 8, low)
+            write(8, 8, high)
         }
         in 0x01..0x06 -> {
-            val input = memory.loadI64(address)
+            val input = read(0, 8)
             val width = 8 shl ((op - 1) / 2)
             result(expand(input, 0, width, op and 1 != 0), expand(input, 32 / width, width, op and 1 != 0))
         }
-        in 0x58..0x5b -> {
-            val value = lane(if (ins.lane * bits < 64) low else high, bits, ins.lane)
-            when (bytes) {
-                1 -> memory.storeByte(address, value.toInt())
-                2 -> memory.storeI16(address, value.toInt())
-                4 -> memory.storeI32(address, value.toInt())
-                8 -> memory.storeI64(address, value)
-            }
-        }
+        in 0x58..0x5b -> write(0, bytes, lane(if (index * bits < 64) low else high, bits, index))
         else -> {
-            val value = when (bytes) {
-                1 -> memory.loadByte(address).toLong()
-                2 -> memory.loadU16(address).toLong()
-                4 -> memory.loadI32(address).toUInt().toLong()
-                8 -> memory.loadI64(address)
-                else -> error("invalid vector load")
-            }
+            val value = read(0, bytes)
             when (op) {
                 in 0x07..0x0a -> {
                     val splat = packed(bits) { value }
                     result(splat, splat)
                 }
                 0x5c, 0x5d -> result(value, 0L)
-                else -> if (ins.lane * bits < 64) result(replaceLane(low, bits, ins.lane, value), high)
-                        else result(low, replaceLane(high, bits, ins.lane, value))
+                else -> if (index * bits < 64) result(replaceLane(low, bits, index, value), high)
+                        else result(low, replaceLane(high, bits, index, value))
             }
         }
     }

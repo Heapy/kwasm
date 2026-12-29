@@ -95,6 +95,9 @@ internal class WasiTransfer(
         start: Long?,
         resultAddress: Long,
     ): WasiErrno {
+        if (descriptor is SocketDescriptor) {
+            return descriptor.transfer(memory, vectors, operation.write, resultAddress)
+        }
         var total = prefixLength()
         for (index in next until vectors.size) {
             val vector = GuestIovec(vectors[index])
@@ -108,6 +111,7 @@ internal class WasiTransfer(
                         is FileDescriptor -> descriptor.write(memory, vector, offset)
                         is DirectoryDescriptor -> fail(WasiErrno.ISDIR)
                         is InputDescriptor -> fail(WasiErrno.BADF)
+                        is SocketDescriptor -> error("socket write must be a single message")
                     }
                     if (written !in 0..vector.length) fail(WasiErrno.IO)
                     written
@@ -117,6 +121,7 @@ internal class WasiTransfer(
                         is FileDescriptor -> descriptor.read(vector.length, offset)
                         is DirectoryDescriptor -> fail(WasiErrno.ISDIR)
                         is OutputDescriptor -> fail(WasiErrno.BADF)
+                        is SocketDescriptor -> error("socket read must be a single message")
                     }
                     if (bytes.size > vector.length) fail(WasiErrno.IO)
                     memory.write(vector.address, bytes)
@@ -171,19 +176,21 @@ internal class WasiVectorIo(
         replay = target
     }
 
-    suspend fun transfer(operation: VectorOperation, memory: GuestMemory, args: List<Value>): WasiErrno {
+    fun vectors(memory: GuestMemory, args: List<Value>): LongArray {
         val count = size(args, 2)
+        if (count > limits.maxIovecs) fail(WasiErrno.INVAL)
+        val address = ptr(args, 1)
+        memory.check(address, checkedProduct(count, 8))
+        val vectors = LongArray(count) { index -> memory.readU64(address + index * 8L).toLong() }
+        vectors.validate(limits, memory::check, ::fail)
+        return vectors
+    }
+
+    suspend fun transfer(operation: VectorOperation, memory: GuestMemory, args: List<Value>): WasiErrno {
         val descriptor = descriptors[i32(args, 0)]
         descriptor.requireRight(operation.rights)
         if (operation.positioned) descriptor.regularFile()
-        val transfer = pending ?: run {
-            if (count > limits.maxIovecs) fail(WasiErrno.INVAL)
-            val address = ptr(args, 1)
-            memory.check(address, checkedProduct(count, 8))
-            val vectors = LongArray(count) { index -> memory.readU64(address + index * 8L).toLong() }
-            vectors.validate(limits, memory::check, ::fail)
-            WasiTransfer(operation, vectors)
-        }
+        val transfer = pending ?: WasiTransfer(operation, vectors(memory, args))
         val start = if (operation.positioned) signedFileSize(i64(args, 3).toULong(), WasiErrno.OVERFLOW) else null
         val resultAddress = ptr(args, args.lastIndex)
         memory.check(resultAddress, 4)

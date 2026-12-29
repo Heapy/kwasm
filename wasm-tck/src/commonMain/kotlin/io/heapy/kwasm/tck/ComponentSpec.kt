@@ -6,10 +6,12 @@ internal class ComponentCase(
     val entry: String,
     val imports: Set<String>,
     val digest: String?,
+    val upstream: Boolean,
     val world: String,
     val arguments: List<String>,
     val environment: Map<String, String>,
     val root: String?,
+    val mount: String,
     val exitCode: Int,
     val operations: List<Operation>,
 )
@@ -33,12 +35,16 @@ internal fun componentCases(json: String, minor: Int): List<ComponentCase> {
     val names = mutableSetOf<String>()
     return rows.map { value ->
         val row = value.asObject("component")
-        row.requireOnlyKeys(setOf("name", "entry", "imports", "expect", "sha256"))
+        row.requireOnlyKeys(setOf("name", "entry", "imports", "expect", "sha256", "generatedSha256"))
         val name = row.expectString("name")
         require(name.matches(Regex("[a-z0-9-]+[.]wasm")) && names.add(name)) { "invalid or duplicate component '$name'" }
         val imports = requireNotNull(row.stringArray("imports"))
         require(imports.distinct().size == imports.size)
-        val digest = row.optionalString("sha256")
+        val upstream = row.optionalString("sha256")
+        val generated = row.optionalString("generatedSha256")
+        require(upstream == null || generated == null) { "multiple component origins" }
+        val digest = upstream ?: generated
+        require(digest != null || imports.none { it.startsWith("wasi:sockets/") }) { "unverified socket fixture" }
         require(digest == null || digest.matches(Regex("[a-f0-9]{64}")))
         val entry = row.expectString("entry")
         val spec = requireNotNull(row["expect"]).asObject("expect")
@@ -59,7 +65,7 @@ internal fun componentCases(json: String, minor: Int): List<ComponentCase> {
         val actions = mutableListOf<Operation>()
         if (steps == null) {
             require(!service)
-            spec.requireOnlyKeys(setOf("world", "root", "args", "env", "stdout", "stderr", "exit_code"))
+            spec.requireOnlyKeys(setOf("world", "root", "mount", "args", "env", "stdout", "stderr", "exit_code"))
             run = spec
             wait = spec
             for (id in listOf("stdout", "stderr")) spec.optionalString(id)?.let { actions.add(Operation.Read(id, it)) }
@@ -119,9 +125,11 @@ internal fun componentCases(json: String, minor: Int): List<ComponentCase> {
         }
         val root = run.optionalString("root")
         if (root != null) validateImagePath(root, "root")
+        val mount = run.optionalString("mount")
+        require(mount == null || root != null && (mount == "/" || mount == "."))
         ComponentCase(
-            name, entry, imports.toSet(), digest, world, run.stringArray("args").orEmpty(),
-            run.stringMap("env").orEmpty(), root, (wait.uint("exit_code") ?: 0u).toInt(), actions,
+            name, entry, imports.toSet(), digest, upstream != null, world, run.stringArray("args").orEmpty(),
+            run.stringMap("env").orEmpty(), root, mount ?: ".", (wait.uint("exit_code") ?: 0u).toInt(), actions,
         )
     }
 }

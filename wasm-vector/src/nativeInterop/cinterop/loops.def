@@ -1,0 +1,4 @@
+package = io.heapy.kwasm.vector.intrinsics
+headers = kwasm_vector.h
+headerFilter = kwasm_vector.h
+compilerOpts = -O3

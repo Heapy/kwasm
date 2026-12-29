@@ -1,4 +1,4 @@
-"""Inspect the JDK 17 C2 add kernel with hsdis or the system disassembler on an ARM64 or x86-64 host."""
+"""Inspect JDK 17 C2 integer vector kernels with hsdis or the host disassembler."""
 
 import argparse
 import os
@@ -11,15 +11,25 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def instructions(text):
+def instructions(text, loop, operation="add"):
     blocks = re.split(r"(?=Compiled method \(c2\))", text)
+    method = "run" if loop else operation
     kernels = [block for block in blocks if block.startswith("Compiled method (c2)")
-               and "VectorOps::add " in block.splitlines()[0]]
+               and f"VectorOps::{method} " in block.splitlines()[0]
+               and (not loop or "([BIILio/heapy/kwasm/ir/VectorPoll;)I" in block)]
     if not kernels:
-        raise ValueError("no C2 compilation of VectorOps.add")
+        raise ValueError(f"no C2 compilation of VectorOps.{method}")
     block = kernels[-1].split("[/MachCode]")[0]
     arm = platform.machine().lower() in ("arm64", "aarch64")
-    expected = r"\badd(?:\.4s\s+|\s+v\d+\.4s)" if arm else r"\bv?paddd\b"
+    x86 = {"add": "paddd", "sub": "psubd", "mul": "pmulld"}[operation]
+    expected = rf"\b{operation}(?:\.4s\s+|\s+v\d+\.4s)" if arm else rf"\bv?{x86}\b"
+    asm = disassemble(block, expected)
+    if not re.search(expected, asm):
+        raise ValueError(f"no packed i32 {operation} in C2 output")
+    return asm
+
+
+def disassemble(block, expected):
     if re.search(expected, block):
         return block
     lines = []
@@ -40,8 +50,6 @@ def instructions(text):
                        input=f".text\nkwasm_c2:\n.byte {values}\n", text=True, check=True)
         cmd = ["otool", "-tvV"] if platform.system() == "Darwin" else ["objdump", "-d"]
         asm = subprocess.check_output([*cmd, path], text=True)
-    if not re.search(expected, asm):
-        raise ValueError("no packed i32 addition in C2 output")
     return asm
 
 
@@ -53,16 +61,22 @@ def main():
     cp = os.pathsep.join(map(str, (root, root / "lib/*")))
     output = HERE / "build/assembly"
     output.mkdir(parents=True, exist_ok=True)
-    for mode in ("vector", "generated"):
+    trials = [("vector", "add"), ("generated", "add"), ("loop-vector", "add"),
+              ("loop-vector", "sub"), ("loop-vector", "mul")]
+    for mode, operation in trials:
+        loop = mode == "loop-vector"
+        method = "run" if loop else operation
         cmd = [args.java, "-Xbatch", "--add-modules", "jdk.incubator.vector", "-XX:-TieredCompilation",
-               "-XX:CompileCommand=print,io.heapy.kwasm.study.VectorOps::add",
-               "-XX:CompileCommand=dontinline,io.heapy.kwasm.study.VectorOps::add",
-               "-cp", cp, "io.heapy.kwasm.study.StudyKt", mode, "probe"]
+               f"-XX:CompileCommand=print,io.heapy.kwasm.vector.VectorOps::{method}"]
+        if not loop:
+            cmd.append("-XX:CompileCommand=dontinline,io.heapy.kwasm.vector.VectorOps::add")
+        cmd.extend(["-cp", cp, "io.heapy.kwasm.study.StudyKt", mode, "probe", operation])
         data = subprocess.check_output(cmd, text=True)
-        (output / f"{mode}.log").write_text(data)
-        asm = instructions(data)
-        (output / f"{mode}.asm").write_text(asm)
-        print(mode, [line.strip() for line in asm.splitlines() if ".4s" in line or "paddd" in line])
+        label = f"{mode}-{operation}"
+        (output / f"{label}.log").write_text(data)
+        asm = instructions(data, loop, operation)
+        (output / f"{label}.asm").write_text(asm)
+        print(label, [line.strip() for line in asm.splitlines() if re.search(r"\.4s|p(addd|subd|mulld)", line)])
 
 
 if __name__ == "__main__":

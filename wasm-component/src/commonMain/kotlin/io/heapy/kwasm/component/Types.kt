@@ -36,7 +36,6 @@ internal class Wire(
         Kind.RESULT -> listOf("ok", "err")
         else -> names
     }
-    val layout: Layout by lazy(LazyThreadSafetyMode.PUBLICATION) { layout() }
     val depth: Int = 1 + (parts.maxOfOrNull { it.depth } ?: 0)
     val weight: Long = 1L + parts.sumOf { it.weight } + names.size
     val containsBorrow: Boolean = kind == Kind.BORROW || parts.any { it.containsBorrow }
@@ -46,6 +45,12 @@ internal class Wire(
         Kind.STREAM, Kind.FUTURE -> false
         else -> parts.any { it.hasPointer }
     }
+
+    private val narrow by lazy(LazyThreadSafetyMode.PUBLICATION) { buildLayout(Pointer.P32) }
+    private val wide = if (hasPointer) lazy(LazyThreadSafetyMode.PUBLICATION) { buildLayout(Pointer.P64) } else null
+
+    fun layout(pointer: Pointer): Layout =
+        if (pointer == Pointer.P64 && wide != null) wide.value else narrow
 
     fun equivalent(other: Wire, resources: Map<Resource, Resource> = emptyMap()): Boolean =
         this === other || kind == other.kind && names == other.names &&
@@ -112,7 +117,7 @@ internal class CoreType(val type: Any, val context: io.heapy.kwasm.binary.Module
 internal class ModuleType(val imports: Map<String, Interface>, val exports: Interface) : Shape
 
 internal enum class Sort {
-    FUNCTION, TYPE, COMPONENT, INSTANCE, CORE_FUNC, TABLE, MEMORY, GLOBAL, TAG, CORE_TYPE, MODULE, CORE_INSTANCE,
+    FUNCTION, VALUE, TYPE, COMPONENT, INSTANCE, CORE_FUNC, TABLE, MEMORY, GLOBAL, TAG, CORE_TYPE, MODULE, CORE_INSTANCE,
 }
 
 @ExperimentalKwasmApi
@@ -135,6 +140,7 @@ internal fun coreFunction(params: List<ValType>, results: List<ValType>): Port =
     Port(Sort.CORE_FUNC, CoreType(FuncType(params, results)))
 
 internal class Plan {
+    var contextType: ValType? = null
     val imports = linkedMapOf<String, Ref>()
     val exports = linkedMapOf<String, Ref>()
     val steps = mutableListOf<Pair<Ref, Definition>>()
@@ -144,6 +150,8 @@ internal class Plan {
 
 /** References are resolved once during validation. An activation only holds values for its own definitions. */
 internal sealed interface Definition {
+    class Start(val function: Ref, val args: List<Ref>) : Definition
+    class Literal(val bytes: ByteArray) : Definition
     class CoreModule(val module: io.heapy.kwasm.binary.Module) : Definition
     class Nested(val plan: Plan) : Definition
     class Instantiate(val source: Ref, val args: Map<String, Ref>) : Definition

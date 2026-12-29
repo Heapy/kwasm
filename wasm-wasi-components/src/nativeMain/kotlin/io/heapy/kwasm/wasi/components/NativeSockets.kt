@@ -75,6 +75,7 @@ private class PosixSocket(private val fd: Int, private val tcp: Boolean, private
 
     override fun connect(address: WasiAddress): Boolean = memScoped { kw_connect(fd, addr(address)).ready() != null }
     override fun finishConnect(): Boolean = kw_connected(fd).ready() != null
+    override fun ready(write: Boolean): Boolean = (kw_ready(fd, flag(write)).ready() ?: 0) > 0
 
     private fun read(maximum: Int, sender: CPointer<kw_address>?): ByteArray? {
         if (buffer.size < maximum) buffer = ByteArray(maximum)

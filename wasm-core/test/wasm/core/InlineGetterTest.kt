@@ -80,11 +80,15 @@ class InlineGetterTest {
 
     @Test
     fun cachedGuardsRecheckBothFieldsAndReplayAFaultInTheOriginalGetter(): Unit = runBlocking {
-        val guest = I32Fixtures.instance(program(), StoreConfig(limits = ExecutionLimits(maxValueStackSlots = 1)))
+        val module = program()
+        val guest = I32Fixtures.instance(module, StoreConfig(limits = ExecutionLimits(maxValueStackSlots = 1)))
+        guest.store.enableProfiling()
         val root = guest.newStruct(0, defaults = true)
         val args = listOf(Value.Ref.Gc(root))
         root[1] = Value.I32(128)
         assertEquals(listOf(Value.I32(-128)), guest.invokeFunction(3, args))
+        assertEquals(2, guest.store.codeCacheStats().plannedBodies)
+        for (i in 0..3) assertEquals(FunctionProfile(1, 0), guest.store.functionProfile(module, i))
         root[0] = Value.Ref.I31(1)
         assertEquals(listOf(Value.I32(91)), guest.invokeFunction(3, args))
         root[1] = Value.I32(12)
@@ -93,6 +97,11 @@ class InlineGetterTest {
         val trap = assertFailsWith<WasmTrap> { guest.invokeFunction(3, listOf(Value.NULL_GC)) }
         assertEquals(TrapKind.NULL_REFERENCE, trap.kind)
         assertEquals(listOf(0 to 1, 2 to 1, 3 to 1), trap.guestStack.map { it.functionIndex to it.instructionIndex })
+        assertEquals(14L, guest.store.executionProfile()?.functions)
+        for (i in 0..3) {
+            val entries = if (i == 1) 2L else 4L
+            assertEquals(FunctionProfile(entries, 0), guest.store.functionProfile(module, i))
+        }
         guest.store.cancel()
     }
 

@@ -22,8 +22,8 @@ import kotlinx.coroutines.withContext
  *
  * A host object represents one guest process: it owns the descriptor table and
  * is intentionally coroutine-confined just like a core [Store]. Nothing is
- * visible to the guest except [WasiConfig.preopens] and the three configured
- * standard streams.
+ * visible to the guest except [WasiConfig.preopens], [WasiConfig.sockets] and
+ * the three configured standard streams.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class WasiPreview1(

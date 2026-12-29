@@ -135,6 +135,28 @@ class InterpreterHotPathInvariantTest {
     }
 
     @Test
+    fun foldedPagesVerifyIdentityOnHighAndLowHitsAndOnCollisions() {
+        val bodies = FrozenInstructions.Builder()
+        val low = bodies.freeze(listOf(I32Const(1)))
+        repeat(MAX_PLANNED_BODIES_PER_STORE - 1) { bodies.freeze(emptyList()) }
+        val high = bodies.freeze(listOf(I32Const(2)))
+        val high2 = bodies.freeze(listOf(I32Const(3)))
+        val other = FrozenInstructions.Builder().freeze(listOf(I32Const(4)))
+        for (fold in listOf(false, true)) {
+            val code = ExecutionCode(maxBodies = 4)
+            if (fold) code.foldPages()
+            val order = listOf(high, other, low, high2)
+            val plans = order.map { code.planFor(it) }
+            assertEquals(if (fold) 2 else 3, code.stats().overflowBodies)
+            for (i in order.indices.reversed()) {
+                assertSame(plans[i], code.planFor(order[i]))
+                assertSame(order[i].id, plans[i].id)
+            }
+            kotlin.test.assertFailsWith<IllegalStateException> { code.foldPages() }
+        }
+    }
+
+    @Test
     fun planPagesDoNotConfuseModuleOrdinalsOrAllocateFromSparseSourceIds() {
         val bodies = FrozenInstructions.Builder()
         val low = bodies.freeze(listOf(I32Const(1)))

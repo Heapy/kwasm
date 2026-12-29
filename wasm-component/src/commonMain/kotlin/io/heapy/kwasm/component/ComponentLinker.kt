@@ -8,11 +8,15 @@ import io.heapy.kwasm.binary.Module
 /** Signatures use the normalized WIT syntax emitted by the binding generator. */
 @ExperimentalKwasmApi
 public class HostInterface {
-    internal class Member(val signature: String, val call: ComponentFunction?)
+    internal class Member(val signature: String, val call: ComponentFunction?, val value: Any? = null)
     internal val fields = mutableMapOf<String, Member>()
 
     public fun function(name: String, signature: String, call: ComponentFunction) {
         define(name, Member(signature, call))
+    }
+
+    public fun value(name: String, signature: String, value: Any) {
+        define(name, Member(signature, null, value))
     }
 
     public fun type(name: String, signature: String) {
@@ -52,6 +56,10 @@ public class ComponentLinker {
     public fun defineFunction(name: String, signature: String, call: ComponentFunction): ComponentLinker =
         define(name, HostInterface.Member(signature, call))
 
+    /** Supply reusable, handle-free instantiation data. Each link validates and detaches its own copy. */
+    public fun defineValue(name: String, signature: String, value: Any): ComponentLinker =
+        define(name, HostInterface.Member(signature, null, value))
+
     /** Bind a standalone type import. For a fresh abstract resource the signature is its name. */
     public fun defineType(name: String, signature: String): ComponentLinker =
         define(name, HostInterface.Member(signature, null))
@@ -81,7 +89,7 @@ public class ComponentLinker {
         if (actual != resolved) linkError("incompatible type for $path, expected $expected, found $actual")
     }
 
-    private fun member(
+    private fun ComponentRuntime.member(
         path: String, port: Port, binding: HostInterface.Member?,
         resources: MutableMap<Resource, ResourceType>,
     ): Any {
@@ -95,7 +103,12 @@ public class ComponentLinker {
         }
         checkType(path, binding.signature, required)
         if (port.sort == Sort.FUNCTION) return binding.call ?: linkError("expected function '$path'")
-        if (binding.call != null) linkError("expected type '$path'")
+        if (port.sort == Sort.VALUE) {
+            val value = binding.value ?: linkError("expected value '$path'")
+            val data = ValueWriter(limits).encode(type as Wire, value)
+            return ValueSlot(this, type, bytes = data)
+        }
+        if (binding.call != null || binding.value != null) linkError("expected type '$path'")
         return if (type is Resource) resources.getOrPut(type.identity) { ResourceType() } else type
     }
 
@@ -110,11 +123,11 @@ public class ComponentLinker {
             when {
                 shape is Interface && actual is HostInterface -> Namespace(
                     shape.fields.mapValues { (field, port) ->
-                        member("$text#$field", port, actual.fields[field], resources)
+                        runtime.member("$text#$field", port, actual.fields[field], resources)
                     },
                 )
-                actual is HostInterface.Member && (ref.sort == Sort.FUNCTION || ref.sort == Sort.TYPE) ->
-                    member(text, ref.port, actual, resources)
+                actual is HostInterface.Member && (ref.sort == Sort.FUNCTION || ref.sort == Sort.TYPE || ref.sort == Sort.VALUE) ->
+                    runtime.member(text, ref.port, actual, resources)
                 shape is ModuleType && actual is Module -> {
                     checkMatch(Port(Sort.MODULE, actual.componentType()), ref.port, text)
                     actual

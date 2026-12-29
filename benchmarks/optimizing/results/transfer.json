@@ -1,0 +1,53 @@
+[
+  {
+    "poll": "call",
+    "bytes": 866,
+    "sha256": "2f21c3c6a6bdaacb6aeb45f69f6d6929c6c22fad2ce76dae25cfc28788f2e07c",
+    "fuel": 9790,
+    "hosts": [
+      "jvm",
+      "native",
+      "linuxArm64",
+      "linuxX64"
+    ],
+    "producers": [
+      "reg",
+      "aot"
+    ],
+    "receiver": "vm"
+  },
+  {
+    "poll": "backedge",
+    "bytes": 705,
+    "sha256": "55a0e899429504e3f10763cb7b2990f16fc0406bc190e32ba4eb0c3b03c416e3",
+    "fuel": 9790,
+    "hosts": [
+      "jvm",
+      "native",
+      "linuxArm64",
+      "linuxX64"
+    ],
+    "producers": [
+      "reg",
+      "aot"
+    ],
+    "receiver": "vm"
+  },
+  {
+    "poll": "child",
+    "bytes": 417,
+    "sha256": "3005002eb91df55a07547f2319d41031681c3dfacd67d4d200fdbeb4e9c5f622",
+    "fuel": 9941,
+    "hosts": [
+      "jvm",
+      "native",
+      "linuxArm64",
+      "linuxX64"
+    ],
+    "producers": [
+      "inline",
+      "shared"
+    ],
+    "receiver": "vm"
+  }
+]

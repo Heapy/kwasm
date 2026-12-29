@@ -39,7 +39,7 @@ class ComponentSnapshotTest {
     @Test
     fun transferCallbackOrSuspendedCoreStackWithoutRestartingHost() = runBlocking {
         withTimeout(10000) {
-            for (method in listOf("invoke", "sync")) {
+            for (method in listOf("invoke", "sync", "stackful")) {
                 val module = Component.decode(fixture("async-host"))
                 val work = Work()
                 val original = linker(work).instantiate(module, Store(config))

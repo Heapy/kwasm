@@ -1,12 +1,18 @@
 package io.heapy.kwasm.wasi
 
+/** Device and inode pairs compare only within the same namespace. The host filesystem uses null. */
+@io.heapy.kwasm.ExperimentalKwasmApi
+public interface WasiFileObject {
+    public val inodeNamespace: Any? get() = null
+}
+
 /**
  * A directory capability that can resolve only paths beneath itself.
  *
  * Implementations must reject paths that escape the granted directory.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
-public interface WasiDirectory {
+public interface WasiDirectory : WasiFileObject {
     /** Open [path] relative to this directory capability. */
     public suspend fun open(
         path: String,
@@ -189,7 +195,7 @@ public data class WasiPathStat(
  * lifecycle; a backend only supplies positioned storage operations.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
-public interface WasiFileHandle {
+public interface WasiFileHandle : WasiFileObject {
     /** Current file size in bytes. */
     public suspend fun size(): Long
 

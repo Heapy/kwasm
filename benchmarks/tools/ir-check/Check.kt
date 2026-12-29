@@ -7,7 +7,9 @@ import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleDecoder
 import io.heapy.kwasm.binary.ModuleValidationLimits
+import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.SourcePosition
+import io.heapy.kwasm.binary.isValueSubtype
 import io.heapy.kwasm.ir.ExecutableBody
 import io.heapy.kwasm.ir.InlinePlan
 import io.heapy.kwasm.ir.RegisterOp
@@ -15,13 +17,22 @@ import io.heapy.kwasm.ir.RegisterPlan
 import io.heapy.kwasm.ir.ScalarGraph
 import io.heapy.kwasm.ir.ScalarLabel
 import io.heapy.kwasm.ir.ScalarOp
+import io.heapy.kwasm.ir.SsaOp
+import io.heapy.kwasm.ir.SsaValue
+import io.heapy.kwasm.ir.VectorBinding
+import io.heapy.kwasm.ir.VectorCopy
+import io.heapy.kwasm.ir.VectorFill
+import io.heapy.kwasm.ir.VectorKernelSpec
 import io.heapy.kwasm.ir.VectorCompiler
 import io.heapy.kwasm.ir.VectorKernel
+import io.heapy.kwasm.ir.VectorLoopCompiler
+import io.heapy.kwasm.ir.VectorLoopKernel
 import io.heapy.kwasm.ir.inlinePlan
 import io.heapy.kwasm.ir.lower
 import io.heapy.kwasm.ir.lowerScalarBody
 import io.heapy.kwasm.ir.planRegisterBody
 import io.heapy.kwasm.ir.registerTag
+import io.heapy.kwasm.ir.scalarFlow
 import io.heapy.kwasm.ir.sourcePosition
 import io.heapy.kwasm.ir.verifyStackMaps
 import io.heapy.kwasm.ir.visitStackMaps
@@ -30,7 +41,7 @@ import io.heapy.kwasm.ir.visitStackMaps
 fun main(args: Array<String>) {
     // Like the TCK, accept legal memory64 and table64 declarations beyond host allocation limits.
     // This scan never instantiates the module.
-    val limits = ModuleValidationLimits(maxMemoryPages = Long.MAX_VALUE)
+    val limits = ModuleValidationLimits()
     for (path in args) {
         val module = ModuleDecoder(ByteReader(PlatformBinary.read(path)), limits).decodeWithTableLimit(ULong.MAX_VALUE)
         Scan(module).run(path.substringAfterLast('/'))
@@ -46,6 +57,12 @@ private class Body(
 private class Scan(private val module: Module) {
     private var bodies = 0
     private var maps = 0
+    private var managed = 0
+    private var terminalPlans = 0
+    private var terminalFlows = 0
+    private var managedRows = 0
+    private var managedCalls = 0
+    private var referenceFingerprint = 0L
     private var graphs = 0
     private var rows = 0
     private var omitted = 0
@@ -59,6 +76,11 @@ private class Scan(private val module: Module) {
     private var globalPlans = 0
     private var globalWriters = 0
     private var kernels = 0
+    private var loops = 0
+    private var eligibleLoops = 0
+    private var blocks = 0
+    private var naturalLoops = 0
+    private var edges = 0
     private val words = IntArray(4)
     private val fused = IntArray(4)
     private val transfers = IntArray(4)
@@ -83,6 +105,7 @@ private class Scan(private val module: Module) {
                         if (it is InlinePlan.FieldIfNull && it.throughLastCall != 0) {
                             check(it.throughLastCall in 9..10)
                             check(it.cost - it.throughLastCall in 2..4)
+                            check(it.testGetter == ir[1].immediate && it.valueGetter == ir[6].immediate)
                             mix(it.throughLastCall.toLong())
                         } else check(it.cost in 1..source.size + 1)
                         inlineCandidates++
@@ -100,7 +123,10 @@ private class Scan(private val module: Module) {
                             pending.add(Body(op.thenBody))
                             pending.add(Body(op.elseBody))
                         }
-                        is Instr.Loop -> pending.add(Body(op.body, ControlKind.Loop, op.blockType))
+                        is Instr.Loop -> {
+                            loops++
+                            pending.add(Body(op.body, ControlKind.Loop, op.blockType))
+                        }
                         is Instr.Block -> pending.add(Body(op.body))
                         is Instr.TryTable -> pending.add(Body(op.body))
                         is Instr.LegacyTry -> {
@@ -129,8 +155,10 @@ private class Scan(private val module: Module) {
             "$name functions=${module.functions.size} bodies=$bodies maps=$maps plans=$plans mixed=$mixed direct=$direct " +
                 "graphs=$graphs rows=$rows omitted=$omitted joins=$joins ssa=${ssaFingerprint.toULong().toString(16)} " +
                 "inlineCandidates=$inlineCandidates loadTrees=$loadTrees globalPlans=$globalPlans globalWriters=$globalWriters " +
-                "kernels=$kernels words=${words.joinToString(",")} fused=${fused.joinToString(",")} acc=${transfers.joinToString(",")} " +
-                "fingerprint=${fingerprint.toULong().toString(16)}",
+                "kernels=$kernels loops=$loops eligibleLoops=$eligibleLoops words=${words.joinToString(",")} fused=${fused.joinToString(",")} acc=${transfers.joinToString(",")} " +
+                "blocks=$blocks edges=$edges naturalLoops=$naturalLoops fingerprint=${fingerprint.toULong().toString(16)} " +
+                "managed=$managed managedRows=$managedRows managedCalls=$managedCalls refs=${referenceFingerprint.toULong().toString(16)} " +
+                "terminalPlans=$terminalPlans terminalFlows=$terminalFlows",
         )
     }
 
@@ -139,6 +167,7 @@ private class Scan(private val module: Module) {
         fun plan(cache: ExecutableBody?) = module.planRegisterBody(
             fn, body.code, checkNotNull(body.kind), cache, foldExtraction = true, loopType = body.type,
             superinstructions = true, vectorCompiler = compiler,
+            loopCompiler = VectorLoopCompiler { VectorLoopKernel { _, _, _, _ -> error("planning only") } },
         )
         val eager = plan(ir)
         val lazy = plan(null)
@@ -148,26 +177,172 @@ private class Scan(private val module: Module) {
         val specs = eager.kernels?.map { it.spec }
         check(specs == lazy.kernels?.map { it.spec })
         if (specs == null) return
+        val regions = eager.kernels.mapNotNull { (it as? VectorBinding.Loop)?.region }
+        check(regions == lazy.kernels?.mapNotNull { (it as? VectorBinding.Loop)?.region })
+        // A loop may also appear inside its parent plan. Count each source loop once.
+        if (body.kind == ControlKind.Loop && regions.any { it.headerOffset == 0 }) eligibleLoops++
+        for (region in regions) {
+            mix(region.pointer.toLong())
+            mix(region.pointerName.toLong())
+            mix(region.nextName.toLong())
+            mix(region.limit.toLong())
+            mix(if (region.immediate) 1 else 0)
+            mix(region.headerOffset.toLong())
+            mix(region.cost.toLong())
+            mix(region.prefix.toLong())
+        }
         eager.verifyStackMaps(module, fn)
         lazy.verifyStackMaps(module, fn)
         check(eager.code.contentEquals(lazy.code) && eager.sites.size == lazy.sites.size)
-        for (row in eager.sites.indices) check(eager.sites[row] == lazy.sites[row])
+        for (word in eager.code) mix(word.toLong())
+        for (row in eager.sites.indices) {
+            check(eager.sites[row] == lazy.sites[row] && eager.scopes[row].body === lazy.scopes[row].body)
+            mix(eager.sites[row].bits)
+            mix((eager.scopes[row].body as FrozenInstructions).id.ordinal.toLong())
+        }
         kernels += specs.size
         for (spec in specs) {
-            mix(spec.operation.subOpcode.toLong())
-            mix(spec.left.toLong())
-            mix(spec.right.toLong())
+            when (spec) {
+                is VectorKernelSpec -> {
+                    mix(spec.operation.subOpcode.toLong())
+                    mix(spec.left.toLong())
+                    mix(spec.right.toLong())
+                }
+                is VectorCopy -> mix(spec.source.toLong())
+                is VectorFill -> {
+                    mix(spec.low)
+                    mix(spec.high)
+                }
+            }
             mix(spec.output.toLong())
         }
     }
 
+    private fun checkReferences(fn: Int, body: Body) {
+        fun flow(cached: Boolean) = module.scalarFlow(
+            fn, body.code, checkNotNull(body.kind), body.type, cached, references = true,
+        )
+        val cfg = flow(true)
+        val lazy = flow(false)
+        check(cfg?.blocks == lazy?.blocks && cfg?.loops == lazy?.loops)
+        if (cfg == null) return
+        check(cfg.module === module && lazy?.module === module)
+        fun add(bits: Int) { referenceFingerprint = referenceFingerprint * 1_000_003L + bits }
+        fun value(v: SsaValue) {
+            add(v.name)
+            add(v.slot)
+            // Includes nullability and the module-relative heap index. Avoid platform identity hashes.
+            add(v.type.toString().hashCode())
+        }
+        var references = cfg.locals.any { it is RefType }
+        for (block in cfg.blocks) {
+            add(block.index)
+            for (p in block.parameters) value(p)
+            for (instruction in block.instructions) {
+                add(instruction.effect.ordinal)
+                add(instruction.op.ordinal)
+                add(instruction.position.body)
+                add(instruction.position.pc)
+                instruction.inputs.forEach(::value)
+                instruction.outputs.forEach(::value)
+                instruction.recovery?.forEach(::value)
+                if (instruction.op == SsaOp.Reference) {
+                    check(instruction.reference != null && instruction.recovery != null)
+                    references = true
+                    managedRows++
+                }
+                if (instruction.op == SsaOp.Call && instruction.opcode == 0x14) {
+                    check(instruction.inputs.last().type is RefType && instruction.recovery != null)
+                    references = true
+                    managedCalls++
+                }
+            }
+            for (edge in block.successors) {
+                add(edge.target)
+                if (edge.target < 0) continue
+                val target = cfg.blocks[edge.target]
+                check(edge.arguments.size == target.parameters.size)
+                for ((i, arg) in edge.arguments.withIndex()) {
+                    check(module.isValueSubtype(arg.type, target.parameters[i].type))
+                    value(arg)
+                }
+                check(edge.backedge == cfg.dominates(target.index, block.index))
+            }
+        }
+        if (references) managed++
+    }
+
+    private fun checkProjection(fn: Int, body: Body, ir: ExecutableBody, missed: Boolean) {
+        if (body.kind != ControlKind.Loop) return
+        fun flow(cached: Boolean) = module.scalarFlow(
+            fn, body.code, ControlKind.Loop, body.type, cached, terminalExits = true,
+        )
+        if (missed) {
+            val cfg = flow(true)
+            val lazy = flow(false)
+            check(cfg?.blocks == lazy?.blocks && cfg?.loops == lazy?.loops)
+            if (cfg != null) {
+                terminalFlows++
+                for (block in cfg.blocks) for (row in block.instructions) {
+                    mix(row.position.body.toLong())
+                    mix(row.position.pc.toLong())
+                    mix(row.costBefore.toLong())
+                }
+            }
+        }
+        for (i in 0..3) {
+            fun plan(cache: ExecutableBody?) = module.planRegisterBody(
+                fn, body.code, ControlKind.Loop, cache, foldExtraction = true, loopType = body.type,
+                accumulator = i and 1 != 0, superinstructions = i and 2 != 0, terminalExits = true,
+            )
+            val eager = plan(ir)
+            val lazy = plan(null)
+            check((eager == null) == (lazy == null))
+            if (eager == null) continue
+            checkNotNull(lazy)
+            if (i == 0) terminalPlans++
+            eager.verifyStackMaps(module, fn)
+            lazy.verifyStackMaps(module, fn)
+            check(eager.code.contentEquals(lazy.code) && eager.sites.size == lazy.sites.size)
+            for (word in eager.code) mix(word.toLong())
+            for (row in eager.sites.indices) {
+                check(eager.sites[row] == lazy.sites[row] && eager.scopes[row].body === lazy.scopes[row].body)
+                mix(eager.sites[row].bits)
+            }
+        }
+    }
+
     private fun checkPlans(fn: Int, body: Body, ir: ExecutableBody) {
+        checkReferences(fn, body)
+        fun flow(cached: Boolean) = module.scalarFlow(fn, body.code, checkNotNull(body.kind), body.type, cached)
+        val cfg = flow(true)
+        val lazyFlow = flow(false)
+        check(cfg?.blocks == lazyFlow?.blocks && cfg?.loops == lazyFlow?.loops)
+        if (cfg != null) {
+            blocks += cfg.blocks.size
+            naturalLoops += cfg.loops.size
+            for (block in cfg.blocks) {
+                mix(block.immediateDominator.toLong())
+                mix(block.cost.toLong())
+                for (edge in block.successors) {
+                    edges++
+                    mix(edge.target.toLong())
+                    edge.arguments.forEach { mix(it.name.toLong()) }
+                    if (edge.target < 0) continue
+                    val target = cfg.blocks[edge.target]
+                    check(block.index in target.predecessors)
+                    check(edge.arguments.map { it.type } == target.parameters.map { it.type })
+                    check(edge.backedge == cfg.dominates(target.index, block.index))
+                }
+            }
+        }
         // Include graphs rejected by the VM's profitability policy.
         fun graph(cache: ExecutableBody?) = module.lowerScalarBody(
             fn, body.code, checkNotNull(body.kind), cache, foldExtraction = true, loopType = body.type,
         )
         val common = graph(ir)
         val uncached = graph(null)
+        if (common == null) checkProjection(fn, body, ir, cfg == null)
         check((common == null) == (uncached == null))
         if (common != null) {
             val value = common.ssaDigest()

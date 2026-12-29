@@ -8,7 +8,7 @@ import io.heapy.kwasm.binary.Instr.*
  * Supports MVP plus: sign-extension ops, non-trapping float-to-int,
  * bulk-memory/data/element rework, reference-types, multi-value,
  * extended-const expressions, GC/typed references, exception handling, and
- * SIMD and syntax-complete parsing of deferred thread instructions.
+ * SIMD and the optional proposals selected by ModuleFeatures.
  */
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
@@ -35,7 +35,7 @@ public class ModuleDecoder(
             throw WasmDecodeException("unsupported version ${version.joinToString()}", moduleOffset + 4)
         }
 
-        val module = ModuleBuilder()
+        val module = ModuleBuilder(features)
         var lastSectionRank = 0
         var sawCodeSection = false
 
@@ -160,15 +160,32 @@ public class ModuleDecoder(
             supertypes = emptyList()
         }
 
-        return when (val form = r.readByte().toInt() and 0xFF) {
+        val describes = if (r.peekByte().toInt() and 255 == 0x4C) {
+            r.readByte()
+            readIndex(r)
+        } else null
+        val descriptor = if (r.peekByte().toInt() and 255 == 0x4D) {
+            r.readByte()
+            readIndex(r)
+        } else null
+        val type = when (val form = r.readByte().toInt() and 0xFF) {
             0x60 -> readFuncType(r, isFinal, supertypes)
             0x5F -> {
                 val count = r.readSize("struct field count", r.remaining)
-                StructType(List(count) { readFieldType(r) }, isFinal, supertypes)
+                StructType(List(count) { readFieldType(r) }, isFinal, supertypes, descriptor, describes)
             }
             0x5E -> ArrayType(readFieldType(r), isFinal, supertypes)
+            0x5D -> {
+                val index = r.readS33()
+                if (index < 0) r.fail("negative continuation function type")
+                ContType(index.toInt(), isFinal, supertypes)
+            }
             else -> r.fail("malformed composite type 0x${form.toString(16)}")
         }
+        if ((describes != null || descriptor != null) && type !is StructType) {
+            throw InvalidModule("a descriptor clause requires a struct")
+        }
+        return type
     }
 
     private fun readFuncType(
@@ -224,6 +241,8 @@ public class ModuleDecoder(
         0x6B -> StructRefType
         0x6A -> ArrayRefType
         0x69 -> ExnRefType
+        0x68 -> RefType(HeapType.Cont, nullable = true)
+        0x75 -> RefType(HeapType.NoCont, nullable = true)
         0x74 -> RefType(HeapType.NoExn, nullable = true)
         0x73 -> RefType(HeapType.NoFunc, nullable = true)
         0x72 -> RefType(HeapType.NoExtern, nullable = true)
@@ -240,6 +259,7 @@ public class ModuleDecoder(
             // Abstract heap types have a one-byte encoding. Only concrete indices use s33.
             if (r.absolutePosition != start + 1) throw WasmDecodeException("malformed heap type $signed", start)
             when (signed) {
+                -0x0BL -> HeapType.NoCont
                 -0x0CL -> HeapType.NoExn
                 -0x0DL -> HeapType.NoFunc
                 -0x0EL -> HeapType.NoExtern
@@ -252,6 +272,8 @@ public class ModuleDecoder(
                 -0x15L -> HeapType.Struct
                 -0x16L -> HeapType.Array
                 -0x17L -> HeapType.Exn
+                -0x18L -> HeapType.Cont
+                -0x1EL -> HeapType.Index(readIndex(r), exact = true)
                 else -> throw WasmDecodeException("malformed heap type $signed", start)
             }
         }
@@ -261,9 +283,20 @@ public class ModuleDecoder(
         return r.readS33()
     }
 
-    private fun readLimits(r: ByteReader): Limits {
-        val flagsOffset = r.absolutePosition
+    private fun readMemoryType(r: ByteReader, module: ModuleBuilder?): MemoryType {
         val flags = r.readByte().toInt() and 0xFF
+        val limits = readLimits(r, flags and 0x08.inv())
+        if (flags and 0x08 == 0) return MemoryType(limits)
+        val offset = r.absolutePosition
+        val exponent = r.readU32()
+        if (exponent >= 64u) throw WasmDecodeException("invalid custom page size exponent $exponent", offset)
+        if (module != null) module.customPageSizes = true
+        else if (!features.customPageSizes) throw UnsupportedFeature("custom-page-sizes", "external type")
+        return MemoryType(limits, 1uL shl exponent.toInt())
+    }
+
+    private fun readLimits(r: ByteReader, flags: Int = r.readByte().toInt() and 0xFF): Limits {
+        val flagsOffset = r.absolutePosition - 1
         if ((flags and 0xF8) != 0) {
             throw WasmDecodeException("malformed limits flags 0x${flags.toString(16)}", flagsOffset)
         }
@@ -291,6 +324,8 @@ public class ModuleDecoder(
         0x6B -> StructRefType
         0x6A -> ArrayRefType
         0x69 -> ExnRefType
+        0x68 -> RefType(HeapType.Cont, nullable = true)
+        0x75 -> RefType(HeapType.NoCont, nullable = true)
         0x74 -> RefType(HeapType.NoExn, nullable = true)
         0x73 -> RefType(HeapType.NoFunc, nullable = true)
         0x72 -> RefType(HeapType.NoExtern, nullable = true)
@@ -335,12 +370,15 @@ public class ModuleDecoder(
         return List(n) { readSubType(reader) }
     }
 
-    public fun readExternalType(r: ByteReader = reader): ImportDesc {
+    public fun readExternalType(r: ByteReader = reader): ImportDesc = readExternalType(r, null)
+
+    private fun readExternalType(r: ByteReader, module: ModuleBuilder?): ImportDesc {
         val kind = r.readByte().toInt() and 0xFF
         return when (kind) {
             0x00 -> ImportDesc.Function(readIndex(r))
+            0x20 -> ImportDesc.Function(readIndex(r), exact = true)
             0x01 -> ImportDesc.Table(TableType(readRefType(r), readLimits(r)))
-            0x02 -> ImportDesc.Memory(MemoryType(readLimits(r)))
+            0x02 -> ImportDesc.Memory(readMemoryType(r, module))
             0x03 -> ImportDesc.Global(readGlobalType(r))
             0x04 -> {
                 val attributeOffset = r.absolutePosition
@@ -358,34 +396,46 @@ public class ModuleDecoder(
     }
 
     private fun decodeImportSection(module: ModuleBuilder, r: ByteReader) {
-        val count = r.readSize("import count", r.remaining)
-        var importedFunctions = 0L
-        var importedGlobals = 0L
-        repeat(count) {
-            val mod = r.readName()
-            val field = r.readName()
-            val desc = readExternalType(r)
-            module.imports.add(Import(mod, field, desc))
+        val groups = r.readSize("import count", r.remaining)
+        var functions = 0L
+        var globals = 0L
+        fun reserve(items: Int) {
+            checkDeclaredLimit("imports", module.imports.size.toLong() + items, validationLimits.maxImports, "import section")
+        }
+        fun account(desc: ImportDesc, items: Int) {
             when (desc) {
                 is ImportDesc.Function -> {
-                    importedFunctions++
-                    checkDeclaredLimit(
-                        "functions",
-                        importedFunctions,
-                        validationLimits.maxFunctions,
-                        "import section",
-                    )
+                    functions += items
+                    checkDeclaredLimit("functions", functions, validationLimits.maxFunctions, "import section")
                 }
                 is ImportDesc.Global -> {
-                    importedGlobals++
-                    checkDeclaredLimit(
-                        "globals",
-                        importedGlobals,
-                        validationLimits.maxGlobals,
-                        "import section",
-                    )
+                    globals += items
+                    checkDeclaredLimit("globals", globals, validationLimits.maxGlobals, "import section")
                 }
                 else -> Unit
+            }
+        }
+        repeat(groups) {
+            val name = r.readName()
+            val field = r.readName()
+            val marker = if (field.isEmpty()) r.peekByte().toInt() else -1
+            if (marker == 0x7f || marker == 0x7e) {
+                r.readByte()
+                module.compactImports = true
+                val shared = if (marker == 0x7e) readExternalType(r, module) else null
+                val items = r.readSize("compact import count", r.remaining)
+                reserve(items)
+                if (shared != null) account(shared, items)
+                repeat(items) {
+                    val item = r.readName()
+                    val desc = shared ?: readExternalType(r, module).also { account(it, 1) }
+                    module.imports.add(Import(name, item, desc))
+                }
+            } else {
+                val desc = readExternalType(r, module)
+                reserve(1)
+                account(desc, 1)
+                module.imports.add(Import(name, field, desc))
             }
         }
     }
@@ -428,7 +478,7 @@ public class ModuleDecoder(
 
     private fun decodeMemorySection(module: ModuleBuilder, r: ByteReader) {
         val count = r.readSize("memory count", r.remaining)
-        repeat(count) { module.memories.add(Memory(MemoryType(readLimits(r)))) }
+        repeat(count) { module.memories.add(Memory(readMemoryType(r, module))) }
     }
 
     private fun decodeGlobalSection(module: ModuleBuilder, r: ByteReader) {
@@ -624,6 +674,22 @@ public class ModuleDecoder(
 
         in 0x45..0xC4 -> Numeric(op)
         in 0xD0..0xD6 -> readReferenceInstr(r, op)
+        0xE0 -> ContNew(readIndex(r))
+        0xE1 -> ContBind(readIndex(r), readIndex(r))
+        0xE2 -> Suspend(readIndex(r))
+        in 0xE3..0xE5 -> {
+            val type = readIndex(r)
+            val tag = if (op == 0xE4) readIndex(r) else null
+            val handlers = List(r.readSize("resume handlers", r.remaining / 2)) {
+                when (r.readByte().toInt()) {
+                    0 -> On(readIndex(r), readIndex(r))
+                    1 -> On(readIndex(r), null)
+                    else -> r.fail("malformed resume handler")
+                }
+            }
+            Resume(type, handlers, tag, op == 0xE5)
+        }
+        0xE6 -> Switch(readIndex(r), readIndex(r))
         0xFC -> readFcInstr(r, allowDataIndices)
         0xFB -> readGcInstr(r, allowDataIndices)
         0xFD -> readSimdInstr(r)
@@ -676,13 +742,13 @@ public class ModuleDecoder(
     }
 
     private fun readMemoryInstr(r: ByteReader, op: Int): Instr = when (op) {
-        in 0x28..0x35 -> {
-            val memarg = readMemArg(r)
-            Load(op, memarg.align, memarg.offset, memarg.memoryIndex)
-        }
-        in 0x36..0x3E -> {
-            val memarg = readMemArg(r)
-            Store(op, memarg.align, memarg.offset, memarg.memoryIndex)
+        in 0x28..0x3E -> {
+            val mem = readMemArg(r, allowArray = true)
+            when {
+                mem.arrayType != null -> ArrayAccess(op, mem.arrayType, mem.align, mem.offset.toUInt())
+                op <= 0x35 -> Load(op, mem.align, mem.offset, mem.memoryIndex)
+                else -> Store(op, mem.align, mem.offset, mem.memoryIndex)
+            }
         }
         0x3F -> MemorySize(readIndex(r))
         0x40 -> MemoryGrow(readIndex(r))
@@ -935,7 +1001,10 @@ public class ModuleDecoder(
             19 -> ArrayInitElem(index(), index())
             20, 21 -> RefTest(RefType(readHeapType(r), nullable = sub == 21))
             22, 23 -> RefCast(RefType(readHeapType(r), nullable = sub == 23))
-            24, 25 -> {
+            32, 33 -> StructNew(index(), defaults = sub == 33, descriptor = true)
+            34 -> RefGetDesc(index())
+            35, 36 -> RefCast(RefType(readHeapType(r), nullable = sub == 36), descriptor = true)
+            24, 25, 37, 38 -> {
                 val flagsOffset = r.absolutePosition
                 val flags = r.readByte().toInt() and 0xFF
                 if ((flags and 0xFC) != 0) {
@@ -947,7 +1016,7 @@ public class ModuleDecoder(
                 val depth = readIndex(r)
                 val source = RefType(readHeapType(r), nullable = (flags and 1) != 0)
                 val target = RefType(readHeapType(r), nullable = (flags and 2) != 0)
-                BrOnCast(depth, source, target, onFailure = sub == 25)
+                BrOnCast(depth, source, target, onFailure = sub == 25 || sub == 38, descriptor = sub >= 37)
             }
             26 -> AnyConvertExtern
             27 -> ExternConvertAny
@@ -961,7 +1030,7 @@ public class ModuleDecoder(
     private fun readFcInstr(r: ByteReader, allowDataIndices: Boolean): Instr {
         val sub = readU32Int(r, "FC opcode")
         return when (sub) {
-            in 0..7 -> Numeric(sub shl 8 or 0xFC)
+            in 0..7, in 0x80..0xbb -> Numeric(sub shl 8 or 0xFC)
             8 -> {
                 val dataIndex = readDataIndex(r, allowDataIndices)
                 val memoryIndex = readIndex(r)
@@ -987,6 +1056,11 @@ public class ModuleDecoder(
             15 -> TableGrow(readIndex(r))
             16 -> TableSize(readIndex(r))
             17 -> TableFill(readIndex(r))
+            0x30, 0x31 -> {
+                val mem = readMemArg(r)
+                if (sub == 0x30) Load(0x30_FC, mem.align, mem.offset, mem.memoryIndex)
+                else Store(0x31_FC, mem.align, mem.offset, mem.memoryIndex)
+            }
             else -> WideArithmetic.fromCode(sub) ?: r.fail("invalid FC opcode $sub")
         }
     }
@@ -995,24 +1069,47 @@ public class ModuleDecoder(
         val align: Int,
         val offset: ULong,
         val memoryIndex: Int,
+        val arrayType: Int? = null,
+        val order: AtomicOrder? = null,
     )
 
-    private fun readMemArg(r: ByteReader): DecodedMemArg {
+    private fun readMemArg(
+        r: ByteReader,
+        allowArray: Boolean = false,
+        atomic: AtomicOperator? = null,
+    ): DecodedMemArg {
         val flagsOffset = r.absolutePosition
         val flags = r.readU32()
         if (flags >= 0x80u) {
             throw WasmDecodeException("malformed memory argument flags $flags", flagsOffset)
         }
-        val memoryIndex =
-            if ((flags and 0x40u) != 0u) readIndex(r) else 0
-        return DecodedMemArg(
-            align = (flags and 0x3Fu).toInt(),
-            offset = r.readU64(),
-            memoryIndex = memoryIndex,
-        )
+        val array = features.multibyteArrayAccess && flags and 0x20u != 0u
+        val ordered = features.acquireReleaseAtomics && flags and 0x10u != 0u
+        if (array && ((!allowArray && atomic == null) || flags and 0x40u != 0u ||
+                (!ordered && flags and 0x10u != 0u))) {
+            throw WasmDecodeException("malformed array memory argument flags $flags", flagsOffset)
+        }
+        if (ordered && atomic?.acceptsOrder != true) {
+            throw WasmDecodeException("unexpected memory ordering", flagsOffset)
+        }
+        val type = if (array) readIndex(r) else null
+        val memory = if (flags and 0x40u != 0u) readIndex(r) else 0
+        val order = if (ordered) readOrder(r, checkNotNull(atomic)) else null
+        val mask = (if (array) 0x0f else if (ordered) 0x2f else 0x3f).toUInt()
+        val offset = if (array) r.readU32().toULong() else r.readU64()
+        return DecodedMemArg((flags and mask).toInt(), offset, memory, type, order)
     }
 
-    private fun readSimdInstr(r: ByteReader): Simd {
+    private fun readOrder(r: ByteReader, op: AtomicOperator): AtomicOrder {
+        val offset = r.absolutePosition
+        return when (r.readByte().toInt() and 0xff) {
+            0 -> AtomicOrder.SequentiallyConsistent
+            op.acquireReleaseByte -> AtomicOrder.AcquireRelease
+            else -> throw WasmDecodeException("invalid ordering for $op", offset)
+        }
+    }
+
+    private fun readSimdInstr(r: ByteReader): Instr {
         val sub = readU32Int(r, "SIMD opcode")
         val op = SimdOperator.fromCode(sub) ?: r.fail("invalid SIMD opcode $sub")
         fun lane(): Int = r.readByte().toInt() and 0xff
@@ -1022,35 +1119,26 @@ public class ModuleDecoder(
             SimdImmediate.SHUFFLE -> Simd.Shuffle(r.readI64Le(), r.readI64Le())
             SimdImmediate.LANE -> Simd.Lane(op, lane())
             SimdImmediate.MEMORY, SimdImmediate.MEMORY_LANE -> {
-                val mem = readMemArg(r)
-                Simd.Memory(op, mem.memoryIndex, mem.align, mem.offset, if (op.laneCount == 0) -1 else lane())
+                val mem = readMemArg(r, allowArray = true)
+                val index = if (op.laneCount == 0) -1 else lane()
+                if (mem.arrayType == null) Simd.Memory(op, mem.memoryIndex, mem.align, mem.offset, index)
+                else ArrayAccess((sub shl 8) or 0xfd, mem.arrayType, mem.align, mem.offset.toUInt(), index)
             }
         }
     }
 
     private fun readThreadsInstr(r: ByteReader): Instr {
-        val op = readU32Int(r, "atomic opcode")
-        return when (op) {
-            0x03 -> {
-                val reserved = r.readByte().toInt() and 0xFF
-                if (reserved != 0) r.fail("atomic.fence reserved byte must be zero")
-                RawImmediate(0xFE, longArrayOf(op.toLong(), 0), ByteArray(0))
-            }
-            in 0x00..0x02, in 0x10..0x4E -> {
-                val memarg = readMemArg(r)
-                RawImmediate(
-                    0xFE,
-                    longArrayOf(
-                        op.toLong(),
-                        memarg.memoryIndex.toLong(),
-                        memarg.align.toLong(),
-                        memarg.offset.toLong(),
-                    ),
-                    ByteArray(0),
-                )
-            }
-            else -> r.fail("invalid atomic opcode $op")
+        val code = readU32Int(r, "atomic opcode")
+        val op = AtomicOperator.fromCode(code) ?: r.fail("invalid atomic opcode $code")
+        if (op.kind == AtomicKind.PAUSE) return Atomic(op)
+        if (op.kind == AtomicKind.FENCE) {
+            val order = readOrder(r, op)
+            if (order == AtomicOrder.SequentiallyConsistent) return Atomic(op)
+            if (!features.acquireReleaseAtomics) r.fail("atomic.fence reserved byte must be zero")
+            return Atomic(op, explicitOrder = order)
         }
+        val mem = readMemArg(r, atomic = op)
+        return Atomic(op, mem.memoryIndex, mem.align, mem.offset, mem.order, mem.arrayType)
     }
 
     private fun checkDeclaredLimit(
@@ -1071,6 +1159,7 @@ public class ModuleDecoder(
             0x7D,
             0x7C,
             0x7B,
+            0x75,
             0x74,
             0x73,
             0x72,
@@ -1083,6 +1172,7 @@ public class ModuleDecoder(
             0x6B,
             0x6A,
             0x69,
+            0x68,
             0x64,
             0x63,
         )

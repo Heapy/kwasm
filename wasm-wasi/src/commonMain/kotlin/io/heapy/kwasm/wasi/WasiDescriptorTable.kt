@@ -14,6 +14,9 @@ internal class WasiDescriptorTable(config: WasiConfig) {
         require(config.preopens.size <= maximum - STANDARD_DESCRIPTOR_COUNT) {
             "standard streams and preopens exceed maxDescriptors"
         }
+        require(config.sockets.size <= maximum - STANDARD_DESCRIPTOR_COUNT - config.preopens.size) {
+            "preopened sockets exceed maxDescriptors"
+        }
         descriptors[0] = InputDescriptor(config.standardInput)
         descriptors[1] = OutputDescriptor(config.standardOutput)
         descriptors[2] = OutputDescriptor(config.standardError)
@@ -24,6 +27,9 @@ internal class WasiDescriptorTable(config: WasiConfig) {
                 rightsBase = preopen.rightsBase,
                 rightsInheriting = preopen.rightsInheriting,
             )
+        }
+        config.sockets.forEachIndexed { index, grant ->
+            descriptors[STANDARD_DESCRIPTOR_COUNT + config.preopens.size + index] = SocketDescriptor(grant)
         }
     }
 
@@ -55,7 +61,6 @@ internal class WasiDescriptorTable(config: WasiConfig) {
     suspend fun closeAll(): Throwable? {
         var first: Throwable? = null
         for (descriptor in descriptors.values) {
-            if (descriptor !is FileDescriptor) continue
             try {
                 descriptor.close()
             } catch (failure: Throwable) {
@@ -86,6 +91,7 @@ internal class WasiDescriptorTable(config: WasiConfig) {
         if (flags and WasiFdFlags.ALL.inv() != 0) fail(WasiErrno.INVAL)
         val descriptor = this[fd]
         descriptor.requireRight(WasiRights.FD_FDSTAT_SET_FLAGS)
+        if (descriptor is SocketDescriptor && flags and WasiFdFlags.NONBLOCK.inv() != 0) fail(WasiErrno.INVAL)
         if (descriptor.flags != flags) pristine = false
         descriptor.flags = flags
         return WasiErrno.SUCCESS
@@ -150,6 +156,9 @@ internal class WasiDescriptorTable(config: WasiConfig) {
         if (descriptors.isEmpty()) {
             return emptyList()
         }
+        if (descriptors.values.any { it is SocketDescriptor }) {
+            throw SnapshotStateException("close live WASI sockets before capture")
+        }
         val resourceHooks = hooks as? WasiSnapshotResourceHooks
             ?: throw SnapshotStateException(
                 "WASI descriptor state for open descriptors " +
@@ -163,6 +172,7 @@ internal class WasiDescriptorTable(config: WasiConfig) {
             .mapNotNull { (fd, descriptor) ->
                 val key =
                     when (descriptor) {
+                        is SocketDescriptor -> throw SnapshotStateException("socket is not transferable")
                         is InputDescriptor ->
                             resourceHooks.externalizeInput(fd, descriptor.input)
                         is OutputDescriptor ->
@@ -189,7 +199,7 @@ internal class WasiDescriptorTable(config: WasiConfig) {
     }
 
     fun requirePristine() {
-        if (!pristine) {
+        if (!pristine || descriptors.values.any { it is SocketDescriptor }) {
             throw SnapshotStateException(
                 "target WASI descriptor table is not pristine; restore into a newly " +
                     "created WasiPreview1 to avoid leaking or replacing live resources",

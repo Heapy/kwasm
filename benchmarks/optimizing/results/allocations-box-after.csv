@@ -1,0 +1,8 @@
+host,case,policy,iterations,unit,calls,processes,probes,lost,median,minimum,maximum,liveGuestBytes
+native,kotlin,vm,0,objects,1,2,10,0,100696.0,100696.0,100696.0,386846
+native,kotlin,indexed,0,objects,1,2,10,0,65125.0,65125.0,65125.0,386846
+native,kotlin,aot-guard,0,objects,1,2,10,0,100696.0,100696.0,100696.0,386846
+native,kotlin,reg-inline,0,objects,1,2,10,0,69800.0,69800.0,69800.0,386846
+native,kotlin,aot-inline,0,objects,1,2,10,0,69800.0,69800.0,69800.0,386846
+native,kotlin,typed-inline,0,objects,1,2,10,0,69800.0,69800.0,69800.0,386846
+native,kotlin,typed-inline+backedge,0,objects,1,2,10,0,69800.0,69800.0,69800.0,386846

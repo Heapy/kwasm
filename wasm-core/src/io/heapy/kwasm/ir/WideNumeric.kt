@@ -94,19 +94,21 @@ internal fun pureWideNumeric(opcode: Int, a: Long, b: Long): Long = when (opcode
     0xC2 -> a.toByte().toLong()
     0xC3 -> a.toShort().toLong()
     0xC4 -> a.toInt().toLong()
-    else -> saturatingConversion(opcode, a)
+    else -> if (opcode and 255 == 0xfc) extendedNumeric(opcode, a, b)
+        else error("invalid pure numeric opcode 0x${opcode.toString(16)}")
 }
 
 // Keep the main dispatch dense. FC-prefixed opcodes are spaced 256 values apart.
-private fun saturatingConversion(opcode: Int, a: Long): Long = when (opcode) {
-    0x00_FC -> truncSatF32ToI32S(a.f32).toLong()
-    0x01_FC -> truncSatF32ToI32U(a.f32).toLong()
-    0x02_FC -> truncSatF64ToI32S(a.f64).toLong()
-    0x03_FC -> truncSatF64ToI32U(a.f64).toLong()
-    0x04_FC -> truncSatF32ToI64S(a.f32)
-    0x05_FC -> truncSatF32ToI64U(a.f32)
-    0x06_FC -> truncSatF64ToI64S(a.f64)
-    0x07_FC -> truncSatF64ToI64U(a.f64)
+private fun extendedNumeric(opcode: Int, a: Long, b: Long): Long = when (opcode ushr 8) {
+    0 -> truncSatF32ToI32S(a.f32).toLong()
+    1 -> truncSatF32ToI32U(a.f32).toLong()
+    2 -> truncSatF64ToI32S(a.f64).toLong()
+    3 -> truncSatF64ToI32U(a.f64).toLong()
+    4 -> truncSatF32ToI64S(a.f32)
+    5 -> truncSatF32ToI64U(a.f32)
+    6 -> truncSatF64ToI64S(a.f64)
+    7 -> truncSatF64ToI64U(a.f64)
+    in 0x80..0xbb -> directedNumeric((opcode ushr 8) - 0x80, a, b)
     else -> error("invalid pure numeric opcode 0x${opcode.toString(16)}")
 }
 

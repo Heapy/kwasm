@@ -1,7 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.I32Fixtures.instance
-import io.heapy.kwasm.MemoryInstance.Companion.PAGE_SIZE
+import io.heapy.kwasm.binary.MemoryType.Companion.DEFAULT_PAGE_SIZE as PAGE_SIZE
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.DataMode
 import io.heapy.kwasm.binary.DataSegment
@@ -33,7 +33,7 @@ class LargeMemoryTest {
     @Test
     fun signedIntAndUnsignedIntBoundariesKeepAllAddressBits() {
         val memory = MemoryInstance(large)
-        assertEquals(0L, memory.capacityPages)
+        assertEquals(0L, memory.capacityBytes)
         assertFailsWith<IllegalStateException> { memory.borrowBytes() }
         val host = ByteArray(22) { (it * 127 + 11).toByte() }
         for (edge in listOf(two, four)) {
@@ -53,7 +53,7 @@ class LargeMemoryTest {
                 assertContentEquals(byteArrayOf(0) + host.copyOfRange(4, 20) + byteArrayOf(0), result)
             }
         }
-        assertEquals(4L, memory.capacityPages)
+        assertEquals(4L * 65_536, memory.capacityBytes)
         val end = memory.byteSize
         memory.storeByte(end - 1, 77)
         memory.fill(end, 0, 0)
@@ -97,7 +97,7 @@ class LargeMemoryTest {
         val module = validatedModule {
             memories += Memory(MemoryType(Limits(1uL, null, indexType = IndexType.I64)))
         }
-        val config = StoreConfig(limits = ExecutionLimits(maxMemoryPages = 65_538))
+        val config = StoreConfig(limits = ExecutionLimits(maxMemoryBytes = 65_538L * PAGE_SIZE))
         val guest = instance(module, config)
         val memory = guest.memories.single()
         val borrow = memory.borrowBytes()
@@ -111,12 +111,12 @@ class LargeMemoryTest {
         assertEquals(-1L, memory.grow(1))
         assertEquals(-1L, sibling.memories.single().grow(1))
         assertEquals(65_537L, memory.grow(0))
-        assertEquals(65_538L, guest.store.storageStats().memoryPages)
-        assertEquals(2L, guest.store.storageStats().memoryCapacityPages)
+        assertEquals(65_538L * 65_536, guest.store.storageStats().memoryBytes)
+        assertEquals(2L * 65_536, guest.store.storageStats().memoryCapacityBytes)
         memory.fill(0, memory.byteSize, -1)
-        assertEquals(1L, guest.store.storageStats().memoryCapacityPages)
+        assertEquals(1L * 65_536, guest.store.storageStats().memoryCapacityBytes)
         memory.storeByte(four, 5)
-        assertEquals(2L, guest.store.storageStats().memoryCapacityPages)
+        assertEquals(2L * 65_536, guest.store.storageStats().memoryCapacityBytes)
         assertEquals(5, memory.loadByte(four))
         assertEquals(255, memory.loadByte(31))
     }
@@ -128,7 +128,7 @@ class LargeMemoryTest {
         repeat(1_100) { i -> memory.storeI32(base + i * PAGE_SIZE, i + 1) }
         repeat(1_100) { i -> assertEquals(i + 1, memory.loadI32(base + i * PAGE_SIZE)) }
         memory.fill(base + PAGE_SIZE, 1_098L * PAGE_SIZE, 7)
-        assertEquals(2L, memory.capacityPages)
+        assertEquals(2L * 65_536, memory.capacityBytes)
         assertEquals(1, memory.loadI32(base))
         assertEquals(1_100, memory.loadI32(two - PAGE_SIZE))
         repeat(1_098) { i -> assertEquals(0x0707_0707, memory.loadI32(base + (i + 1) * PAGE_SIZE)) }
@@ -136,7 +136,7 @@ class LargeMemoryTest {
 
     @Test
     fun extremeSizesNeverWrapTheEndOrTheStoreBudget() {
-        val pages = MemoryInstance.MAX_PAGES
+        val pages = Long.MAX_VALUE / PAGE_SIZE
         val memory = MemoryInstance(MemoryType(Limits(pages.toULong(), null, indexType = IndexType.I64)))
         assertEquals(pages * PAGE_SIZE, memory.byteSize)
         assertEquals(-1L, memory.grow(1))

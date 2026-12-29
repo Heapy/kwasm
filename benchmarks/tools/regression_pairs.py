@@ -1,20 +1,60 @@
 """Repeat the main regression checks against two already-built checkouts on Apple silicon."""
 
 import argparse
+import csv
 import json
 import math
 import os
 from pathlib import Path
+import shutil
 import statistics
 import subprocess
+import sys
+import time
 
 from performance_gate import REQUIRED_SUFFIXES
 from register_study import interval
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "module-study"))
+from process_receipts import artifact_hash, bind, launch_load
 
 WORKLOADS = [s.split(".")[-1] for s in REQUIRED_SUFFIXES] + [
     "localTransferCheckpointEnabled", "firstInvokeCheckpointEnabled",
 ]
 ORDERS = ("AB", "BA", "BA", "AB")
+CLASSPATH = "benchmarks/build/benchmarks/jvm-classpath.txt"
+BINARY = "benchmarks/build/benchmarks/macosArm64/classes/macosArm64Benchmark.kexe"
+
+
+def schedule(args):
+    return dict(cases=args.cases, hosts=args.hosts, orders=list(ORDERS) * args.blocks)
+
+
+def bind_inputs(args, settings):
+    identity = schedule(args)
+    files = [Path(__file__).resolve(), args.coremark.resolve(strict=True)]
+    identity["export"] = os.environ.get("KWASM_COREMARK_EXPORT", "run")
+    if "jvm" in args.hosts:
+        files.append(Path(shutil.which(args.java)).resolve())
+    for arm, checkout in (("A", args.before.resolve()), ("B", args.after.resolve())):
+        identity[arm] = str(checkout)
+        if "native" in args.hosts:
+            files.append(checkout / BINARY)
+        if "jvm" in args.hosts:
+            cp = checkout / CLASSPATH
+            files.append(cp)
+            # Gradle includes optional resource paths. A missing entry that
+            # becomes present on resume also changes the measured classpath.
+            files.extend(Path(e) for e in cp.read_text().strip().split(os.pathsep))
+    hashes = {}
+    for file in dict.fromkeys(files):
+        if not file.exists():
+            hashes[str(file)] = None
+        elif file.is_dir() and not any(p.is_file() for p in file.rglob("*")):
+            hashes[str(file)] = "empty"
+        else:
+            hashes[str(file)] = artifact_hash(file)
+    bind(settings, dict(identity, artifacts=hashes), args.resume)
 
 
 def run(folder, command):
@@ -24,7 +64,7 @@ def run(folder, command):
 
 def jvm(folder, args, checkout, name):
     out = folder / "result.json"
-    cp = (checkout / "benchmarks/build/benchmarks/jvm-classpath.txt").read_text().strip()
+    cp = (checkout / CLASSPATH).read_text().strip()
     run(folder, [
         args.java, "-Xbatch", "-Xmx1g", "-cp", cp, "org.openjdk.jmh.Main", rf".*\.{name}$",
         "-wi", "3", "-i", "5", "-w", "500ms", "-r", "500ms", "-bm", "avgt", "-tu", "ms",
@@ -65,7 +105,7 @@ advanced:nativeFork=perBenchmark
 advanced:nativeGCAfterIteration=true
 reportFile:{folder / 'result.json'}
 """)
-    binary = checkout / "benchmarks/build/benchmarks/macosArm64/classes/macosArm64Benchmark.kexe"
+    binary = checkout / BINARY
     desc = folder / "desc"
     desc.mkdir()
     index = folder / "index.txt"
@@ -88,19 +128,49 @@ def read_native(folder, name):
     return list(map(float, raw.read_text().split(",")))
 
 
+def check_prefix(args):
+    # A missing receipt followed by a completed trial cannot be filled in the original order.
+    missing = False
+    for host in args.hosts:
+        for name in args.cases:
+            for pair, order in enumerate(ORDERS * args.blocks):
+                for arm in order:
+                    path = args.output / arm / f"{host}-{name}-{pair}.sha256"
+                    if not path.is_file():
+                        missing = True
+                    elif missing:
+                        raise ValueError(f"{path}: completed trials must form a prefix of the launch order")
+
+
 def trial(args, host, name, pair, arm):
     folder = args.output / arm / f"{host}-{name}-{pair}"
-    if not args.report:
+    receipt = folder.with_suffix(".sha256")
+    info = folder / "timing.json"
+    launch = not args.report and not receipt.exists()
+    if launch:
+        if folder.exists():
+            folder.rename(folder.with_name(f"{folder.name}.incomplete-{time.time_ns()}"))
         folder.mkdir(parents=True)
         checkout = args.before if arm == "A" else args.after
+        load = launch_load()
+        started = time.time_ns()
+        begin = time.monotonic_ns()
         (jvm if host == "jvm" else native)(folder, args, checkout, name)
+        elapsed = time.monotonic_ns() - begin
+        info.write_text(json.dumps(dict(startedNs=started, elapsedNs=elapsed, load=load), allow_nan=False))
+    elif args.bound and (not receipt.exists() or receipt.read_text() != artifact_hash(folder)):
+        raise ValueError(f"{folder}: missing or changed process evidence")
     samples = (read_jvm if host == "jvm" else read_native)(folder, name)
     if len(samples) != 5 or not all(v > 0 and math.isfinite(v) for v in samples):
         raise ValueError(f"{folder}: incomplete measurement")
     score = statistics.mean(samples)
-    if not args.report:
+    if launch:
+        pending = receipt.with_suffix(".tmp")
+        pending.write_text(artifact_hash(folder))
+        pending.replace(receipt)
         print(host, name, pair, arm, score, flush=True)
-    return score
+    # Archived runs may predate timing records. Keep them usable for offline reports.
+    return score, samples, json.loads(info.read_bytes()) if info.is_file() else None
 
 
 def main():
@@ -113,35 +183,78 @@ def main():
     parser.add_argument("--cases", nargs="+", choices=WORKLOADS, default=WORKLOADS)
     parser.add_argument("--hosts", nargs="+", choices=("native", "jvm"), default=("native", "jvm"))
     parser.add_argument("--blocks", type=int, choices=range(1, 5), default=1, help="blocks of four pairs")
-    parser.add_argument("--report", action="store_true", help="rebuild summary from existing complete trials")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--report", action="store_true", help="rebuild summary from existing complete trials")
+    mode.add_argument("--resume", action="store_true", help="reuse verified processes of the same builds and schedule")
+    parser.add_argument("--label", help="series label in the CSV reports, defaults to the output directory name")
     args = parser.parse_args()
     args.output = args.output.resolve()
     if any(len(set(values)) != len(values) for values in (args.cases, args.hosts)):
         parser.error("specify unique cases and hosts")
+    settings = args.output / "settings.json"
+    args.bound = settings.exists() or not args.report
+    if args.report and args.bound:
+        saved = json.loads(settings.read_text())
+        if any(saved[k] != value for k, value in schedule(args).items()):
+            parser.error("report must match the measured hosts, cases and order")
     if not args.report:
+        if args.output.exists() and not (args.resume and settings.is_file()):
+            parser.error("use a fresh directory or --resume a bound comparison")
         if not (args.before and args.after and args.coremark):
             parser.error("supply both checkouts and the pinned CoreMark module")
         if args.before.resolve() == args.after.resolve():
             parser.error("two different builds are required")
-        paths = {"jvm": "jvm-classpath.txt", "native": "macosArm64/classes/macosArm64Benchmark.kexe"}
+        paths = {"jvm": CLASSPATH, "native": BINARY}
         for checkout in (args.before, args.after):
             for host in args.hosts:
-                path = checkout / "benchmarks/build/benchmarks" / paths[host]
+                path = checkout / paths[host]
                 if not path.is_file():
                     parser.error(f"missing {path}")
         os.environ["KWASM_COREMARK_WASM"] = str(args.coremark.resolve(strict=True))
-        args.output.mkdir(parents=True)
-    summary = {}
+        if "jvm" in args.hosts and not shutil.which(args.java):
+            parser.error("supply a Java executable")
+        args.output.mkdir(parents=True, exist_ok=args.resume)
+        bind_inputs(args, settings)
+        if args.resume:
+            check_prefix(args)
+    summary, raw, rows, launches = {}, [], [], []
+    previous_start = 0
+    label = args.label or args.output.name
     for host in args.hosts:
         for name in args.cases:
             a, b = [], []
             for pair, order in enumerate(ORDERS * args.blocks):
-                for arm in order:
-                    (a if arm == "A" else b).append(trial(args, host, name, pair, arm))
-            summary[f"{host}/{name}"] = dict(
+                for pos, arm in enumerate(order):
+                    score, samples, timing = trial(args, host, name, pair, arm)
+                    (a if arm == "A" else b).append(score)
+                    if timing is not None:
+                        started = timing["startedNs"]
+                        if started <= previous_start or timing["elapsedNs"] <= 0:
+                            raise ValueError("invalid or out-of-order regression process")
+                        previous_start = started
+                        launches.append([label, host, name, pair, pos, arm, started,
+                                         timing["elapsedNs"], timing["load"], *samples])
+                raw.append([label, host, name, pair, order, a[-1], b[-1]])
+            stats = dict(
                 medians=[statistics.median(series) for series in (a, b)],
                 percent=interval([math.log(y / x) for x, y in zip(a, b)]),
             )
+            summary[f"{host}/{name}"] = stats
+            rows.append([label, host, name, len(a), *(format(x, ".9g") for x in stats["medians"]),
+                         *(round(x, 3) for x in stats["percent"])])
+    if launches and len(launches) != 2 * len(raw):
+        raise ValueError("incomplete launch records")
+    for file, header, records in [
+        ("launches", "run host case pair position arm startedNs elapsedNs load ms1 ms2 ms3 ms4 ms5", launches),
+        ("pairs", "run host case pair order beforeMs afterMs", raw),
+        ("summary", "run host case pairs beforeMs afterMs pct low high", rows),
+    ]:
+        if not records:
+            continue
+        with (args.output / (file + ".csv")).open("w", newline="") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(header.split())
+            writer.writerows(records)
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 

@@ -1,1 +1,1 @@
-(component (type $t (future)) (core func (canon future.cancel-read $t async)))
+(component (type $t (future)) (core func (canon stream.cancel-read $t async)))

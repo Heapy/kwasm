@@ -1525,5 +1525,36 @@
     },
     "imports": [],
     "name": "two-runs.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.3",
+    "expect": {
+      "exit_code": 7,
+      "root": "fs-tests.dir",
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "013b4796547cda71585fe3bcdcd36b7134092d406bdbe64cf3084e80776134b7",
+    "imports": [
+      "wasi:cli/exit@0.3.3",
+      "wasi:filesystem/preopens@0.3.3",
+      "wasi:filesystem/types@0.3.3",
+      "wasi:http/types@0.3.3"
+    ],
+    "name": "consume-p3.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.3.3",
+    "expect": {
+      "exit_code": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "703c34542dbcba52fbbeb8a1382752333822df58208c577207223b19cbdc87ff",
+    "imports": [
+      "wasi:sockets/ip-name-lookup@0.3.3",
+      "wasi:sockets/types@0.3.3"
+    ],
+    "name": "sockets-p3.wasm"
   }
 ]

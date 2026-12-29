@@ -32,8 +32,8 @@ class CanonicalTest {
             ComponentRecord("small" to -1, "big" to Long.MIN_VALUE), setOf("n0", "n31"), listOf(-17, 200),
             linkedMapOf(5 to "☕", 255 to ""), ComponentVariant("some", false), 0x10ffff, "b",
         )
-        assertEquals(16, record.layout.size)
-        assertContentEquals(intArrayOf(0, 8), record.layout.offsets)
+        assertEquals(16, record.layout(Pointer.P32).size)
+        assertContentEquals(intArrayOf(0, 8), record.layout(Pointer.P32).offsets)
         assertEquals(value, lift(tuple, lower(tuple, value, 16), 16))
         assertEquals(value, lift(tuple, lower(tuple, value, 1), 1))
         assertEquals(emptyList(), lower(tuple, value, 1, out = 128))
@@ -49,7 +49,7 @@ class CanonicalTest {
     fun variantSlotsJoinRawBitsAndZeroUnusedLanes() = exercise {
         val a = Wire(Kind.TUPLE, listOf(Wire(Kind.F32), Wire(Kind.S32)))
         val t = Wire(Kind.VARIANT, listOf(a, Wire(Kind.F64), Wire.unit), listOf("a", "b", "c"))
-        assertEquals(listOf(ValType.I32, ValType.I64, ValType.I32), t.layout.flat)
+        assertEquals(listOf(ValType.I32, ValType.I64, ValType.I32), t.layout(Pointer.P32).flat)
         val v = ComponentVariant("a", listOf(-0.25f, -7))
         val flat = lower(t, v, 16)
         assertEquals(Value.I64((-0.25f).toBits().toUInt().toLong()), flat[1])

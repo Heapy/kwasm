@@ -4,6 +4,7 @@ package io.heapy.kwasm.binary
 internal fun numericOperator(opcode: Int): Instr.Numeric? = when {
     opcode in 0x45..0xC4 -> scalarOperators[opcode - 0x45]
     opcode in 0xFC..0x07FC && opcode and 0xFF == 0xFC -> saturatingConversions[opcode ushr 8]
+    opcode in 0x80_FC..0xbb_FC && opcode and 0xFF == 0xFC -> roundingOperators[(opcode ushr 8) - 0x80]
     else -> null
 }
 
@@ -60,4 +61,15 @@ private val saturatingConversions = Array(8) { sub ->
     val input = if (sub and 2 == 0) ValType.F32 else ValType.F64
     val result = if (sub < 4) ValType.I32 else ValType.I64
     Instr.Numeric((sub shl 8) or 0xFC, input, 1, result, mayTrap = false)
+}
+
+// ceil, floor and trunc use the same twenty signatures as their nearest-even variants.
+private val roundingOperators = Array(60) { index ->
+    val base = when (val operation = index % 20) {
+        in 0..4 -> 0x91 + operation
+        in 5..9 -> 0x9f + operation - 5
+        else -> 0xb2 + operation - 10
+    }
+    val op = scalarOperators[base - 0x45]
+    Instr.Numeric(((index + 0x80) shl 8) or 0xFC, op.input, op.arity, op.result, mayTrap = false)
 }

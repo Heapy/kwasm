@@ -118,8 +118,8 @@ private fun ScalarGraph.removeDeadWrites() {
                 if (op != ScalarOp.JUMP) live[row.left] = true
                 if (predicate && row.operation and ScalarOp.IMMEDIATE == 0) live[row.right] = true
             }
-            row.target != null || op == ScalarOp.TABLE || op == ScalarOp.CALL || op == ScalarOp.RESUME ||
-                op == ScalarOp.LOAD || op == ScalarOp.STORE || op == ScalarOp.CHECKED -> {
+            row.target != null || op == ScalarOp.TABLE || op == ScalarOp.CALL || op == ScalarOp.INVOKE || op == ScalarOp.RESUME ||
+                op == ScalarOp.LOAD || op == ScalarOp.STORE || op == ScalarOp.CHECKED || op == ScalarOp.REFERENCE -> {
                 if (op == ScalarOp.LOAD) {
                     val address = row.left ushr 8
                     if (address == dest || consumed(address)) row.lastReads = 1
@@ -277,7 +277,8 @@ private class ScalarSsa(
             ScalarOp.MOVE -> {
                 val value = values[row.left]
                 if (row.entry == null && dest < locals && row.left >= locals && value == index &&
-                    rows[index - 1].destination == row.left && rows[index - 1].opcode != ScalarOp.CALL
+                    rows[index - 1].destination == row.left && rows[index - 1].opcode != ScalarOp.CALL &&
+                    rows[index - 1].opcode != ScalarOp.REFERENCE
                 ) {
                     // A tee can use the assigned local directly, including in an exit map.
                     rows[index - 1].destination = dest
@@ -363,6 +364,19 @@ private class ScalarSsa(
                 if (dest != 0 && row.operation and ScalarOp.IMMEDIATE == 0) row.right = register(row.right)
             }
             ScalarOp.IF_TRUE, ScalarOp.IF_FALSE, ScalarOp.TABLE -> row.left = register(row.left)
+            ScalarOp.REFERENCE -> {
+                // Keep pre-read aliases for an unpaid guard failure. Never common
+                // two reads solely because their receiver and field match.
+                snapshot(row)
+                bind(dest, result)
+            }
+            ScalarOp.INVOKE -> {
+                // Materialize the entire frame. Results are distinct opaque definitions
+                // outside both the defining-row and block-argument namespaces.
+                finish(row.height)
+                val first = -1 - (rows.size + index + 1) * values.size
+                for (i in 0 until row.right) bind(dest + i, first - i)
+            }
             ScalarOp.CALL -> {
                 // All arguments must be in consecutive registers, including on a slow exit.
                 if (mixed && row.height > 0) row.recovery = layout(row.height)

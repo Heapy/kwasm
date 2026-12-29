@@ -1,7 +1,10 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ControlKind
+import io.heapy.kwasm.binary.FuncType
+import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.functionTypeMatches
+import io.heapy.kwasm.ir.IndexedAccess
 import io.heapy.kwasm.ir.InlinePlan
 import io.heapy.kwasm.ir.IrInstruction
 
@@ -59,6 +62,8 @@ private fun Instance.pushGuestCall(
     val results = type.results.size
     val declared = function.locals.size
     val stack = store.stack
+    val counters = store.controller.signals.counters
+    if (arguments == null) counters?.regions?.call(stack.frames.last(), this, functionIndex)
     val base = if (tail) {
         stack.releaseLastFrame()
     } else {
@@ -66,14 +71,42 @@ private fun Instance.pushGuestCall(
     }
 
     stack.ensureCallCapacity(parameters, declared)
-    val plan = store.code.planFor(function.body, module)
-    if (arguments == null && !tail) {
+    val plan = store.code.planFor(function.body, module, functionIndex)
+    if (counters != null) counters.select(function.body, plan).entries++
+    if (arguments == null && !tail && store.compiled?.covers(module, functionIndex) != true) {
         val short = plan.inlinePlan
-        if (short != null && results == short.results && tryInlineCall(short, base, parameters, declared)) return
+        if (short != null && results == short.results && tryInlineCall(short, base, parameters, declared)) {
+            counters?.regions?.direct(this, functionIndex, function.body, short.cost,
+                if (short is IndexedAccess) short.tier else RegionTier.Inline)
+            return
+        }
+        if (counters?.regions != null && short is IndexedAccess) {
+            counters.regions.direct(this, functionIndex, function.body, null, short.tier)
+        }
         val program = plan.registers
-        if (program != null && program.tryDirectCall(this, base)) return
+        if (program != null && program.tryDirectCall(this, base, functionIndex, function.body)) return
     }
 
+    appendGuestFrame(functionIndex, function, type, plan, base, tail, arguments)
+}
+
+/** A paid call needs an actual frame on deoptimization. Never dispatch or inline it again. */
+internal fun Instance.restoreGuestCall(functionIndex: Int) {
+    val index = functionIndex - module.importedFunctionCount
+    val function = module.localFunctions[index]
+    val type = module.localFunctions.type(index)
+    val base = store.stack.values.size - type.params.size
+    val plan = store.code.planFor(function.body, module, functionIndex)
+    appendGuestFrame(functionIndex, function, type, plan, base, false, null)
+}
+
+private fun Instance.appendGuestFrame(
+    functionIndex: Int, function: Function, type: FuncType, plan: BodyPlan, base: Int, tail: Boolean, arguments: List<Value>?,
+) {
+    val parameters = type.params.size
+    val results = type.results.size
+    val declared = function.locals.size
+    val stack = store.stack
     val localsBase = stack.locals.size
     if (arguments == null) {
         stack.values.moveTopTo(stack.locals, parameters)
@@ -119,6 +152,7 @@ private fun Instance.tryInlineCall(read: InlinePlan, base: Int, parameters: Int,
     if (checked && meter.remaining <= cost) return false
     val values = store.stack.values
     when (read) {
+        is IndexedAccess -> return tryIndexedAccess(read, base, checked)
         is InlinePlan.Argument -> {
             if (read.index >= parameters) return false
             if (read.index != 0) values.copyTo(base + read.index, values, base)
@@ -168,6 +202,15 @@ private fun Instance.tryInlineCall(read: InlinePlan, base: Int, parameters: Int,
                 meter.arrive(beforeInstruction = false)
                 meter.renew()
                 cost -= through
+            }
+            if (through != 0) {
+                // Only a successful guard replaces both calls. A miss dispatches them normally.
+                val counters = store.controller.signals.counters
+                if (counters != null) {
+                    val imports = module.importedFunctionCount
+                    counters.select(module.localFunctions[read.testGetter - imports].body).entries++
+                    counters.select(module.localFunctions[read.valueGetter - imports].body).entries++
+                }
             }
             values.dropLast(1)
             struct.pushTo(read.index, values, read.signed)

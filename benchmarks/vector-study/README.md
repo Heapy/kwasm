@@ -1,15 +1,14 @@
 # Vector kernel study
 
-Keep the common Kotlin VM as the default. For repeated mixing, the
-precompiled platform operations are the useful candidates. On Apple
-silicon, the generated code did not establish an advantage over either
-the JVM Vector API or the precompiled NEON kernel. The fixed compilation
-cost matters for a CLI or a newly loaded plugin.
+The [whole-loop study](LOOPS.md) compares dispatch, pinning and platform
+kernels, including the cost of profiling. Keep the common VM as the default.
+Repeated SIMD mixing benefits from a single precompiled loop. Check the
+workload's coverage and startup cost before installing a compiler.
 
-This experiment is isolated behind `-Pkwasm.vectorStudy=true`.
-The default build includes no dependency on the JDK incubator module,
-ASM, platform intrinsics or a host compiler. Android keeps the ordinary
-Kotlin execution path.
+For a host, use the [optional library](../../wasm-core/EXECUTION.md#optional-vector-kernels)
+with `-Pkwasm.vector=true`. The study flag `-Pkwasm.vectorStudy=true`
+includes the library and adds the measurement harness and experimental
+ASM and Clang generators. Android keeps the portable Kotlin path.
 
 ## What changes between runs
 
@@ -17,30 +16,40 @@ The [audio guest](../fixtures/audio/Audio.kt) adds two streams of 8,192
 signed samples with 32-bit wraparound. It is the same 90-byte SIMD module
 in every mode. All modes use the same validated SSA and register schedule C.
 The [optional lowering](../../wasm-core/EXECUTION.md#optional-vector-kernels)
-changes only a region with two full-width loads at a common base, one
-integer operation and a full store.
+can replace a single arithmetic expression or its enclosing counted loop.
+The copy and fill controls use the same induction step and sample count.
 
 | Mode | Implementation |
 |---|---|
 | `vm` | Portable VM with load fusion enabled |
+| `profile` | Same VM with function, backedge, rejection and exit counters |
+| `loop-kotlin` | One guarded Kotlin loop over all eligible vectors |
+| `loop-vector` | JVM Vector API loop with the same backedge polls |
+| `repin-*` | Native Kotlin loop with one pin and one C operation per vector |
+| `pinned-*` | Native Kotlin loop with one pin per region and one C operation per vector |
+| `loop-neon`, `loop-sse2`, `loop-sse41`, `loop-avx2` | One pinned C loop per unmetered region. Metered arithmetic uses the Kotlin fuel ledger and one pin. |
 | `scalar` | One guarded kernel invocation, four Kotlin lane operations. Controls for the change in dispatch and bounds checks. |
 | `vector` | [JDK 17 Vector API](https://docs.oracle.com/en/java/javase/17/docs/api/jdk.incubator.vector/jdk/incubator/vector/IntVector.html) with `SPECIES_128` and little-endian byte arrays |
-| JVM `generated` | [ASM](src/jvmMain/kotlin/io/heapy/kwasm/study/Backend.jvm.kt) emits a hidden class per expression with constant offsets and a direct call to [one operation](src/jvmMain/java/io/heapy/kwasm/study/VectorOps.java) |
+| JVM `generated` | [ASM](src/jvmMain/kotlin/io/heapy/kwasm/study/Backend.jvm.kt) emits a hidden class per expression with constant offsets and a direct call to [one operation](../../wasm-vector/src/jvmMain/java/io/heapy/kwasm/vector/VectorOps.java) |
 | `neon` | AOT ARM64 NEON on macOS, Linux and iOS |
-| `sse2`, `sse41`, `avx2` | AOT x86-64 [intrinsics](src/nativeInterop/cinterop/kernels.h), selected only when supported. SSE2 combines even and odd unsigned products into four low words. SSE4.1 and AVX2 use packed low multiplication. All use 128 bits. |
+| `sse2`, `sse41`, `avx2` | AOT x86-64 [intrinsics](../../wasm-vector/src/nativeInterop/cinterop/kwasm_vector.h), selected only when supported. SSE2 combines even and odd unsigned products into four low words. SSE4.1 and AVX2 use packed low multiplication. All use 128 bits. |
 | Native `generated` | A desktop [Clang prototype](src/nativeInterop/cinterop/compile.h) compiles a fixed vector expression into a temporary shared library. `dlopen` loads it and the compiler cache owns the handle. |
 
-Only `i32x4.add`, `i32x4.sub` and `i32x4.mul` are eligible. Arithmetic
-wraps in each lane. Both reads complete before the write, including for
-overlapping unaligned vectors. Operations such as `swizzle` and `i64x2.mul`
+Arithmetic kernels support `i32x4.add`, `i32x4.sub` and `i32x4.mul` with
+lane wraparound. Copy and constant fill use 128-bit `LongVector` transfers
+on JVM and the same C loop across Native ISAs. Metered Native transfers
+use the portable Kotlin leaf. Each iteration completes all reads before
+its write, including for overlapping unaligned vectors.
+Operations such as `swizzle` and `i64x2.mul`
 stay in the common VM. No tier changes Relaxed SIMD or the snapshot profile.
 
 One [thread-confined compiler](src/commonMain/kotlin/io/heapy/kwasm/study/Backend.kt)
-caches up to 32 shapes keyed by operation and displacements. Code can be
+caches up to 32 shapes keyed by operation, displacements and fill bits. Code can be
 shared by multiple stores. Stop all stores before closing the compiler.
-The VM owns the PC, frame, fuel, backedge poll and guest memory bounds.
-The leaf receives a fresh array and base and holds a Native pin for one
-call. All values live across that call stay in VM slots. A vector takes
+The VM owns the PC, frame, fuel and guest memory bounds. A loop polls
+between vectors and returns the first unprocessed base. The leaf receives
+the current array and base and holds a Native guest pin for one call. All
+values live across that call stay in VM slots. A vector takes
 four 32-bit banks, 16 bytes in total. Clang and HotSpot own physical FP
 and vector register aliasing and any machine spills. No vector or function
 pointer crosses a suspension boundary.
@@ -52,7 +61,7 @@ ordinary loader on desktop Linux and macOS. It does not evaluate a hardened
 [Apple JIT deployment](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon).
 [iOS](https://support.apple.com/guide/security/sec15bfe098e/web) excludes the compiler and loader implementation at build time.
 
-## Apple silicon results
+## Earlier single-operation results on Apple silicon
 
 [Runtime and study revision](https://github.com/Heapy/kwasm/commit/f5d1d7d),
 M4 Max, macOS 27.2.1, Corretto 17.0.21.1 with `-Xbatch` and Kotlin 2.5.0
@@ -97,7 +106,7 @@ plus one binding budgeted at 48 bytes. The mixer has no side exits. No
 eligible kernel occurred in the 482 SIMD modules scanned from the official
 `module` commands. This workload cannot establish a general application win.
 
-## Cross-platform checks
+## Earlier cross-platform checks
 
 The [Linux x64 job](https://github.com/Heapy/kwasm/actions/runs/50649262592/job/156286865422)
 ran five checked tests on each runtime and eight rounds per mode on
@@ -188,8 +197,8 @@ side exits. All 70 managed allocation probes reported 0 / 0 / 0.
   exercise live vectors, raw FP values, pause, cancellation and reentry.
   At every fuel prefix the test compares snapshot bytes with the ordinary VM
   and resumes the image with no compiler or cached plan.
-- A separate instrumented invocation verified 2,048 leaf calls, one register
-  entry and zero exits. Per trial, 11,265 invocations entered the register
+- In the single-operation experiment a separate probe verified 2,048 leaf
+  calls, one register entry and zero exits. Per trial, 11,265 invocations entered the register
   VM and none exited early. A second store reused the one compiled shape
   and checked its own output. All 8,192 samples are checked after the first
   call and every warm interval.
@@ -198,8 +207,9 @@ side exits. All 70 managed allocation probes reported 0 / 0 / 0.
   `add.4s v16, v17, v16`. The [Native check](assembly.sh) found `add.4s`,
   `sub.4s` and `mul.4s` in the release executable. The Clang add template
   compiled to two vector loads, a packed add and one vector store.
-- Allocation probes warm each leaf for 500,000 calls and take the minimum
-  of three readings at 0, 100,000 and 1,000,000 calls. The JVM uses per-thread
+- Allocation probes warm each leaf for 500,000 vectors and take the minimum
+  of three readings at 0, 100,000 and 1,000,000 vectors. Loop probes group
+  up to 2,048 vectors per call. The JVM uses per-thread
   allocated bytes. Native measures heap growth between consecutive collections,
   checking the epoch and rejecting intervening collections. Both reported
   0 / 0 / 0 in all modes tested locally. A retained 64 KiB array registered
@@ -217,19 +227,37 @@ simulator add `:vector-study:iosSimulatorArm64Test` on Apple silicon.
 ```bash
 study=benchmarks/vector-study
 ./gradlew -Pkwasm.vectorStudy=true -Pkwasm.validatedStackChecks=true \
+  :vector:jvmTest :vector:macosArm64Test \
   :vector-study:jvmTest :vector-study:macosArm64Test
 ./gradlew -Pkwasm.vectorStudy=true -Pkwasm.validatedStackChecks=false \
   :vector-study:stageJvm :vector-study:linkReleaseExecutableMacosArm64
 native="$study/build/bin/macosArm64/releaseExecutable/vector-study.kexe"
 bash "$study/assembly.sh" "$native"
 python3 "$study/hotspot.py" --java "$JAVA_HOME/bin/java"
-python3 "$study/study.py" build/vector-results --rounds 12 --java "$JAVA_HOME/bin/java" --native "$native"
+python3 "$study/study.py" build/vector-results --rounds 12 --count 4096 \
+  --startup 2 4 8 32 128 512 1024 2048 --java "$JAVA_HOME/bin/java" --native "$native"
+for op in sub mul copy fill; do
+  python3 "$study/study.py" "build/vector-$op" --operation "$op" \
+    --rounds 12 --count 4096 --java "$JAVA_HOME/bin/java" --native "$native"
+done
 ```
 
 Each round launches fresh processes in a rotating order reversed on the
 following round. Each process runs one cold call, four warmups and seven
-measured intervals of 1,024 calls. Tables report medians across the 12
-processes per mode, using the median of measured intervals in each process.
+measured intervals. The [loop study](LOOPS.md) uses 4,096 calls per
+interval and 12 processes per mode. The additional operations compare
+the default VM, portable loop and platform loops. Every timing and
+counter pass must report the same module hash for a given operation.
+After timing, each process measures the first call in a second store
+using the same module and compiler. A compiled shape must be reused.
+The earlier single-operation study used 1,024 calls. Each process
+contributes the median of its measured intervals.
+The optional `--startup` series measure total backend setup and invocation
+time over each requested number of calls, including the first, without
+discarding any warmup. Each series starts a fresh process.
+For the [long JVM series](LOOP-DATA.md#mixer-startup), repeat with
+a new output directory, omit `--native "$native"` and use
+`--startup 4096 8192 16384 32768 65536 131072`.
 Intervals use a two-sided Student t calculation on log ratios paired by
 round. The [driver](study.py) saves process logs, raw intervals, probes and
 summaries per target.

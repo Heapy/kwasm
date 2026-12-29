@@ -98,7 +98,7 @@ private fun CoreType.matches(required: CoreType, sort: Sort): Boolean {
         a is FuncType && b is FuncType ->
             if (sort == Sort.CORE_FUNC && target != null) functionTypeMatches(context, a, target, b)
             else functionTypesEquivalent(context, a, target, b)
-        a is MemoryType && b is MemoryType -> a.limits.matches(b.limits)
+        a is MemoryType && b is MemoryType -> a.pageSize == b.pageSize && a.limits.matches(b.limits)
         a is TableType && b is TableType -> a.limits.matches(b.limits) &&
             valueTypesEquivalent(context, a.element, target, b.element)
         a is GlobalType && b is GlobalType -> a.mutability == b.mutability &&

@@ -80,11 +80,11 @@ class AddressWidthTest {
     @Test
     fun memory64ChecksBothEndpointsIndependentlyOfHostLimits() {
         val maxPages = 1uL shl 48
-        fun validate(min: ULong, max: ULong?, ceiling: Long = Long.MAX_VALUE) {
+        fun validate(min: ULong, max: ULong?, ceiling: Long? = null) {
             val module = ModuleBuilder().apply {
                 memories += Memory(MemoryType(Limits(min, max, indexType = IndexType.I64)))
             }.build(ByteArray(0))
-            ModuleValidator.validate(module, ModuleValidationLimits(maxMemoryPages = ceiling))
+            ModuleValidator.validate(module, ModuleValidationLimits(maxMemoryBytes = ceiling))
         }
         validate(maxPages, null)
         validate(0uL, maxPages)

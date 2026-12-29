@@ -20,7 +20,8 @@ import io.heapy.kwasm.binary.TableType
 import io.heapy.kwasm.binary.ValType
 
 /** One script owns all registrations and the store backing them. */
-internal class ScriptModules(val store: Store) {
+internal class ScriptModules(val store: Store, val worker: Boolean = false) {
+    val threads = mutableMapOf<String?, ScriptTask>()
     val linker = spectestLinker()
     val definitions = mutableMapOf<String?, Module>()
     private val instances = mutableMapOf<String?, Instance>()

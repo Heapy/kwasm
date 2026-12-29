@@ -10,6 +10,7 @@ import io.heapy.kwasm.Value
 import io.heapy.kwasm.WasmTrap
 import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ModuleFeatures
 import io.heapy.kwasm.binary.SimdOperator
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.wat.WatComposer
@@ -121,7 +122,9 @@ class SimdBoundaryTest {
     fun immediateConstraintsApplyEvenInUnreachableCode() {
         for (op in SimdOperator.entries.filter { it.laneCount > 0 }) {
             val invalid = "(module (memory 1) (func unreachable ${op.mnemonic} ${op.laneCount} drop))"
-            assertFailsWith<InvalidModule>(op.mnemonic) { decode(invalid) }
+            assertFailsWith<InvalidModule>(op.mnemonic) {
+                Module.decode(WatComposer.compose(invalid), features = ModuleFeatures(halfPrecision = op.halfPrecision))
+            }
             assertFailsWith<WatException>(op.mnemonic) { decode(invalid.replace(" ${op.laneCount} drop", " 256 drop")) }
         }
         val indices = (0..14).joinToString(" ")

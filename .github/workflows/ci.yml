@@ -64,6 +64,7 @@ jobs:
           tests=(
             :core:jvmTest
             :snapshot:jvmTest
+            :compiler:jvmTest
             :component:jvmTest
             :wasi:jvmTest
             :wasi-components:jvmTest
@@ -151,6 +152,7 @@ jobs:
             tasks: >-
               :core:linuxX64Test
               :snapshot:linuxX64Test
+              :compiler:linuxX64Test
               :component:linuxX64Test
               :wasi:linuxX64Test
               :wasi-components:linuxX64Test
@@ -166,6 +168,7 @@ jobs:
             tasks: >-
               :core:compileTestKotlinLinuxArm64
               :snapshot:compileTestKotlinLinuxArm64
+              :compiler:compileTestKotlinLinuxArm64
               :component:compileTestKotlinLinuxArm64
               :wasi:compileTestKotlinLinuxArm64
               :wasi-components:compileTestKotlinLinuxArm64
@@ -184,6 +187,7 @@ jobs:
               --continue
               :core:macosArm64Test
               :snapshot:macosArm64Test
+              :compiler:macosArm64Test
               :component:macosArm64Test
               :wasi:macosArm64Test
               :wasi-components:macosArm64Test
@@ -196,6 +200,7 @@ jobs:
               :samples-wasi-cli:linkDebugExecutableMacosArm64
               :core:iosSimulatorArm64Test
               :snapshot:iosSimulatorArm64Test
+              :compiler:iosSimulatorArm64Test
               :component:iosSimulatorArm64Test
               :wasi:iosSimulatorArm64Test
               :wasi-components:iosSimulatorArm64Test
@@ -204,6 +209,7 @@ jobs:
               :tck:iosSimulatorArm64Test
               :core:compileKotlinIosArm64
               :snapshot:compileKotlinIosArm64
+              :compiler:compileKotlinIosArm64
               :component:compileKotlinIosArm64
               :wasi:compileKotlinIosArm64
               :wasi-components:compileKotlinIosArm64
@@ -262,6 +268,33 @@ jobs:
             **/build/test-results/**/*.xml
             **/build/reports/tests/**
 
+  module-study:
+    if: github.event_name == 'workflow_dispatch'
+    name: Optional generated code / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6.5.0
+      - name: Run generated JVM and Native code against the reference VM
+        run: bash benchmarks/module-study/check.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: module-study-${{ matrix.runner }}
+          path: |
+            build/module-study/check.*/**/*.xml
+            build/module-study/check.*/vm/build.log
+            benchmarks/module-study/build/test-results/**/*.xml
+
   vector-study:
     if: github.event_name == 'workflow_dispatch'
     name: Optional vector backends / ${{ matrix.target }}
@@ -273,11 +306,14 @@ jobs:
         include:
           - runner: ubuntu-24.04
             target: linuxX64
-            tests: :vector-study:jvmTest :vector-study:linuxX64Test :vector-study:compileKotlinLinuxArm64
+            tests: >-
+              :vector:jvmTest :vector:linuxX64Test
+              :vector-study:jvmTest :vector-study:linuxX64Test :vector-study:compileKotlinLinuxArm64
             release: :vector-study:linkReleaseExecutableLinuxX64
           - runner: macos-26
             target: macosArm64
             tests: >-
+              :vector:macosArm64Test :vector:iosSimulatorArm64Test
               :vector-study:macosArm64Test :vector-study:iosSimulatorArm64Test
               :vector-study:compileKotlinIosArm64
             release: :vector-study:linkReleaseExecutableMacosArm64
@@ -318,6 +354,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: |
+            wasm-vector/build/test-results/**/*.xml
             benchmarks/vector-study/build/test-results/**/*.xml
             benchmarks/vector-study/build/assembly/*.asm
             benchmarks/vector-study/build/results/*

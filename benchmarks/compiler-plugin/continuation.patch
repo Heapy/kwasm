@@ -1,0 +1,17 @@
+--- a/wasm-core/src/wasm/core/Interpreter.kt
++++ b/wasm-core/src/wasm/core/Interpreter.kt
+@@ -354,8 +354,13 @@
+         pc: Int,
+     ): DispatchExit? {
+         if (op.callCheckpoint) {
++            if (frame.instance.prepareCall(op)) return DispatchExit.HostImport
+             // A tail call can immediately reuse both the frame and the control.
+-            return if (frame.instance.prepareCall(op)) DispatchExit.HostImport else DispatchExit.Redispatch
++            // Only a completed non-tail leaf can leave the same frame on top.
++            if (op.opcode == 0x10 || op.opcode == 0x11 || op.opcode == 0x14) {
++                if (store.stack.frames.last() === frame && store.compiled == null && store.sampler == null) return null
++            }
++            return DispatchExit.Redispatch
+         }
+         if (op.opcode in 0x08..0x0A) {
+             // A legacy catch replaces the current body's code without changing its control.

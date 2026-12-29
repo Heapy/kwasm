@@ -37,6 +37,8 @@ tasks.withType<AbstractTestTask>().configureEach {
  * profiles keep fork 0 because they assert wiring, not timing.
  */
 val measurementForks = 5
+val threadStudy = providers.gradleProperty("kwasm.threadStudy").orNull
+val proposalStudy = providers.gradleProperty("kwasm.proposalStudy").orNull.toBoolean()
 
 kotlin {
     jvmToolchain(17)
@@ -50,6 +52,14 @@ kotlin {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
     }
     for (host in listOf(macosArm64(), linuxArm64(), linuxX64())) {
+        if (threadStudy != null) host.binaries.executable("threadStudy", listOf(NativeBuildType.RELEASE)) {
+            entryPoint = "io.heapy.kwasm.benchmarks.threads.main"
+            baseName = "thread-study"
+        }
+        if (proposalStudy) host.binaries.executable("proposalStudy", listOf(NativeBuildType.RELEASE)) {
+            entryPoint = "io.heapy.kwasm.benchmarks.proposals.main"
+            baseName = "proposal-study"
+        }
         host.binaries.executable("memoryStudy", listOf(NativeBuildType.RELEASE)) {
             entryPoint = "io.heapy.kwasm.benchmarks.memory.main"
             baseName = "memory-study"
@@ -61,7 +71,19 @@ kotlin {
     }
 
     sourceSets {
-        commonMain { kotlin.srcDir("fixtures/audio") }
+        commonMain {
+            kotlin.srcDir("fixtures/audio")
+            if (proposalStudy) kotlin.srcDir("proposals/src")
+            if (threadStudy != null) {
+                require(threadStudy == "cooperative" || threadStudy == "trial")
+                kotlin.srcDir("threads/src")
+                kotlin.srcDir("threads/$threadStudy")
+            }
+        }
+        if (threadStudy != null) {
+            jvmMain { kotlin.srcDir("threads/jvm") }
+            nativeMain { kotlin.srcDir("threads/native") }
+        }
         commonMain.dependencies {
             implementation(project(":bindgen-runtime"))
             implementation(project(":core"))

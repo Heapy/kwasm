@@ -1,5 +1,6 @@
 package io.heapy.kwasm.ir
 
+import io.heapy.kwasm.binary.AtomicOrder
 import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.ValType
@@ -38,6 +39,8 @@ internal value class IrInstruction(val bits: Long) {
     val opcode: Int get() = bits.toInt() and 0xFFFF
     val primaryOpcode: Int get() = bits.toInt() and 0xFF
     val subOpcode: Int get() = if (primaryOpcode == 0xFD) immediate else opcode ushr 8
+    val atomicOrder: AtomicOrder?
+        get() = if (primaryOpcode == 0xfe && subOpcode != 4) AtomicOrder.entries[immediate] else null
     val needsRuntime: Boolean get() = bits.toInt() and RUNTIME != 0
     val changesControl: Boolean get() = bits.toInt() and CONTROL != 0
     val callCheckpoint: Boolean get() = bits.toInt() and CALL != 0
@@ -85,6 +88,7 @@ private val scalarEffects = IntArray(256) { opcode ->
         0xD5, 0xD6 -> CONTROL
         in 0x08..0x0A -> CONTROL or TRAP
         in 0x10..0x15 -> CONTROL or CALL or TRAP
+        in 0xE2..0xE6 -> RUNTIME or CALL or TRAP
         in 0x1A..0x1C, in 0x20..0x24, in 0x41..0x44, in 0xD0..0xD3, 0xFC -> 0
         in 0x25..0x26, in 0x28..0x40, 0xD4 -> TRAP
         in 0x45..0xC4 -> if (numericOperator(opcode)!!.mayTrap) TRAP else 0
@@ -95,17 +99,18 @@ private val scalarEffects = IntArray(256) { opcode ->
 private fun effects(opcode: Int): Int = when {
     opcode in 0..255 -> scalarEffects[opcode]
     opcode in 0x01FC..0x07FC && opcode and 255 == 0xFC -> 0
+    opcode in 0x80FC..0xbbFC && opcode and 255 == 0xFC -> 0
     else -> RUNTIME or TRAP
 }
 
 private fun Instr.loweredEffects(): Int = when {
-    this is Instr.RawImmediate -> RUNTIME or TRAP
+    this is Instr.ArrayAccess -> RUNTIME or TRAP
     this is Instr.Bulk -> TRAP
     this is Instr.WideArithmetic -> 0
     this === Instr.RefI31 -> 0
-    this is Instr.Gc || this is Instr.RefCast -> TRAP
+    this is Instr.Gc || this is Instr.RefCast || this is Instr.RefGetDesc -> TRAP
     this is Instr.RefTest -> 0
-    this is Instr.BrOnCast -> CONTROL
+    this is Instr.BrOnCast -> if (descriptor) CONTROL or TRAP else CONTROL
     else -> effects(opcode)
 }
 
@@ -115,6 +120,10 @@ internal fun lower(instruction: Instr): IrInstruction {
     if (instruction is Instr.Simd) {
         val descriptor = if (instruction.operation.mayTrap) 0xfd or TRAP else 0xfd
         return IrInstruction((instruction.operation.subOpcode.toLong() shl 32) or descriptor.toLong())
+    }
+    if (instruction is Instr.Atomic) {
+        val descriptor = instruction.opcode or RUNTIME or (if (instruction.operation.hasMemory) TRAP else 0)
+        return IrInstruction((instruction.order.ordinal.toLong() shl 32) or descriptor.toLong())
     }
     val opcode = instruction.opcode
     val effects = instruction.loweredEffects()

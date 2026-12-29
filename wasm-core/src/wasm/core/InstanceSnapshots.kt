@@ -8,19 +8,46 @@ import io.heapy.kwasm.binary.Mutability
 
 private val Instance.snapshotGlobals: List<GlobalInstance> get() = globals.distinctBindings(imports.aliases.globals)
 
+/** Assign each bound object to its first occurrence, including storage supplied by the host. */
+@InternalKwasmApi
+public class GraphStorage internal constructor(
+    public val memories: List<MemoryInstance>,
+    public val tables: List<TableInstance>,
+    public val globals: List<GlobalInstance>,
+) {
+    public companion object {
+        public fun owners(instances: List<Instance>): List<GraphStorage> {
+            val memories = mutableSetOf<MemoryInstance>()
+            val tables = mutableSetOf<TableInstance>()
+            val globals = mutableSetOf<GlobalInstance>()
+            return instances.map { member ->
+                GraphStorage(
+                    member.memories.filter(memories::add),
+                    member.tables.filter(tables::add),
+                    member.globals.filter(globals::add),
+                )
+            }
+        }
+    }
+}
+
 // Imports in a component graph refer to storage owned by an earlier member.
 private fun Instance.savedMemories(local: Boolean) = if (local) memories.drop(imports.memories.size) else snapshotMemories
 private fun Instance.savedTables(local: Boolean) = if (local) tables.drop(imports.tables.size) else snapshotTables
 private fun Instance.savedGlobals(local: Boolean) = if (local) globals.drop(imports.globals.size) else snapshotGlobals
 
-internal fun Instance.captureRuntimeSnapshot(copyMemories: Boolean, local: Boolean = false): RuntimeInstanceSnapshot =
+internal fun Instance.captureRuntimeSnapshot(
+    copyMemories: Boolean,
+    local: Boolean = false,
+    storage: GraphStorage? = null,
+): RuntimeInstanceSnapshot =
     RuntimeInstanceSnapshot(
         aliases = imports.aliases,
-        memories = if (copyMemories) savedMemories(local).map { it.snapshotMemory() } else emptyList(),
-        tables = savedTables(local).map { table ->
+        memories = if (copyMemories) (storage?.memories ?: savedMemories(local)).map { it.snapshotMemory() } else emptyList(),
+        tables = (storage?.tables ?: savedTables(local)).map { table ->
             RuntimeTableSnapshot(List(table.size, table::get))
         },
-        globals = savedGlobals(local).map { it.value },
+        globals = (storage?.globals ?: savedGlobals(local)).map { it.value },
         elementSegmentsDropped = elementSegments.map { it.isEmpty() },
         dataPayloads = dataSegments.map { RuntimeMemorySnapshot(it) },
         elementValues = buildMap {
@@ -41,10 +68,16 @@ internal fun Instance.prepareSnapshotStorage(
     snapshot: RuntimeInstanceSnapshot,
     freshInstance: Boolean,
     local: Boolean = false,
+    storage: GraphStorage? = null,
 ): PreparedStorage {
-    val memories = savedMemories(local)
-    val tables = savedTables(local)
-    val globals = savedGlobals(local)
+    val memories = storage?.memories ?: savedMemories(local)
+    val tables = storage?.tables ?: savedTables(local)
+    val globals = storage?.globals ?: savedGlobals(local)
+    fun constant(index: Int, global: GlobalInstance): Boolean = when {
+        storage != null -> global.type.mutability == Mutability.CONST && global in imports.globals
+        local -> false
+        else -> isImportedConstant(index, global)
+    }
     if (snapshot.memories.size != memories.size) {
         throw SnapshotStateException(
             "snapshot has ${snapshot.memories.size} memories; instance has ${memories.size}",
@@ -122,7 +155,7 @@ internal fun Instance.prepareSnapshotStorage(
             )
         }
         validateSnapshotValue(value) { "global $index" }
-        if (!local && isImportedConstant(index, globals[index]) && !globals[index].value.sameSnapshotValue(value)) {
+        if (constant(index, globals[index]) && !globals[index].value.sameSnapshotValue(value)) {
             throw SnapshotStateException("immutable imported global $index differs from the snapshot")
         }
     }
@@ -144,7 +177,7 @@ internal fun Instance.prepareSnapshotStorage(
         for (update in tableUpdates) update.install()
         snapshotGlobals.forEachIndexed { index, value ->
             val global = globals[index]
-            if (local || !isImportedConstant(index, global)) global.installSnapshotValue(value)
+            if (!constant(index, global)) global.installSnapshotValue(value)
         }
         elements.forEachIndexed { index, values -> elementSegments[index] = values }
         data.forEachIndexed { index, segment -> dataSegments[index] = segment }

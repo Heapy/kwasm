@@ -179,6 +179,8 @@ private fun ScalarGraph.composeLoads(first: ScalarRow, second: ScalarRow, name: 
 private fun ScalarGraph.composeLoadNumeric(first: ScalarRow, second: ScalarRow, reverse: Boolean): ScalarRow? {
     if (first.destination < locals) return null
     val outer = second.arithmeticOpcode
+    // LOAD_WIDE has only the bits above the handler and the destination byte.
+    if (outer ushr (Int.SIZE_BITS - RegisterOp.PAYLOAD_SHIFT - 8) != 0) return null
     val other = second.otherInput(first, reverse)
     if (other < 0 || other == RegisterOp.LITERAL && first.right != 0) return null
     val opcode = if (second.opcode == ScalarOp.NUMERIC) RegisterOp.LOAD_WIDE else RegisterOp.LOAD_I32

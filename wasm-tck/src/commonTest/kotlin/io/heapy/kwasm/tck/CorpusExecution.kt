@@ -11,12 +11,12 @@ internal enum class CorpusMode {
     Stepped,
     Deterministic;
 
-    fun store(coverage: OpcodeCoverage? = null): Store = Store(StoreConfig(
+    fun store(coverage: OpcodeCoverage? = null, threaded: Boolean = false): Store = Store(StoreConfig(
         // Exhaustion tests must reach a guest limit before exhausting the host.
         limits = ExecutionLimits(maxFrames = 4096),
         canonicalizeNaNs = this == Deterministic,
-        fuelEnabled = this == Stepped,
-        initialFuel = if (this == Stepped) Long.MAX_VALUE else 0L,
+        fuelEnabled = this == Stepped || threaded,
+        initialFuel = if (this == Stepped || threaded) Long.MAX_VALUE else 0L,
         // Force one source instruction at a time, even in hot loops.
         instructionCosts = if (this == Stepped) coverage ?: InstructionCostTable { 1L } else null,
     ))
@@ -24,7 +24,7 @@ internal enum class CorpusMode {
 
 /** Record instructions reached by the source interpreter, including ones that trap. */
 internal class OpcodeCoverage : InstructionCostTable {
-    private val seen = BooleanArray(0x11400)
+    private val seen = BooleanArray(0x15000)
 
     override fun cost(instruction: Instr): Long {
         seen[instruction.opcode] = true

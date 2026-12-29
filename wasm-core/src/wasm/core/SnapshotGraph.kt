@@ -1,6 +1,8 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ArrayType
+import io.heapy.kwasm.binary.HeapType
+import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
@@ -14,8 +16,8 @@ import io.heapy.kwasm.binary.ValType
  * host call stack. It mutates only the decoded graph, never live instance
  * state; [Store] still performs its full validation before installation.
  */
-internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnapshot) {
-    val queue = SnapshotGraphQueue(this)
+internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnapshot, owners: SnapshotOwners? = null) {
+    val queue = SnapshotGraphQueue(this, owners)
     snapshot.instance.tables.forEachIndexed { tableIndex, table ->
         table.values().forEachIndexed { elementIndex, value ->
             queue.add(value) { "table $tableIndex element $elementIndex" }
@@ -48,8 +50,7 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
         queue.add(value) { "pending import argument $index" }
     }
 
-    while (queue.pending.isNotEmpty()) {
-        val location = queue.pending.removeFirst()
+    fun Instance.bind(location: SnapshotGraphQueue.Entry) {
         when (val node = location.node) {
             is GcObject -> {
                 val objectValue = node
@@ -76,12 +77,20 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                         if (!objectValue.hasLayoutOf(type)) {
                             throw SnapshotStateException("$location has an incompatible struct layout")
                         }
+                        type.descriptor?.let { descriptor ->
+                            val ref = objectValue.descriptor ?: throw SnapshotStateException("$location lacks a descriptor")
+                            val expected = RefType(HeapType.Index(descriptor, exact = true), nullable = false)
+                            if (!snapshotGraphValueMatches(ref, expected, owners)) {
+                                throw SnapshotStateException("$location has an incompatible descriptor")
+                            }
+                            queue.add(ref, location) { "descriptor" }
+                        }
                         for (index in type.layout.referenceIndices) {
                             val raw = objectValue.reference(index)
                             val fieldValue = raw.bindSnapshotFunction(this)
                             if (fieldValue !== raw) objectValue[index] = fieldValue
                             val expected = type.fields[index].storage.snapshotValueType()
-                            if (!snapshotGraphValueMatches(fieldValue, expected)) {
+                            if (!snapshotGraphValueMatches(fieldValue, expected, owners)) {
                                 throw SnapshotStateException(
                                     "$location field $index has ${fieldValue.valueType()}, " +
                                         "expected $expected",
@@ -102,13 +111,13 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                         if (objectValue.storage != type.field.storage) {
                             throw SnapshotStateException("$location has incompatible array storage")
                         }
-                        if (objectValue.isNumeric) continue
+                        if (objectValue.isNumeric) return
                         val expected = type.field.storage.snapshotValueType()
                         for (index in objectValue.indices) {
                             val raw = objectValue.reference(index)
                             val element = raw.bindSnapshotFunction(this)
                             if (element !== raw) objectValue[index] = element
-                            if (!snapshotGraphValueMatches(element, expected)) {
+                            if (!snapshotGraphValueMatches(element, expected, owners)) {
                                 throw SnapshotStateException(
                                     "$location element $index has ${element.valueType()}, " +
                                         "expected $expected",
@@ -117,6 +126,15 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                             queue.add(element, location) { "element $index" }
                         }
                     }
+                }
+            }
+            is GuestContinuation -> {
+                node.bind(this, owners)
+                queue.remember(node)
+                var index = 0
+                node.body?.visitValues { value ->
+                    queue.add(value, location) { "continuation slot $index" }
+                    index++
                 }
             }
             is GuestException -> {
@@ -138,7 +156,7 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
                     )
                 }
                 exception.arguments.forEachIndexed { index, argument ->
-                    if (!snapshotGraphValueMatches(argument, expected[index])) {
+                    if (!snapshotGraphValueMatches(argument, expected[index], owners, exception.tag.typeContext ?: module)) {
                         throw SnapshotStateException(
                             "$location argument $index has ${argument.valueType()}, " +
                                 "expected ${expected[index]}",
@@ -149,6 +167,13 @@ internal fun Instance.rebindAndValidateSnapshotGraph(snapshot: RuntimeStoreSnaps
             }
         }
     }
+    while (queue.pending.isNotEmpty()) {
+        val location = queue.pending.removeFirst()
+        (owners?.destination(location.node) ?: this).bind(location)
+    }
+    // A continuation can reference itself through a local or a heap field.
+    // Validate its stack only after all referenced shells have been bound.
+    queue.continuations?.forEach { (owners?.destination(it) ?: this).validateContinuation(it) }
 }
 
 internal inline fun Instance.validateSnapshotValue(value: Value, location: () -> String) {
@@ -160,17 +185,19 @@ private fun Instance.snapshotValueProblem(value: Value): String? = when {
     value is Value.V128 && value.bytes.size != 16 ->
         "has a v128 payload of ${value.bytes.size} bytes; expected 16"
     value is Value.Ref.Func && value.owner != null && value.owner !== this &&
-        !(store.componentGraph && value.owner.store === store) ->
+        !((store.componentGraph || store.threadGroup != null) && value.owner.store === store) ->
         "refers to a function in a different instance"
     value is Value.Ref.Func && (value.index < -1 || value.index >= (value.owner ?: this).functionCount) ->
         "refers to function ${value.index}; function count is $functionCount"
     else -> null
 }
 
-private fun Instance.snapshotGraphValueMatches(value: Value, expected: ValType): Boolean {
+private fun Instance.snapshotGraphValueMatches(
+    value: Value, expected: ValType, owners: SnapshotOwners?, context: Module = module,
+): Boolean {
     val referenceType = expected as? RefType
     return if (referenceType == null) {
-        value.matches(expected, module)
+        value.matches(expected, context)
     } else {
         val reference = value as? Value.Ref ?: return false
         // Graph descriptors are decoded before payloads. Bind a referenced
@@ -179,19 +206,28 @@ private fun Instance.snapshotGraphValueMatches(value: Value, expected: ValType):
         if (reference is Value.Ref.Gc) {
             val objectValue = reference.value
             if (objectValue != null) {
-                if (objectValue.owner != null && objectValue.owner !== gcOwner) return false
-                objectValue.owner = gcOwner
+                val heap = (owners?.destination(objectValue) ?: this).gcOwner
+                if (objectValue.owner != null && objectValue.owner !== heap) return false
+                objectValue.owner = heap
             }
         }
-        reference.matchesReference(referenceType, module)
+        if (reference is Value.Ref.Cont) reference.value?.let { it.bind(owners?.destination(it) ?: this, owners) }
+        reference.matchesReference(referenceType, context)
     }
 }
 
 // Queue only the first encounter of each non-null guest object. A linked
 // path keeps traversal linear in the number of edges even for a long list.
-private class SnapshotGraphQueue(private val instance: Instance) {
-    private val seen = mutableSetOf<GuestHeapNode>()
+private class SnapshotGraphQueue(private val instance: Instance, owners: SnapshotOwners?) {
+    private val seen = owners?.visited ?: mutableSetOf<GuestHeapNode>()
     val pending = ArrayDeque<Entry>()
+    var continuations: MutableList<GuestContinuation>? = null
+        private set
+
+    fun remember(node: GuestContinuation) {
+        val saved = continuations ?: ArrayList<GuestContinuation>().also { continuations = it }
+        saved.add(node)
+    }
 
     class Entry(
         val node: GuestHeapNode,

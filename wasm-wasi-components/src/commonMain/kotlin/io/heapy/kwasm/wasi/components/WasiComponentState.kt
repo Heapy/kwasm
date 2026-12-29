@@ -1,5 +1,7 @@
 package io.heapy.kwasm.wasi.components
 
+import io.heapy.kwasm.snapshot.CheckpointReader
+import io.heapy.kwasm.snapshot.CheckpointWriter
 import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.HostSnapshotParticipant
 import io.heapy.kwasm.HostSnapshotRestore
@@ -55,8 +57,8 @@ internal class ResumableTimer(
 }
 
 /** Capabilities come from the target host. Serialized keys can only select resources it already granted. */
-internal class WasiComponentState(private val host: Host) : HostSnapshotParticipant {
-    override val id = "wasi:component-host/v1"
+internal class WasiComponentState(private val host: Host, private val handler: String? = null) : HostSnapshotParticipant {
+    override val id = if (handler == null) "wasi:component-host/v1" else "wasi:http-service/v1"
     private val services = host.services
     private val config = host.config
 
@@ -67,6 +69,7 @@ internal class WasiComponentState(private val host: Host) : HostSnapshotParticip
         }
         val out = CheckpointWriter(MAX_STATE)
         with(out) {
+            if (handler != null) text(handler)
             flag(services.preview2)
             flag(services.preview3)
             flag(services.workingDirectory != null)

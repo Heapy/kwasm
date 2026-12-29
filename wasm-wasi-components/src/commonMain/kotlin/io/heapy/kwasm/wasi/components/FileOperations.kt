@@ -6,10 +6,10 @@ import io.heapy.kwasm.wasi.*
 internal fun fileFailure(error: Exception): ComponentVariant =
     err(ComponentVariant((error as? WasiFileSystemException)?.errno?.label() ?: "io"))
 
-internal inline fun fileOp(block: () -> Any): ComponentVariant = try {
+internal inline fun SharedFileBindings.fileOp(block: () -> Any): ComponentVariant = try {
     ok(block())
 } catch (error: WasiFileSystemException) {
-    fileFailure(error)
+    if (this is P2FilesystemTypes) err(error.errno.label()) else fileFailure(error)
 }
 
 internal fun Host.path(path: String, target: Boolean = false): String {
@@ -121,6 +121,7 @@ internal suspend fun Descriptor.sync(dataOnly: Boolean) {
 
 internal suspend fun Descriptor.sameFile(other: Descriptor): Boolean {
     if (this === other || directory != null && directory === other.directory || file != null && file === other.file) return true
+    if ((directory ?: file)?.inodeNamespace !== (other.directory ?: other.file)?.inodeNamespace) return false
     return try {
         val a = stat()
         val b = other.stat()

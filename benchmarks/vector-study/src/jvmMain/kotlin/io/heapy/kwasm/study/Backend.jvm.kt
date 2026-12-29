@@ -3,6 +3,10 @@ package io.heapy.kwasm.study
 import com.sun.management.ThreadMXBean
 import io.heapy.kwasm.ir.VectorKernel
 import io.heapy.kwasm.ir.VectorKernelSpec
+import io.heapy.kwasm.ir.VectorLoopKernel
+import io.heapy.kwasm.ir.VectorLoopSpec
+import io.heapy.kwasm.vector.VectorOps
+import io.heapy.kwasm.vector.platformVectorLoops
 import java.lang.invoke.MethodHandles
 import java.lang.management.ManagementFactory
 import org.objectweb.asm.ClassWriter
@@ -59,7 +63,7 @@ private class BytecodeBackend : Backend("generated") {
                     visitInsn(IADD)
                 }
             }
-            visitMethodInsn(INVOKESTATIC, "$pkg/VectorOps", op, "([BIII)V", false)
+            visitMethodInsn(INVOKESTATIC, "io/heapy/kwasm/vector/VectorOps", op, "([BIII)V", false)
             visitInsn(RETURN)
             visitMaxs(0, 0)
             visitEnd()
@@ -69,5 +73,15 @@ private class BytecodeBackend : Backend("generated") {
         bytes += data.size
         val type = MethodHandles.lookup().defineHiddenClass(data, true).lookupClass()
         return type.getDeclaredConstructor().newInstance() as VectorKernel
+    }
+}
+
+internal actual fun platformLoops(): List<String> = listOf("loop-vector")
+
+internal actual fun platformLoop(name: String): LoopBackend {
+    require(name == "loop-vector")
+    return object : LoopBackend(name) {
+        private val compiler = platformVectorLoops()
+        override fun emit(spec: VectorLoopSpec): VectorLoopKernel? = compiler.compile(spec)
     }
 }

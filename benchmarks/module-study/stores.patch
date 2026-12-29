@@ -1,0 +1,50 @@
+--- a/benchmarks/module-study/src/driver/kotlin/io/heapy/kwasm/study/Main.kt
++++ b/benchmarks/module-study/src/driver/kotlin/io/heapy/kwasm/study/Main.kt
+@@ -22,7 +22,7 @@
+                 check(install(policy, name, module, store)) { "missing or mismatched artifact for $name/$policy" }
+             }
+         } finally {
+-            finishPlatform(report = workload.getOrNull(4) == "breakdown" || allocations != null)
++            finishPlatform(report = workload.getOrNull(4) == "breakdown" || workload.getOrNull(6) == "proof" || allocations != null)
+         }
+     }
+ }
+--- a/benchmarks/src/commonMain/kotlin/io/heapy/kwasm/benchmarks/study/RegisterStudy.kt
++++ b/benchmarks/src/commonMain/kotlin/io/heapy/kwasm/benchmarks/study/RegisterStudy.kt
+@@ -101,6 +101,36 @@
+     val (module, decode) = measureTimedValue {
+         Module.decode(bytes, features = features)
+     }
++    if (mode == "stores") {
++        val proof = args.getOrNull(6) == "proof"
++        println("MODULE hash=${module.encodedSha256().toHexString()} decodeNs=${decode.inWholeNanoseconds}")
++        repeat(args[3].toInt()) { index ->
++            val start = TimeSource.Monotonic.markNow()
++            val fresh = StudyGuest(name, module, if (proof) "breakdown" else null, install)
++            val link: Long
++            val run: Long
++            val result: Long
++            val close: Long
++            try {
++                fresh.prepare()
++                link = start.elapsedNow().inWholeNanoseconds
++                val before = if (proof) fresh.counts() else null
++                val registers = if (proof) fresh.store.executionProfile()!!.registerEntries else 0L
++                val call = measureTimedValue { fresh.run() }
++                run = call.duration.inWholeNanoseconds
++                result = call.value
++                fresh.verifyOutput()
++                if (before != null) {
++                    fresh.printCounts(before)
++                    println("REGISTER entries=${fresh.store.executionProfile()!!.registerEntries - registers}")
++                }
++            } finally {
++                close = measureTime { fresh.close() }.inWholeNanoseconds
++            }
++            println("STORE index=$index result=$result linkNs=$link runNs=$run closeNs=$close")
++        }
++        return@runBlocking
++    }
+     val checkpoint = if (mode == "park" || mode == "continue") {
+         require(name == "kotlin")
+         StoreConfig(

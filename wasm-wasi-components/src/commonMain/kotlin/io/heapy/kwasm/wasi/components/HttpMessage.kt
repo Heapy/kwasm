@@ -27,6 +27,7 @@ internal fun guestBody(stream: ComponentStream?, trailers: ComponentFuture) = Wa
 /** Child handles must be dropped before their parent is transferred or dropped. */
 internal open class HttpParent : ComponentResource {
     private var children = 0
+    val hasChildren: Boolean get() = children != 0
 
     fun child(): () -> Unit {
         children++
@@ -34,7 +35,7 @@ internal open class HttpParent : ComponentResource {
     }
 
     fun checkChildren() {
-        if (children != 0) throw ComponentTrap("HTTP resource still has children")
+        if (hasChildren) throw ComponentTrap("HTTP resource still has children")
     }
 
     override suspend fun drop() { checkChildren() }
@@ -44,23 +45,25 @@ internal class HttpMessage(
     private val http: WasiHttp,
     val headers: HttpFields,
     private val request: Boolean,
-    private val source: WasiHttpBody,
+    source: WasiHttpBody?,
     private val timeouts: WasiHttpOptions? = null,
     val head: HttpHead = HttpHead(),
 ) : HttpParent() {
     private val sent = CompletableDeferred<ComponentVariant>()
-    private var moved = false
+    // A guest can keep the message handle after consuming the body.
+    // Transfer the only reference to the reader, including its release callback.
+    private var pendingBody: WasiHttpBody? = source
+    val hasBody: Boolean get() = pendingBody != null
 
     fun pair(): List<Any?> = listOf(this, object : ComponentFuture {
         override suspend fun await(): Any? = sent.await()
     })
 
     override suspend fun drop() {
-        if (!moved) {
-            moved = true
-            sent.complete(err(ComponentVariant("connection-terminated")))
-            try { checkChildren() } finally { source.close() }
-        }
+        val body = pendingBody ?: return
+        pendingBody = null
+        sent.complete(err(ComponentVariant("connection-terminated")))
+        try { checkChildren() } finally { body.close() }
     }
 
     fun optionsView(): HttpOptions? = timeouts?.let { HttpOptions(it, frozen = true, release = child()) }
@@ -69,11 +72,11 @@ internal class HttpMessage(
         if (request) "HTTP-request-body-size" else "HTTP-response-body-size", option(http.maxBodyBytes.toLong()),
     )
 
-    fun takeBody(delivered: CompletableDeferred<Unit>? = null): WasiHttpBody {
-        if (moved) throw ComponentTrap("HTTP message already consumed")
+    fun takeBody(delivered: CompletableDeferred<Unit>? = null, onClose: (() -> Unit)? = null): WasiHttpBody {
+        val source = pendingBody ?: throw ComponentTrap("HTTP message already consumed")
         val expected = headers.contentLength()
         if (expected != null && expected > http.maxBodyBytes) sizeError()
-        moved = true
+        pendingBody = null
         var total = 0L
         var final = false
         fun fail(e: Throwable): Nothing {
@@ -105,7 +108,7 @@ internal class HttpMessage(
                     sent.complete(err(ComponentVariant("connection-terminated")))
                     delivered?.complete(Unit)
                 }
-                source.close()
+                try { source.close() } finally { onClose?.invoke() }
             },
         )
     }
@@ -177,7 +180,8 @@ internal class HttpMessage(
         return WasiHttpRequest(head.method, head.path, head.scheme, head.authority, headers.list(), takeBody(), timeouts)
     }
 
-    fun response(): WasiHttpResponse = WasiHttpResponse(head.status, headers.list(), takeBody())
+    fun response(onClose: (() -> Unit)? = null): WasiHttpResponse =
+        WasiHttpResponse(head.status, headers.list(), takeBody(onClose = onClose))
 }
 
 internal fun WasiHttp.incoming(req: WasiHttpRequest): HttpMessage {

@@ -16,25 +16,37 @@ import io.heapy.kwasm.ir.operation
  */
 internal object Interpreter {
     private const val MIN_REGISTER_LOOP_SIZE = 5
-    private enum class DispatchExit { Redispatch, Source, HostImport, BeforeInstruction, AfterInstruction }
+    private enum class DispatchExit { Redispatch, Source, HostImport, BeforeInstruction, AfterInstruction, Wait }
 
     /** Suspension stays outside the IR loop, including for dynamically resolved host calls. */
     suspend fun run(store: Store) {
         val customCosts = store.meter.costs != null
         val checkpoints = store.config.checkpointMode == CheckpointMode.Enabled
+        val stepped = customCosts || store.config.listener === StepInterpreter
+        val sampler = store.sampler
         dispatch@ while (store.stack.frames.isNotEmpty()) {
-            val frame = store.stack.frames.last()
-            val control = frame.controls.lastOrNull()
+            if (sampler != null && sampler.requested) sampler.sample(store.stack)
+            var frame = store.stack.frames.last()
+            var control = frame.controls.lastOrNull()
                 ?: throw ExecutionTrap(TrapKind.UNREACHABLE_PARENT, "function has no control frame")
             if (control.pc >= control.body.size) {
                 finishControl(store, frame, control)
                 continue
             }
-            if (!customCosts) {
-                if (control.pc == 0) {
-                    if (control.kind == ControlKind.Function && runRegisterEntry(store, frame, control)) continue
-                    // A suspended backedge has already selected its inputs and paid for its poll.
-                    if (control.retryRegisters && resumeLoop(store, frame, control)) continue
+            if (!stepped) {
+                val compiled = if (store.config.listener == null) store.compiled else null
+                when (compiled?.execute(frame, control)) {
+                    CompiledOutcome.Completed -> continue
+                    // Always execute the unpaid site before considering another entry, even at PC zero.
+                    CompiledOutcome.Resume -> {
+                        frame = store.stack.frames.last()
+                        control = frame.controls.last()
+                    }
+                    else -> if (control.pc == 0) {
+                        if (control.kind == ControlKind.Function && runRegisterEntry(store, frame, control)) continue
+                        // A suspended backedge has already selected its inputs and paid for its poll.
+                        if (control.retryRegisters && resumeLoop(store, frame, control)) continue
+                    }
                 }
                 var paid = false
                 while (true) {
@@ -50,33 +62,54 @@ internal object Interpreter {
                     }
                     if (exit == DispatchExit.Source) break
                     paid = exit == DispatchExit.BeforeInstruction
+                    if (store.meter.exhaustedTurn) return
                     store.awaitCheckpoint(beforeInstruction = paid)
                     // A backedge may have popped the control that issued it.
-                    if (!paid) continue@dispatch
+                    if (!paid) {
+                        afterPoll(store)
+                        continue@dispatch
+                    }
                 }
             }
             val pc = control.pc
             val instruction = control.body[pc]
             val op = control.bodyPlan.ir.operation(control.body, pc)
             if (customCosts) {
+                if (store.meter.exhaustedTurn) return
                 store.beforeMeteredInstruction(instruction, op.callCheckpoint)
             } else if (checkpoints) {
                 store.meter.remaining--
                 if ((store.meter.remaining <= 0 || op.callCheckpoint) &&
                     store.pollCheckpoint(beforeInstruction = true)
                 ) {
+                    if (store.meter.exhaustedTurn) return
                     store.awaitCheckpoint(beforeInstruction = true)
                 }
             }
+            if (stepped) store.controller.signals.counters?.regions?.paid(frame, control, pc)
             control.pc = pc + 1
             when (executeStep(store, frame, control, pc, op, instruction)) {
                 DispatchExit.HostImport -> store.invokePendingImport()
-                DispatchExit.AfterInstruction -> store.awaitCheckpoint(beforeInstruction = false)
+                DispatchExit.Wait -> {
+                    if (store.threadGroup != null) return
+                    store.awaitSolitaryWait()
+                }
+                DispatchExit.AfterInstruction -> {
+                    if (!customCosts && store.meter.exhaustedTurn) return
+                    store.awaitCheckpoint(beforeInstruction = false)
+                    afterPoll(store)
+                }
                 DispatchExit.Redispatch, null -> Unit
                 else -> error("a charged instruction cannot exit before execution")
             }
             store.stack.ensureValueLimit()
         }
+    }
+
+    private fun afterPoll(store: Store) {
+        val compiled = store.compiled ?: return
+        val resumed = store.stack.frames.last()
+        compiled.afterPoll(resumed, resumed.controls.last())
     }
 
     private fun ExecutionStack.left(frame: GuestCallFrame, control: GuestControlFrame): Boolean =
@@ -92,15 +125,28 @@ internal object Interpreter {
         if (store.meter.costs != null || store.config.listener != null ||
             store.stack.values.size != control.stackBase + control.parameterCount
         ) {
+            store.controller.signals.counters?.reject(Rejection.Observed)
+            store.controller.signals.counters?.regions?.unavailable(frame, compiled = false, noPlan = false)
             return false
         }
+        // Keep the body visible to compiled loop entries even when the containing function was refused.
+        if (store.compiled?.reserves(frame, control) == true) return false
         // Avoid compiling during a short fuel slice. An existing guarded prefix may
         // cost less than the whole body, so let execute check its exact bound.
         if (store.config.fuelEnabled && store.meter.remaining <= control.body.size &&
             !control.bodyPlan.checkedRegisters
-        ) return false
-        val program = store.code.registers.plan(frame, control, loopType) ?: return false
-        if (program.execute(store, frame)) {
+        ) {
+            store.controller.signals.counters?.rejectShortSlice(store, control.body.size)
+            store.controller.signals.counters?.regions?.unavailable(frame, compiled = false, noPlan = false)
+            return false
+        }
+        val trace = store.controller.signals.counters?.regions
+        val program = store.code.registers.plan(frame, control, loopType)
+        if (program == null) {
+            trace?.unavailable(frame, compiled = false, noPlan = true)
+            return false
+        }
+        if (trace?.execute(program, store, frame) ?: program.execute(store, frame)) {
             finishControl(store, frame, control)
             return true
         }
@@ -108,7 +154,7 @@ internal object Interpreter {
     }
 
     /** Rejoin only after the branch has selected its label arguments and completed its poll. */
-    internal fun resumeLoop(store: Store, frame: GuestCallFrame, target: GuestControlFrame): Boolean {
+    private fun resumeLoop(store: Store, frame: GuestCallFrame, target: GuestControlFrame): Boolean {
         target.retryRegisters = false
         if (target.body.size < MIN_REGISTER_LOOP_SIZE) return false
         val parent = frame.controls[frame.controls.lastIndex - 1]
@@ -189,7 +235,9 @@ internal object Interpreter {
                             control.pc = pc
                             if (checkpoints) store.meter.remaining = remaining
                             if (branch(store, frame, code[pc - 1].immediate)) return DispatchExit.AfterInstruction
-                            if (store.stack.left(frame, control)) return DispatchExit.Redispatch
+                            if (store.stack.left(frame, control) ||
+                                control.pc == 0 && (control.retryRegisters || store.compiled != null)
+                            ) return DispatchExit.Redispatch
                             pc = control.pc
                             if (checkpoints) remaining = store.meter.remaining
                         }
@@ -287,7 +335,7 @@ internal object Interpreter {
             0xD4 -> if (stack.lastIsNullRef()) throw ExecutionTrap.nullReference()
             0xFB -> execGc(instance, stack, op, body, pc)
             0xFC -> when (op.subOpcode) {
-                in 0..7 -> execWideNumeric(op.opcode, stack)
+                in 0..7, in 0x80..0xbb -> execWideNumeric(op.opcode, stack)
                 in 8..17 -> execBulk(instance, body[pc] as Bulk, stack)
                 else -> execWideArithmetic(op.subOpcode, stack)
             }
@@ -315,7 +363,9 @@ internal object Interpreter {
             else DispatchExit.Redispatch
         }
         if (executeIrControl(store, frame, op, control.body, pc)) return DispatchExit.AfterInstruction
-        return if (store.stack.left(frame, control)) DispatchExit.Redispatch else null
+        return if (store.stack.left(frame, control) || control.pc == 0 && (control.retryRegisters || store.compiled != null)) {
+            DispatchExit.Redispatch
+        } else null
     }
 
     /** The caller publishes the next PC before transferring control. Only a loop edge can park. */
@@ -334,6 +384,11 @@ internal object Interpreter {
             0x0E -> return branch(store, frame, (body[pc] as BrTable).depthFor(stack.removeLastI32()))
             0x0F -> return branch(store, frame, frame.controls.lastIndex)
             0xD5, 0xD6 -> return stack.branchOnNull(op.opcode == 0xD5) && branch(store, frame, op.immediate)
+            0x25_FB, 0x26_FB -> {
+                val cast = body[pc] as BrOnCast
+                val matches = stack.castDescriptor(cast.targetType.nullable)
+                return matches != cast.onFailure && branch(store, frame, op.immediate)
+            }
             0x18_FB, 0x19_FB -> {
                 val cast = body[pc] as BrOnCast
                 val matches = stack.lastMatchesReference(frame.instance.module, cast.targetType)
@@ -385,17 +440,26 @@ internal object Interpreter {
             return null
         }
         when (instruction) {
+            is ArrayAccess -> executeArrayAccess(instruction, stack)
             is Load -> execLoad(instance, instruction.opcode, instruction.memoryIndex, instruction.offset, stack)
             is Instr.Store -> execStore(instance, instruction.opcode, instruction.memoryIndex, instruction.offset, stack)
             is CallIndirect -> {
                 val host = instance.prepareTableCall(instruction.typeIndex, instruction.tableIndex, instruction.tail)
                 return if (host) DispatchExit.HostImport else DispatchExit.Redispatch
             }
+            is StackSwitching -> return when (executeStackSwitch(store, frame, instruction)) {
+                SwitchResult.Continue -> DispatchExit.Redispatch
+                SwitchResult.Host -> DispatchExit.HostImport
+                SwitchResult.Checkpoint -> DispatchExit.AfterInstruction
+            }
             Else, End -> Unit
-            is RawImmediate -> throw ExecutionTrap(
-                TrapKind.UNREACHABLE,
-                "unsupported deferred feature opcode 0x${instruction.opcode.toString(16)}",
-            )
+            is Atomic -> {
+                val wait = executeAtomic(instance, instruction)
+                if (wait != null) {
+                    store.atomicWait = wait
+                    return DispatchExit.Wait
+                }
+            }
             else -> error("missing executable instruction $instruction")
         }
         return null
@@ -434,8 +498,12 @@ internal object Interpreter {
             ),
         )
         // Consider an isolated loop on entry and once more after a suspension.
-        if (kind == ControlKind.Loop && body.size >= MIN_REGISTER_LOOP_SIZE) {
-            runRegisterEntry(frame.instance.store, frame, frame.controls.last(), blockType)
+        if (kind == ControlKind.Loop) {
+            if (body.size >= MIN_REGISTER_LOOP_SIZE) {
+                runRegisterEntry(frame.instance.store, frame, frame.controls.last(), blockType)
+            } else {
+                frame.instance.store.controller.signals.counters?.regions?.unavailable(frame, compiled = false, noPlan = true)
+            }
         }
     }
 

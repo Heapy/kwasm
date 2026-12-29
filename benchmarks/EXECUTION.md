@@ -10,7 +10,12 @@ Use [Kotlin/WASI](#linked-kotlinwasi-guest) to study calls and field reads,
 [alternating stores](#module-reuse) for cache behavior. The
 [register study](REGISTER_STUDY.md) includes compilation, UI host calls
 and snapshot recovery. The [Core 3.0 comparison](CORE-3.0.md) repeats the
-scalar checks after SIMD, Memory64 and the snapshot changes.
+scalar checks after SIMD, Memory64 and the snapshot changes. The
+[AOT loop study](vector-study/LOOPS.md) measures the additional cost of
+profiling, whole-loop dispatch and Native pinning on the same hosts.
+The [module study](module-study/MODULES.md) compares Kotlin AOT, direct
+bytecode, static Native kernels and JIT with the register VM. It includes
+guest-only edit costs and restores with cold and reused code caches.
 
 ## Scalar registers and SSA
 

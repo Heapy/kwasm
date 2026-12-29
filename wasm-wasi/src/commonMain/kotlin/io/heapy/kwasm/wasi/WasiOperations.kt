@@ -24,6 +24,8 @@ internal fun WasiOperations.errno(
             body(GuestMemory(memory), arguments)
         } catch (failure: WasiFileSystemException) {
             failure.errno
+        } catch (failure: WasiSocketException) {
+            failure.errno
         }
         listOf(Value.I32(errno.code))
     }

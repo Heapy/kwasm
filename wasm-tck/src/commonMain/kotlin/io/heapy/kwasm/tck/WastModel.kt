@@ -33,6 +33,15 @@ public sealed class WastCommand {
         public val instance: String?,
     ) : WastCommand()
 
+    public data class Thread(
+        override val line: Int,
+        public val name: String?,
+        public val sharedModule: String?,
+        public val commands: List<WastCommand>,
+    ) : WastCommand()
+
+    public data class Wait(override val line: Int, public val thread: String?) : WastCommand()
+
     public data class Register(
         override val line: Int,
         public val name: String?,
@@ -62,6 +71,11 @@ public sealed class WastCommand {
         override val line: Int,
         public val action: WastAction,
         public val text: String,
+    ) : WastCommand()
+
+    public data class AssertSuspension(
+        override val line: Int,
+        public val action: WastAction,
     ) : WastCommand()
 
     public data class AssertException(
@@ -118,6 +132,7 @@ public data class WastValue(
     public val value: String? = null,
     public val laneType: String? = null,
     public val lanes: List<String> = emptyList(),
+    public val alternatives: List<WastValue> = emptyList(),
 )
 
 /** A structurally valid JSON file that is not a `wast2json` manifest. */
@@ -138,11 +153,16 @@ private object WastJson {
         val type = command.requiredString("type")
         val line = command.int("line") ?: 0
         return when (type) {
+            "thread" -> WastCommand.Thread(
+                line, command.string("name"), command.string("shared_module"),
+                command.requiredArray("commands").map { decodeCommand(it.objectValue("thread command")) },
+            )
+            "wait" -> WastCommand.Wait(line, command.string("thread"))
             "module" -> WastCommand.Module(
                 line,
                 command.binaryFilename(),
                 command.string("name"),
-                command.string("module_type"),
+                if (command.string("binary_filename") != null) "binary" else command.string("module_type"),
             )
             "module_definition" -> WastCommand.ModuleDefinition(
                 line,
@@ -182,6 +202,10 @@ private object WastJson {
                 line,
                 decodeAction(command.requiredObject("action")),
                 command.requiredString("text"),
+            )
+            "assert_suspension" -> WastCommand.AssertSuspension(
+                line,
+                decodeAction(command.requiredObject("action")),
             )
             "assert_exception" -> WastCommand.AssertException(
                 line,
@@ -235,6 +259,11 @@ private object WastJson {
 
     private fun decodeValue(value: JsonValue): WastValue {
         val objectValue = value.objectValue("constant")
+        if (objectValue.requiredString("type") == "either") {
+            val options = objectValue.requiredArray("values")
+            if (options.isEmpty()) throw WastManifestException("empty either result")
+            return WastValue(type = "either", alternatives = options.map(::decodeValue))
+        }
         val rawValue = objectValue["value"]
         return WastValue(
             type = objectValue.requiredString("type"),

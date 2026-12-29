@@ -27,16 +27,29 @@ public sealed class Instr {
     public data class RefTest(override val targetType: RefType) : RefCheck() {
         override val opcode: Int get() = if (targetType.nullable) 0x15_FB else 0x14_FB
     }
-    public data class RefCast(override val targetType: RefType) : RefCheck() {
-        override val opcode: Int get() = if (targetType.nullable) 0x17_FB else 0x16_FB
+    public data class RefCast(
+        override val targetType: RefType,
+        public val descriptor: Boolean = false,
+    ) : RefCheck() {
+        override val opcode: Int get() = when {
+            descriptor -> if (targetType.nullable) 0x24_FB else 0x23_FB
+            else -> if (targetType.nullable) 0x17_FB else 0x16_FB
+        }
+    }
+    public data class RefGetDesc(public val typeIndex: Int) : Reference() {
+        override val opcode: Int = 0x22_FB
     }
     public data class BrOnCast(
         public val depth: Int,
         public val sourceType: RefType,
         public val targetType: RefType,
         public val onFailure: Boolean = false,
+        public val descriptor: Boolean = false,
     ) : Reference() {
-        override val opcode: Int get() = if (onFailure) 0x19_FB else 0x18_FB
+        override val opcode: Int get() = when {
+            descriptor -> if (onFailure) 0x26_FB else 0x25_FB
+            else -> if (onFailure) 0x19_FB else 0x18_FB
+        }
     }
 
     // --- Parametric ---
@@ -107,6 +120,29 @@ public sealed class Instr {
         override val opcode: Int get() = if (tail) 0x15 else 0x14
     }
 
+    public sealed class StackSwitching : Instr()
+    public data class ContNew(public val typeIndex: Int) : StackSwitching() { override val opcode: Int = 0xE0 }
+    public data class ContBind(public val from: Int, public val to: Int) : StackSwitching() { override val opcode: Int = 0xE1 }
+    public data class Suspend(public val tagIndex: Int) : StackSwitching() { override val opcode: Int = 0xE2 }
+    /** A null depth denotes a symmetric switch handler. */
+    public data class On(public val tagIndex: Int, public val depth: Int?)
+    public data class Resume(
+        public val typeIndex: Int,
+        public val handlers: List<On>,
+        public val throwTag: Int? = null,
+        public val throwRef: Boolean = false,
+    ) : StackSwitching() {
+        init { require(throwTag == null || !throwRef) }
+        override val opcode: Int get() = when {
+            throwTag != null -> 0xE4
+            throwRef -> 0xE5
+            else -> 0xE3
+        }
+    }
+    public data class Switch(public val typeIndex: Int, public val tagIndex: Int) : StackSwitching() {
+        override val opcode: Int = 0xE6
+    }
+
     // --- Standardized exception handling ---
     public data class Throw(public val tagIndex: Int) : Instr() { override val opcode: Int = 0x08 }
     public object ThrowRef : Instr() { override val opcode: Int = 0x0A }
@@ -151,6 +187,20 @@ public sealed class Instr {
         public constructor(opcode: Int, align: Int, offset: UInt, memoryIndex: Int = 0) :
             this(opcode, align, offset.toULong(), memoryIndex)
     }
+    /** A memarg with an array type. It consumes a reference before the byte address. */
+    public class ArrayAccess internal constructor(
+        override val opcode: Int,
+        public val typeIndex: Int,
+        public val align: Int,
+        public val offset: UInt,
+        public val lane: Int = -1,
+    ) : Instr() {
+        internal val vector = if (opcode and 255 == 0xfd) SimdOperator.fromCode(opcode ushr 8) else null
+        internal val scalar = scalarAccess(opcode)
+        internal val bytes: Int get() = vector?.memoryBytes ?: checkNotNull(scalar).width
+        internal val store: Boolean get() = if (vector != null) vector.result == null else opcode in 0x36..0x3e
+    }
+
     public data class MemorySize(public val memoryIndex: Int = 0) : Instr() {
         override val opcode: Int get() = 0x3F
     }
@@ -238,7 +288,7 @@ public sealed class Instr {
         }
     }
 
-    /** Scalar operations, including the eight FC-prefixed saturating conversions. */
+    /** Scalar operations, including FC-prefixed saturating conversions and rounding variants. */
     public class Numeric internal constructor(
         override val opcode: Int,
         public val input: ValType,
@@ -262,8 +312,15 @@ public sealed class Instr {
     public sealed class GcInitializer : Gc() {
         public abstract val typeIndex: Int
     }
-    public data class StructNew(override val typeIndex: Int, public val defaults: Boolean = false) : GcInitializer() {
-        override val opcode: Int get() = if (defaults) 0x01_FB else 0x00_FB
+    public data class StructNew(
+        override val typeIndex: Int,
+        public val defaults: Boolean = false,
+        public val descriptor: Boolean = false,
+    ) : GcInitializer() {
+        override val opcode: Int get() = when {
+            descriptor -> if (defaults) 0x21_FB else 0x20_FB
+            else -> if (defaults) 0x01_FB else 0x00_FB
+        }
     }
     public data class StructGet(
         public val typeIndex: Int,
@@ -340,26 +397,16 @@ public sealed class Instr {
         ) : Simd(op)
     }
 
-    /** Deferred thread operations. */
-    public class RawImmediate(
-        public override val opcode: Int,
-        immediates: LongArray,
-        bytes: ByteArray,
+    public data class Atomic(
+        public val operation: AtomicOperator,
+        public val memoryIndex: Int = 0,
+        public val align: Int = operation.alignment,
+        public val offset: ULong = 0uL,
+        public val explicitOrder: AtomicOrder? = null,
+        public val arrayType: Int? = null,
     ) : Instr() {
-        private val immediateValues: LongArray = immediates.copyOf()
-        private val byteValues: ByteArray = bytes.copyOf()
-        public val immediates: LongArray get() = immediateValues.copyOf()
-        public val bytes: ByteArray get() = byteValues.copyOf()
-        internal val rawImmediates: LongArray get() = immediateValues
-        internal val rawBytes: ByteArray get() = byteValues
-
-        override fun equals(other: Any?): Boolean =
-            other is RawImmediate &&
-                opcode == other.opcode &&
-                immediateValues.contentEquals(other.immediateValues) &&
-                byteValues.contentEquals(other.byteValues)
-        override fun hashCode(): Int =
-            (opcode * 31 + immediateValues.contentHashCode()) * 31 + byteValues.contentHashCode()
+        public val order: AtomicOrder get() = explicitOrder ?: AtomicOrder.SequentiallyConsistent
+        override val opcode: Int get() = (operation.subOpcode shl 8) or 0xFE
     }
 }
 

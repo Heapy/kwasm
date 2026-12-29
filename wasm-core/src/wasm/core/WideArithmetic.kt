@@ -1,5 +1,7 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.ir.unsignedMultiplyHigh
+
 /** Wasm stack order is lhs.lo, lhs.hi, rhs.lo, rhs.hi. Pop both operands before publishing either result. */
 internal fun execWideArithmetic(sub: Int, stack: RuntimeValueStack) {
     val last = stack.removeLastI64()
@@ -28,16 +30,4 @@ internal fun execWideArithmetic(sub: Int, stack: RuntimeValueStack) {
         stack.addLastI64(previous * last)
         stack.addLastI64(result)
     }
-}
-
-/** Accumulate the middle limbs separately so each partial sum fits in 64 unsigned bits. */
-private fun unsignedMultiplyHigh(a: Long, b: Long): Long {
-    val mask = 0xffff_ffffL
-    val al = a and mask
-    val ah = a ushr 32
-    val bl = b and mask
-    val bh = b ushr 32
-    val first = ah * bl + ((al * bl) ushr 32)
-    val second = al * bh + (first and mask)
-    return ah * bh + (first ushr 32) + (second ushr 32)
 }

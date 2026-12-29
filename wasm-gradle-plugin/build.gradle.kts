@@ -15,8 +15,11 @@ kotlin {
 
 dependencies {
     api(project(":annotations"))
+    implementation(project(":compiler"))
     implementation(libs.kotlin.gradle.plugin)
     implementation(libs.ksp.gradle.plugin)
+    testImplementation(project(":test-support-wat"))
+    testImplementation(project(":snapshot"))
     testImplementation(gradleTestKit())
     testImplementation(kotlin("test"))
 }

@@ -1,7 +1,9 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.snapshot.CheckpointWriter
 import io.heapy.kwasm.GuestSuspended
 import io.heapy.kwasm.HostSnapshotHooks
+import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.snapshot.HostIdentity
 import io.heapy.kwasm.snapshot.SnapshotLimits
 import kotlinx.coroutines.Job
@@ -13,8 +15,14 @@ internal class GraphWriter(
     hooks: HostSnapshotHooks?,
 ) : GraphIndex(runtime, limits, hooks) {
     private val pipes = mutableListOf<Pipe>()
+    private val exported = mutableSetOf<Pipe>()
     private val owners = mutableMapOf<ComponentTask, Pair<Activation, Subtask>>()
     private val jobs = mutableSetOf<Job>()
+
+    private fun context(frame: Activation, values: LongArray) {
+        if (frame.plan.contextType == ValType.I64) values.forEach(out::long)
+        else values.forEach { out.int(it.toInt()) }
+    }
 
     fun save(root: ComponentTask?, suspended: List<GuestSuspended>) = with(out) {
         val channels = linkedSetOf<Pipe>()
@@ -26,17 +34,44 @@ internal class GraphWriter(
                 if (handle is Subtask) handle.task?.let { owners[it] = frame to handle }
             }
         }
+        for (value in runtime.values) {
+            for (handle in value.resources) {
+                if (handle.type != null) continue
+                val pipe = (handle.value as? PipeReader)?.pipe ?: invalidState("external channel in a component value")
+                if (pipe.runtime !== runtime || pipe.reader != null || pipe.readerClosed ||
+                    pipe.transfer != null || !exported.add(pipe)
+                ) invalidState("invalid exported reader")
+                channels.add(pipe)
+            }
+        }
         pipes.addAll(channels)
         int(pipes.size)
         pipes.forEach { pipe(it) }
         for (frame in frames) {
             int(frame.pressure)
-            frame.scratchContext.forEach(::int)
+            context(frame, frame.scratchContext)
             val table = frame.handles
             int(table.slots.size - 1)
             for (index in 1 until table.slots.size) slot(frame, table.slots[index])
             int(table.free.size)
             table.free.forEach(::int)
+        }
+        if (runtime.values.isNotEmpty()) {
+            int(runtime.values.size)
+            for (value in runtime.values) {
+                val data = value.bytes
+                flag(data != null)
+                if (data != null) {
+                    if (value.claimed) invalidState("initializer has not consumed its arguments")
+                    blob(data, policy.maxTransferBytes)
+                    for (handle in value.resources) {
+                        if (handle.type == null) {
+                            int(3)
+                            int(pipes.id((handle.value as PipeReader).pipe))
+                        } else slot(checkNotNull(value.origin), handle)
+                    }
+                }
+            }
         }
         val threads = scheduler.threads
         if (root == null && (threads.isNotEmpty() || jobs.isNotEmpty() || suspended.isNotEmpty())) {
@@ -64,8 +99,8 @@ internal class GraphWriter(
             int(thread.index)
             flag(thread.entry != null)
             thread.entry?.let { address(runtime, it) }
-            int(thread.argument)
-            thread.context.forEach(::int)
+            if (thread.entry?.type?.params?.single() == ValType.I64) long(thread.argument) else int(thread.argument.toInt())
+            context(thread.frame, thread.context)
             flag(thread.suspended)
             flag(thread.frame.exclusive === thread)
             flag(thread.callbackYield)
@@ -80,7 +115,7 @@ internal class GraphWriter(
     }
 
     private fun pipe(pipe: Pipe) = with(out) {
-        if (pipe.hasPull || (pipe.reader == null && pipe.transfer == null && !pipe.readerClosed) ||
+        if (pipe.hasPull || (pipe.reader == null && pipe.transfer == null && !pipe.readerClosed && pipe !in exported) ||
             pipe.writer == null && !pipe.writerClosed
         ) invalidState("channel still owned by an external host")
         int(wires.id(pipe.wire))

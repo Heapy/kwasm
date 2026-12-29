@@ -12,7 +12,13 @@ internal enum class Encoding { UTF8, UTF16, COMPACT }
 
 internal class Options {
     var encoding = Encoding.UTF8
+    var pointer = Pointer.P32
+        private set
     var memory: Ref? = null
+        set(value) {
+            field = value
+            pointer = if ((value?.coreType as? MemoryType)?.limits?.indexType == IndexType.I64) Pointer.P64 else Pointer.P32
+        }
     var realloc: Ref? = null
     var post: Ref? = null
     var callback: Ref? = null
@@ -33,13 +39,8 @@ internal class Builtin(
     val data: Wire? = null,
     val table: Ref? = null,
     val slot: Int = 0,
+    val entryType: FuncType? = null,
 ) : Definition
-
-private fun Decoder.memory(): Ref = read(Sort.MEMORY).also {
-    valid((it.coreType as MemoryType).limits.indexType == IndexType.I32) {
-        "canonical ABI requires a memory32 memory"
-    }
-}
 
 private fun Decoder.options(lift: Boolean = false): Options {
     val result = Options()
@@ -52,10 +53,8 @@ private fun Decoder.options(lift: Boolean = false): Options {
         seen = seen or bit
         when (tag) {
             0, 1, 2 -> result.encoding = Encoding.entries[tag]
-            3 -> result.memory = memory()
-            4 -> result.realloc = read(Sort.CORE_FUNC).also {
-                valid(it.funcType == FuncType(List(4) { I32 }, listOf(I32))) { "invalid realloc type" }
-            }
+            3 -> result.memory = read(Sort.MEMORY)
+            4 -> result.realloc = read(Sort.CORE_FUNC)
             5 -> result.post = read(Sort.CORE_FUNC)
             6 -> result.async = true
             7 -> result.callback = read(Sort.CORE_FUNC).also {
@@ -65,7 +64,11 @@ private fun Decoder.options(lift: Boolean = false): Options {
     }
     valid(result.callback == null || lift && result.async) { "callback requires async lift" }
     valid(result.post == null || lift && !result.async) { "post-return requires synchronous lift" }
-    valid(result.realloc == null || result.memory != null) { "realloc without memory" }
+    result.realloc?.let {
+        valid(result.memory != null) { "realloc without memory" }
+        val type = result.pointer.type
+        valid(it.funcType == FuncType(List(4) { type }, listOf(type))) { "invalid realloc type" }
+    }
     return result
 }
 
@@ -79,7 +82,6 @@ private fun Decoder.lift() {
     options.post?.let {
         valid(it.funcType == FuncType(core.results, emptyList())) { "invalid post-return type" }
     }
-    valid(!options.async || options.callback != null) { "stackful async lift is not enabled" }
     scope.add(Ref(Port(Sort.FUNCTION, type)), Lift(source, type, options))
 }
 
@@ -91,6 +93,8 @@ private fun Decoder.lower() {
     val core = type.coreSignature(false, options)
     scope.add(Ref(Port(Sort.CORE_FUNC, CoreType(core))), Lower(source, type, options))
 }
+
+private fun Decoder.cancelOptions(): Options = Options().also { it.async = optional { true } ?: false }
 
 internal fun Decoder.canonical() {
     val op = byte()
@@ -107,24 +111,28 @@ internal fun Decoder.canonical() {
             builtin(1, op != 3, Builtin(op, resource = resource))
         }
         0x05, 0x24, 0x25 -> builtin(0, false)
-        0x06 -> {
-            expect(0)
-            builtin(1, true)
-        }
+        0x06 -> builtin(1, true, Builtin(op, cancelOptions()))
         0x09 -> {
             val result = result()
             val options = options()
             valid(!options.async && options.realloc == null) { "invalid task.return option" }
-            val flat = result.layout.flat
+            val flat = result.layout(options.pointer).flat
             val indirect = flat.size > 16
             options.requireStorage(indirect || result.hasPointer, false)
-            scope.add(Ref(coreFunction(if (indirect) listOf(I32) else flat, emptyList())), Builtin(op, options, data = result))
+            scope.add(Ref(coreFunction(if (indirect) listOf(options.pointer.type) else flat, emptyList())), Builtin(op, options, data = result))
         }
         0x0a, 0x0b -> {
-            expect(0x7f)
+            val type = when (byte()) {
+                0x7f -> I32
+                0x7e -> I64
+                else -> malformed("invalid context type")
+            }
+            valid(plan.contextType == null || plan.contextType == type) { "mixed context widths" }
+            plan.contextType = type
             val index = index()
             valid(index in 0..1) { "unknown context slot" }
-            builtin(if (op == 0x0a) 0 else 1, op == 0x0a, Builtin(op, slot = index))
+            val signature = if (op == 0x0a) coreFunction(emptyList(), listOf(type)) else coreFunction(listOf(type), emptyList())
+            scope.add(Ref(signature), Builtin(op, slot = index))
         }
         0x0c, 0x29, in 0x2a..0x2d -> {
             expect(0)
@@ -139,33 +147,36 @@ internal fun Decoder.canonical() {
                 0 -> scope.add(Ref(coreFunction(emptyList(), listOf(I64))), Builtin(op, data = t))
                 1, 2 -> {
                     val options = options()
-                    valid(options.async) { "synchronous channel copy is not enabled" }
                     val element = t.parts.single()
                     options.requireStorage(element.kind != Kind.UNIT, action == 1 && element.hasPointer)
-                    builtin(if (stream) 3 else 2, true, Builtin(op, options, data = t))
+                    val addr = options.pointer.type
+                    val signature = if (stream) coreFunction(listOf(I32, addr, addr), listOf(addr))
+                    else coreFunction(listOf(I32, addr), listOf(I32))
+                    scope.add(Ref(signature), Builtin(op, options, data = t))
                 }
-                3, 4 -> {
-                    expect(0)
-                    builtin(1, true, Builtin(op, data = t))
-                }
+                3, 4 -> builtin(1, true, Builtin(op, cancelOptions(), data = t))
                 5, 6 -> builtin(1, false, Builtin(op, data = t))
             }
         }
         0x1f, 0x26 -> builtin(0, true)
         0x20, 0x21 -> {
             expect(0)
-            builtin(2, true, Builtin(op, Options().also { it.memory = memory() }))
+            val options = Options().also { it.memory = read(Sort.MEMORY) }
+            val signature = coreFunction(listOf(I32, options.pointer.type), listOf(I32))
+            scope.add(Ref(signature), Builtin(op, options))
         }
         0x23 -> builtin(2, false)
         0x27 -> {
-            val type = read(Sort.CORE_TYPE).shape as? CoreType
-            valid(type?.type == FuncType(listOf(I32), emptyList())) { "invalid thread entry type" }
+            val entry = (read(Sort.CORE_TYPE).shape as? CoreType)?.type as? FuncType
+                ?: invalid("expected thread function type")
+            val arg = entry.params.singleOrNull()
+            valid((arg == I32 || arg == I64) && entry.results.isEmpty()) { "invalid thread entry type" }
             val table = read(Sort.TABLE)
             val target = table.coreType as TableType
-            valid(target.limits.indexType == IndexType.I32 && target.element == FuncRefType) {
-                "thread.new-indirect requires a 32-bit funcref table"
-            }
-            builtin(2, true, Builtin(op, table = table))
+            valid(target.element == FuncRefType) { "thread.new-indirect requires a funcref table" }
+            val index = if (target.limits.indexType == IndexType.I64) I64 else I32
+            val signature = coreFunction(listOf(index, entry.params.single()), listOf(I32))
+            scope.add(Ref(signature), Builtin(op, table = table, entryType = entry))
         }
         else -> malformed("unsupported canonical operation 0x${op.toString(16)}")
     }

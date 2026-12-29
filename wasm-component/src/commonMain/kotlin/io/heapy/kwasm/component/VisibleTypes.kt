@@ -63,7 +63,7 @@ internal class VisibleTypes {
                     shape.params.forEach(::value)
                     value(shape.result)
                 }
-                is Wire -> if (shape.resource == null) shape.parts.forEach(::value) else value(shape)
+                is Wire -> if (port.sort != Sort.VALUE && shape.resource == null) shape.parts.forEach(::value) else value(shape)
                 is Interface -> {
                     if (port.sort == Sort.INSTANCE && visited.add(shape)) shape.fields.values.forEach(::member)
                 }

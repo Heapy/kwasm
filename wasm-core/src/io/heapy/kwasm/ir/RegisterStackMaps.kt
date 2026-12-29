@@ -152,19 +152,42 @@ private fun RegisterPlan.verifyVectorKernel(row: Int, map: InstructionState) {
     val site = sites[row]
     val body = scopes[row].body
     val pointer = code[pos + 1]
-    check(usesMemory && site.height >= 2 && site.after == site.offset + 5)
+    check(usesMemory && site.height >= 2)
     check(pointer in 0 until locals && map.locals[pointer] === ValType.I32)
-    check(operand(site, site.height - 2) == pointer && operand(site, site.height - 1) == pointer)
-    check((body[site.pc + 1] as Instr.LocalGet).index == pointer)
-    check((body[site.pc + 3] as Instr.Simd).operation === spec.operation)
+    check(operand(site, site.height - 2) == pointer)
+    if (spec !is VectorFill) check(operand(site, site.height - 1) == pointer)
     fun checkAccess(delta: Int, op: Int, offset: Int) {
         val access = body[site.pc + delta] as Instr.Simd.Memory
         check(access.operation.subOpcode == op && access.memoryIndex == 0 && access.offset == offset.toULong())
     }
-    checkAccess(0, 0, spec.left)
-    checkAccess(2, 0, spec.right)
-    checkAccess(4, 11, spec.output)
+    when (spec) {
+        is VectorKernelSpec -> {
+            check(site.after == site.offset + 5)
+            check((body[site.pc + 1] as Instr.LocalGet).index == pointer)
+            check((body[site.pc + 3] as Instr.Simd).operation === spec.operation)
+            checkAccess(0, 0, spec.left)
+            checkAccess(2, 0, spec.right)
+            checkAccess(4, 11, spec.output)
+        }
+        is VectorCopy -> {
+            check(site.after == site.offset + 2)
+            checkAccess(0, 0, spec.source)
+            checkAccess(1, 11, spec.output)
+        }
+        is VectorFill -> {
+            check(site.after == site.offset + 1)
+            check(body[site.pc - 1] == Instr.Simd.Constant(spec.low, spec.high))
+            checkAccess(0, 11, spec.output)
+        }
+    }
     check(code[pos + 2] == spec.displacement)
+    if (binding is VectorBinding.Loop) {
+        val loop = binding.region
+        check(loop.pointer == pointer && loop.prefix + 2 == site.height && site.pc == 2)
+        check(loop.headerOffset + site.pc == site.offset && loop.cost == body.size)
+        check(loop.pointerName < 0 && loop.nextName > 0)
+        check(loop.immediate || loop.limit != pointer && map.locals[loop.limit] === ValType.I32)
+    }
 }
 
 private fun RegisterPlan.verifyVectorLoad(row: Int, map: InstructionState) {

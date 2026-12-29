@@ -23,8 +23,11 @@ class NativeFilesystemTest {
         val directory = NativeFileSystem(path)
         try {
             checkFilesystem(directory)
+            checkPreview2Files(directory)
         } finally {
             directory.close()
+            for (file in listOf("link", "other", "alias", "sub/a")) unlink("$path/$file")
+            rmdir("$path/sub")
             unlink("$path/data")
             unlink("$path/renamed")
             rmdir(path)

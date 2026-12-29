@@ -26,6 +26,11 @@ internal fun dispatchGuestException(store: Store, origin: GuestCallFrame, op: Ir
         else -> error("invalid throw opcode")
     }
 
+    return dispatchGuestException(store, exception)
+}
+
+internal fun dispatchGuestException(store: Store, exception: GuestException): Boolean {
+    val stack = store.stack
     for (frameIndex in stack.frames.lastIndex downTo 0) {
         val frame = stack.frames[frameIndex]
         var index = frame.controls.lastIndex

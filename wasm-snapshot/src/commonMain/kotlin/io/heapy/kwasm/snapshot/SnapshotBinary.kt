@@ -5,6 +5,8 @@ import io.heapy.kwasm.ExecutionLimits
 import io.heapy.kwasm.FuelExhaustionPolicy
 import io.heapy.kwasm.GcHeapCost
 import io.heapy.kwasm.GcObject
+import io.heapy.kwasm.GraphStorage
+import io.heapy.kwasm.GuestContinuation
 import io.heapy.kwasm.GuestException
 import io.heapy.kwasm.GuestHeapNode
 import io.heapy.kwasm.ImportAliases
@@ -14,6 +16,7 @@ import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.RuntimeBodyBranch
 import io.heapy.kwasm.RuntimeBodyPathBuilder
 import io.heapy.kwasm.RuntimeBodyStep
+import io.heapy.kwasm.RuntimeContinuationSnapshot
 import io.heapy.kwasm.RuntimeControlSnapshot
 import io.heapy.kwasm.RuntimeFrameSnapshot
 import io.heapy.kwasm.RuntimeHostSnapshot
@@ -32,6 +35,7 @@ import io.heapy.kwasm.TagInstance
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.WASM_RUNTIME_VERSION
 import io.heapy.kwasm.binary.ArrayType
+import io.heapy.kwasm.binary.ContType
 import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.StructType
@@ -97,6 +101,8 @@ internal object SnapshotBinary {
         var written: Long = 0
     }
 
+    internal class ImageOffsets(val memories: IntArray, val globals: IntArray)
+
     fun encode(
         instance: Instance,
         store: Store,
@@ -107,6 +113,7 @@ internal object SnapshotBinary {
         directMemories: List<MemoryInstance>? = null,
         destination: Destination? = null,
         component: ComponentHeap? = null,
+        image: ImageOffsets? = null,
     ): ByteArray {
         validateEncodeLimits(state, directMemories, limits, store.config.limits)
         val externs = ExternEncoder(hooks, limits)
@@ -157,7 +164,7 @@ internal object SnapshotBinary {
             u32(policy.maxGcArrayElements)
             u32(policy.maxLocalStackSlots)
             i64(policy.maxGcHeapBytes)
-            i64(policy.maxMemoryPages)
+            i64(policy.maxMemoryBytes)
             i64(policy.maxTableElements)
             u32(store.config.checkpointInterval)
             u8(if (store.config.fuelEnabled) 1 else 0)
@@ -187,8 +194,10 @@ internal object SnapshotBinary {
                     bytePayload(live.byteSize.toInt()) { output, offset, start, length ->
                         live.loadInto(start.toLong(), output, offset, length)
                     }
+                    if (image != null) image.memories[index] = absolutePosition() - live.byteSize.toInt()
                     return@repeat
                 }
+                require(image == null) { "a fixed image requires contiguous live memories" }
                 val memory = live?.snapshotMemory() ?: state.instance.memories[index]
                 val runs = memory.runs
                 if (runs == null) {
@@ -203,7 +212,7 @@ internal object SnapshotBinary {
                     i64(run.first)
                     i64(run.count)
                     u8(run.fill.toInt() and 255)
-                    run.data?.let { rawPayload(MemoryInstance.PAGE_SIZE, it::copyInto) }
+                    run.data?.let { rawPayload(it.size, it::copyInto) }
                 }
             }
         }
@@ -214,37 +223,26 @@ internal object SnapshotBinary {
             }
         }
         writer.section(SECTION_GLOBALS) {
-            values(state.instance.globals(), "global", externs, graph)
+            val globals = state.instance.globals()
+            if (image == null) values(globals, "global", externs, graph)
+            else {
+                u32(globals.size)
+                globals.forEachIndexed { index, v ->
+                    value(v, "global", externs, graph, index = index)
+                    val width = when (v) {
+                        is Value.I32 -> 4
+                        is Value.I64 -> 8
+                        else -> error("a fixed image requires integer globals")
+                    }
+                    image.globals[index] = absolutePosition() - width
+                }
+            }
         }
         writer.section(SECTION_VALUE_STACK) {
             values(state.valueStack(), "value stack slot", externs, graph)
         }
         writer.section(SECTION_FRAMES) {
-            u32(state.frames.size)
-            state.frames.forEachIndexed { frameIndex, frame ->
-                u32(frame.functionIndex)
-                u32(frame.stackBase)
-                values(frame.locals(), "frame $frameIndex local", externs, graph)
-                u32(frame.controls.size)
-                frame.controls.forEach { control ->
-                    u8(control.kind.ordinal)
-                    u8(0)
-                    u16(0)
-                    u32(control.pc)
-                    u32(control.stackBase)
-                    u32(control.parameterCount)
-                    u32(control.resultCount)
-                    u32(control.labelArity)
-                    u32(control.bodyPath.size)
-                    control.bodyPath.forEach { step ->
-                        u32(step.instructionIndex)
-                        u8(step.branch.ordinal)
-                        u8(0)
-                        u16(0)
-                        i32(step.branchIndex)
-                    }
-                }
-            }
+            frames(state.frames, externs, graph, embedded = false)
         }
         writer.section(SECTION_PENDING_IMPORT) {
             val pending = state.pendingImport
@@ -441,7 +439,7 @@ internal object SnapshotBinary {
             maxGcArrayElements = configReader.int("maximum GC array elements"),
             maxLocalStackSlots = configReader.int("maximum local stack slots"),
             maxGcHeapBytes = configReader.limit("GC heap"),
-            maxMemoryPages = configReader.limit("memory pages"),
+            maxMemoryBytes = configReader.limit("memory bytes"),
             maxTableElements = configReader.limit("table elements"),
         )
         val configuration = SnapshotConfiguration(
@@ -475,7 +473,7 @@ internal object SnapshotBinary {
         )
         val externs = ExternDecoder(hooks)
         val graph = graphPayload?.let { decodeHeapGraph(it, externs, limits, policy, module, component) }
-            ?: DecodedGraph(component?.decoded.orEmpty(), component)
+            ?: DecodedGraph(component?.nodes.orEmpty(), component)
         val tables = decodeTables(tablesPayload!!, externs, graph, storageLimits, storage)
         val globals = decodeValues(
             globalsPayload!!,
@@ -579,9 +577,8 @@ internal object SnapshotBinary {
     }
 
     private fun SnapshotLimits.boundStorage(policy: ExecutionLimits): SnapshotLimits {
-        val pages = policy.maxMemoryPages
+        val bytes = policy.maxMemoryBytes
         val elements = policy.maxTableElements
-        val bytes = minOf(pages, Long.MAX_VALUE / MemoryInstance.PAGE_SIZE) * MemoryInstance.PAGE_SIZE
         if (bytes >= maxTotalMemoryBytes && elements >= maxTableElements) return this
         return copy(
             maxTotalMemoryBytes = minOf(maxTotalMemoryBytes, bytes),
@@ -609,18 +606,19 @@ internal object SnapshotBinary {
                     "total memory bytes $total exceed limit ${limits.maxTotalMemoryBytes}",
                 )
             }
-            if (available != null && total / MemoryInstance.PAGE_SIZE > available.memoryPages) {
-                throw SnapshotStateException("the target store has only ${available.memoryPages} memory pages available")
+            if (available != null && total > available.memoryBytes) {
+                throw SnapshotStateException("the target store has only ${available.memoryBytes} memory bytes available")
             }
             if (size <= MemoryInstance.MAX_CONTIGUOUS_BYTES) {
                 memories += reader.memory(size.toInt(), "memory $index bytes", readMemory)
                 return@repeat
             }
-            if (!sparse || size % MemoryInstance.PAGE_SIZE != 0L) {
+            if (!sparse) {
                 throw SnapshotFormatException("invalid sparse memory $index size or missing feature flag")
             }
             sawSparse = true
-            val pages = size / MemoryInstance.PAGE_SIZE
+            val full = size / MemoryInstance.STORAGE_BLOCK_BYTES
+            val tail = (size % MemoryInstance.STORAGE_BLOCK_BYTES).toInt()
             val runCount = reader.count("memory $index run", remainingRuns, 17)
             remainingRuns -= runCount
             val runs = ArrayList<RuntimeMemoryRun>(runCount)
@@ -629,11 +627,13 @@ internal object SnapshotBinary {
                 val first = reader.i64("first page")
                 val length = reader.i64("page count")
                 val fill = reader.u8("page fill").toByte()
-                if (first < end || length <= 0 || length > pages - first || (fill == 0.toByte() && length != 1L)) {
-                    throw SnapshotFormatException("invalid page range in memory $index")
-                }
-                val data = if (fill == 0.toByte()) {
-                    reader.memory(MemoryInstance.PAGE_SIZE, "page data", readMemory)
+                val raw = fill == 0.toByte()
+                val partial = first == full && tail > 0
+                if (first < end || length <= 0 || (raw && length != 1L) ||
+                    (if (partial) !raw else length > full - first)
+                ) throw SnapshotFormatException("invalid block range in memory $index")
+                val data = if (raw) {
+                    reader.memory(if (partial) tail else MemoryInstance.STORAGE_BLOCK_BYTES, "block data", readMemory)
                 } else null
                 runs += RuntimeMemoryRun(first, length, fill, data)
                 end = first + length
@@ -692,13 +692,14 @@ internal object SnapshotBinary {
         externs: ExternDecoder,
         graph: DecodedGraph,
         limits: SnapshotLimits = SnapshotLimits(),
+        embedded: Boolean = false,
     ): List<Value> {
         val count = reader.count(label, maximum, 1)
         val values = ArrayList<Value>(count)
         repeat(count) { index ->
             values += reader.value(label, externs, graph, limits, index = index)
         }
-        reader.requireEof("$label section")
+        if (!embedded) reader.requireEof("$label section")
         return values
     }
 
@@ -708,9 +709,12 @@ internal object SnapshotBinary {
         graph: DecodedGraph,
         limits: SnapshotLimits,
         policy: ExecutionLimits,
+        embedded: Boolean = false,
+        localBudget: Int = policy.maxLocalStackSlots,
     ): List<RuntimeFrameSnapshot> {
-        val count = reader.count("frame", minOf(limits.maxFrames, policy.maxFrames), 16)
-        var remainingLocals = policy.maxLocalStackSlots
+        val count = reader.count("frame", minOf(limits.maxFrames - graph.parkedFrames, policy.maxFrames), 16)
+        if (embedded) graph.parkedFrames += count
+        var remainingLocals = minOf(policy.maxLocalStackSlots, localBudget)
         val frames = ArrayList<RuntimeFrameSnapshot>(count)
         repeat(count) { frameIndex ->
             val functionIndex = reader.int("frame $frameIndex function index")
@@ -813,11 +817,15 @@ internal object SnapshotBinary {
                     parameterCount,
                     resultCount,
                     labelArity,
+                    caughtException = if (embedded) {
+                        (reader.value("suspended exception", externs, graph, limits) as? Value.Ref.Exn
+                            ?: throw SnapshotFormatException("invalid suspended exception")).value
+                    } else null,
                 )
             }
             frames += RuntimeFrameSnapshot(functionIndex, locals, stackBase, controls)
         }
-        reader.requireEof("frames section")
+        if (!embedded) reader.requireEof("frames section")
         return frames
     }
 
@@ -911,6 +919,7 @@ internal object SnapshotBinary {
     ): DecodedGraph {
         val count = reader.count("heap node", limits.maxHeapObjects, 12)
         val descriptors = ArrayList<GuestHeapNode>(count)
+        val continuationSizes = mutableMapOf<GuestContinuation, Int>()
         var totalValues = 0L
         var heapBytes = 0L
         var minimumBytes = count * 12L
@@ -919,20 +928,31 @@ internal object SnapshotBinary {
         // room for the rest of the directory and all known payloads before allocating.
         repeat(count) { index ->
             val kind = reader.u8("heap node $index kind")
-            if (reader.u8("heap node $index reserved byte") != 0 ||
-                reader.u16("heap node $index reserved field") != 0
-            ) throw SnapshotFormatException("heap node $index has non-zero reserved fields")
+            val member = reader.u8("heap node $index member") or (reader.u16("heap node $index member") shl 8)
+            if (component == null && member != 0) {
+                throw SnapshotFormatException("heap node $index has non-zero reserved fields")
+            }
             val typeIndex = reader.int("heap node $index type/tag index")
             val size = reader.int("heap node $index value count")
             totalValues += size
             if (totalValues > limits.maxHeapValues) {
                 throw SnapshotFormatException("heap graph value count $totalValues exceeds limit ${limits.maxHeapValues}")
             }
-            val type = module?.types?.getOrNull(typeIndex)
+            val owner = component?.let { graph ->
+                graph.instances.getOrNull(member)
+                    ?: throw SnapshotFormatException("heap node $index has unknown member $member")
+            }
+            val type = (owner?.module ?: module)?.types?.getOrNull(typeIndex)
             val width = when (kind) {
                 0 -> {
                     if (type !is StructType || type.fields.size != size) {
                         throw SnapshotFormatException("heap node $index has an invalid struct type or field count")
+                    }
+                    if (type.descriptor != null) {
+                        if (++totalValues > limits.maxHeapValues) {
+                            throw SnapshotFormatException("descriptor exceeds the heap value budget")
+                        }
+                        minimumBytes += 6 // node id plus reference tag and presence
                     }
                     heapBytes += GcHeapCost.struct(type)
                     1
@@ -949,6 +969,11 @@ internal object SnapshotBinary {
                     heapBytes += GcHeapCost.exception(size)
                     1
                 }
+                3 -> {
+                    if (type !is ContType) throw SnapshotFormatException("heap node $index has an invalid continuation type")
+                    heapBytes += GcHeapCost.continuation(0, 0, 0)
+                    1
+                }
                 else -> throw SnapshotFormatException("heap node $index has unknown kind $kind")
             }
             if (heapBytes > policy.maxGcHeapBytes) {
@@ -961,19 +986,36 @@ internal object SnapshotBinary {
             if (minimumBytes > available) {
                 throw SnapshotFormatException("heap node $index does not fit in the heap section")
             }
-            descriptors += when (kind) {
+            val node = when (kind) {
                 0 -> StructObject(null, typeIndex, type as StructType)
                 1 -> ArrayObject(null, typeIndex, (type as ArrayType).field.storage, size)
-                else -> GuestException(typeIndex, size)
+                2 -> GuestException(typeIndex, size)
+                else -> GuestContinuation(typeIndex).also { continuationSizes[it] = size }
             }
+            if (owner != null) checkNotNull(component).owners.record(node, owner)
+            descriptors += node
         }
-        val graph = DecodedGraph(component?.decoded?.apply { addAll(descriptors) } ?: descriptors, component)
+        val graph = DecodedGraph(component?.nodes?.apply { addAll(descriptors) } ?: descriptors, component)
         descriptors.forEachIndexed { index, node ->
             val prefix = "heap node $index value"
             when {
                 node is ArrayObject && node.isNumeric -> reader.numericArray(node, prefix)
-                node is GcObject -> for (i in node.indices) {
-                    node.restoreSlot(i, reader.value(prefix, externs, graph, limits, index = i))
+                node is GcObject -> {
+                    for (i in node.indices) {
+                        node.restoreSlot(i, reader.value(prefix, externs, graph, limits, index = i))
+                    }
+                    if (node is StructObject && node.hasDescriptor) {
+                        val descriptor = reader.value("heap node $index descriptor", externs, graph, limits) as? Value.Ref.Gc
+                        if (descriptor?.value !is StructObject) throw SnapshotFormatException("invalid struct descriptor")
+                        node.initializeDescriptor(descriptor)
+                    }
+                }
+                node is GuestContinuation -> {
+                    val size = continuationSizes.getValue(node)
+                    val state = decodeContinuation(reader, externs, graph, limits, policy, size)
+                    heapBytes += state.heapBytes - GcHeapCost.continuation(0, 0, 0)
+                    if (heapBytes > policy.maxGcHeapBytes) throw SnapshotFormatException("continuation exceeds guest heap limit")
+                    node.restore(state)
                 }
                 node is GuestException -> node.restoreArguments { i ->
                     reader.value(prefix, externs, graph, limits, index = i)
@@ -982,6 +1024,50 @@ internal object SnapshotBinary {
         }
         reader.requireEof("heap graph section")
         return graph
+    }
+
+    private fun decodeContinuation(
+        reader: SnapshotReader,
+        externs: ExternDecoder,
+        graph: DecodedGraph,
+        limits: SnapshotLimits,
+        policy: ExecutionLimits,
+        size: Int,
+    ): RuntimeContinuationSnapshot {
+        val kind = reader.u8("continuation state")
+        val bound = if (kind == 0) emptyList() else {
+            decodeValues(reader, "bound argument", minOf(size, limits.maxValues), externs, graph, limits, embedded = true)
+        }
+        val state = when (kind) {
+            0 -> RuntimeContinuationSnapshot(null, bound, emptyList(), emptyList())
+            1 -> {
+                val entry = reader.value("continuation entry", externs, graph, limits) as? Value.Ref.Func
+                    ?: throw SnapshotFormatException("invalid continuation function")
+                if (entry.index < 0) throw SnapshotFormatException("null continuation function")
+                RuntimeContinuationSnapshot(entry, bound, emptyList(), emptyList())
+            }
+            2, 3 -> {
+                val maximum = minOf(size - bound.size, limits.maxValues, policy.maxValueStackSlots)
+                val values = decodeValues(reader, "suspended operand", maximum, externs, graph, limits, embedded = true)
+                val frames = decodeFrames(
+                    reader, externs, graph, limits, policy,
+                    embedded = true, localBudget = size - bound.size - values.size,
+                )
+                if (frames.isEmpty()) throw SnapshotFormatException("empty suspended stack")
+                val members = if (kind == 2) null else {
+                    val group = graph.component ?: throw SnapshotFormatException("frame members outside a snapshot graph")
+                    IntArray(frames.size) {
+                        val index = reader.int("continuation frame $it member")
+                        if (index !in group.instances.indices) throw SnapshotFormatException("unknown frame member $index")
+                        index
+                    }
+                }
+                RuntimeContinuationSnapshot(null, bound, values, frames, members)
+            }
+            else -> throw SnapshotFormatException("unknown continuation state $kind")
+        }
+        if (state.size != size) throw SnapshotFormatException("continuation slot count mismatch")
+        return state
     }
 
     private data class Segments(
@@ -1079,15 +1165,17 @@ internal object SnapshotBinary {
         return a + b
     }
 
-    fun checkInstanceLimits(instance: Instance, limits: SnapshotLimits, local: Boolean = false) {
+    fun checkInstanceLimits(
+        instance: Instance, limits: SnapshotLimits, local: Boolean = false, storage: GraphStorage? = null,
+    ) {
         checkSectionCount(REQUIRED_SECTION_COUNT, limits)
         if (instance.module.elementSegments.size > limits.maxSegments ||
             instance.module.dataSegments.size > limits.maxSegments
         ) {
             throw SnapshotStateException("segment count exceeds limit ${limits.maxSegments}")
         }
-        val memories = if (local) instance.memories.drop(instance.imports.memories.size) else instance.snapshotMemories
-        val tables = if (local) instance.tables.drop(instance.imports.tables.size) else instance.snapshotTables
+        val memories = storage?.memories ?: if (local) instance.memories.drop(instance.imports.memories.size) else instance.snapshotMemories
+        val tables = storage?.tables ?: if (local) instance.tables.drop(instance.imports.tables.size) else instance.snapshotTables
         checkStorageLimits(
             memories.size, { memories[it].byteSize },
             tables.size, tables.sumOf { it.size.toLong() },
@@ -1141,33 +1229,13 @@ internal object SnapshotBinary {
         }
     }
 
-    private fun validateEncodeLimits(
-        state: RuntimeStoreSnapshot,
-        directMemories: List<MemoryInstance>?,
-        limits: SnapshotLimits,
-        policy: ExecutionLimits,
-    ) {
-        checkStorageLimits(
-            directMemories?.size ?: state.instance.memories.size,
-            { directMemories?.get(it)?.byteSize ?: state.instance.memories[it].byteSize },
-            state.instance.tables.size, state.instance.tables.sumOf { it.size.toLong() },
-            limits.boundStorage(policy),
-        )
-        if (state.instance.globals().size > limits.maxGlobals) {
-            throw SnapshotStateException(
-                "global count exceeds limit ${limits.maxGlobals}",
-            )
-        }
-        val maxValues = minOf(limits.maxValues, policy.maxValueStackSlots)
-        if (state.valueStack().size > maxValues) {
-            throw SnapshotStateException("value stack size exceeds limit $maxValues")
-        }
+    fun checkFrameLimits(frames: List<RuntimeFrameSnapshot>, limits: SnapshotLimits, policy: ExecutionLimits) {
         val maxFrames = minOf(limits.maxFrames, policy.maxFrames)
-        if (state.frames.size > maxFrames) {
+        if (frames.size > maxFrames) {
             throw SnapshotStateException("frame count exceeds limit $maxFrames")
         }
         var remainingLocals = policy.maxLocalStackSlots
-        state.frames.forEachIndexed { index, frame ->
+        frames.forEachIndexed { index, frame ->
             if (frame.localCount > remainingLocals) {
                 throw SnapshotStateException("local stack exceeds limit ${policy.maxLocalStackSlots}")
             }
@@ -1191,6 +1259,30 @@ internal object SnapshotBinary {
                 }
             }
         }
+    }
+
+    private fun validateEncodeLimits(
+        state: RuntimeStoreSnapshot,
+        directMemories: List<MemoryInstance>?,
+        limits: SnapshotLimits,
+        policy: ExecutionLimits,
+    ) {
+        checkStorageLimits(
+            directMemories?.size ?: state.instance.memories.size,
+            { directMemories?.get(it)?.byteSize ?: state.instance.memories[it].byteSize },
+            state.instance.tables.size, state.instance.tables.sumOf { it.size.toLong() },
+            limits.boundStorage(policy),
+        )
+        if (state.instance.globals().size > limits.maxGlobals) {
+            throw SnapshotStateException(
+                "global count exceeds limit ${limits.maxGlobals}",
+            )
+        }
+        val maxValues = minOf(limits.maxValues, policy.maxValueStackSlots)
+        if (state.valueStack().size > maxValues) {
+            throw SnapshotStateException("value stack size exceeds limit $maxValues")
+        }
+        checkFrameLimits(state.frames, limits, policy)
         state.pendingImport?.let {
             if (it.arguments().size > limits.maxValues) {
                 throw SnapshotStateException(
@@ -1323,6 +1415,9 @@ private class SnapshotWriter(
     // Offsets always refer to the metadata buffer, independent of deferred payload sizes.
     fun mark(): Int = size
 
+    // A standalone image is a ByteArray. Its addresses include any deferred memory payloads.
+    fun absolutePosition(): Int = encodedSize.toInt().also { check(it.toLong() == encodedSize) }
+
     fun u8(value: Int) {
         require(value in 0..0xFF)
         ensure(1)
@@ -1409,6 +1504,42 @@ private class SnapshotWriter(
             )
         }
         patchU64(lengthPosition, payloadSize.toULong())
+    }
+
+    fun frames(
+        frames: List<RuntimeFrameSnapshot>,
+        externs: ExternEncoder,
+        graph: SnapshotGraphEncoder,
+        embedded: Boolean,
+    ) {
+        u32(frames.size)
+        frames.forEachIndexed { frameIndex, frame ->
+            u32(frame.functionIndex)
+            u32(frame.stackBase)
+            values(frame.locals(), "frame $frameIndex local", externs, graph)
+            u32(frame.controls.size)
+            frame.controls.forEach { control ->
+                u8(control.kind.ordinal)
+                u8(0)
+                u16(0)
+                u32(control.pc)
+                u32(control.stackBase)
+                u32(control.parameterCount)
+                u32(control.resultCount)
+                u32(control.labelArity)
+                u32(control.bodyPath.size)
+                control.bodyPath.forEach { step ->
+                    u32(step.instructionIndex)
+                    u8(step.branch.ordinal)
+                    u8(0)
+                    u16(0)
+                    i32(step.branchIndex)
+                }
+                if (embedded) {
+                    value(Value.Ref.Exn(control.caughtException), "suspended exception", externs, graph)
+                }
+            }
+        }
     }
 
     fun values(values: List<Value>, prefix: String, externs: ExternEncoder, graph: SnapshotGraphEncoder) {
@@ -1514,6 +1645,12 @@ private class SnapshotWriter(
                     u32(graph.idOf(objectValue, valuePath(prefix, index)))
                 }
             }
+            is Value.Ref.Cont -> {
+                u8(15)
+                val continuation = value.value
+                u8(if (continuation == null) 0 else 1)
+                if (continuation != null) u32(graph.idOf(continuation, valuePath(prefix, index)))
+            }
             is Value.Ref.Exn -> {
                 u8(10)
                 val exception = value.value
@@ -1563,7 +1700,7 @@ private class SnapshotWriter(
 
     /** Payload offsets are always aligned to the element width, including 16-byte vectors. */
     private fun writeChunks(write: (ByteArray, Int, Int) -> Unit) {
-        val chunk = MemoryInstance.PAGE_SIZE
+        val chunk = MemoryInstance.STORAGE_BLOCK_BYTES
         val scratch = ByteArray(minOf(chunk, payloads.maxOfOrNull { it.size } ?: 0))
         var from = 0
         fun metadata(until: Int) {
@@ -1622,7 +1759,7 @@ private class SnapshotWriter(
 /** One bounded I/O window shared by the section directory and all payload readers. */
 private class SnapshotInput(private val source: SnapshotSource) {
     val size = source.size
-    val buffer = source.array ?: ByteArray(minOf(size, MemoryInstance.PAGE_SIZE.toLong()).toInt())
+    val buffer = source.array ?: ByteArray(minOf(size, MemoryInstance.STORAGE_BLOCK_BYTES.toLong()).toInt())
     private var start = 0L
     private var end = source.array?.size?.toLong() ?: 0L
 
@@ -1918,6 +2055,9 @@ private class SnapshotReader(
                 if (index >= owner.functionCount) throw SnapshotFormatException("$path has unknown function $index")
                 Value.Ref.Func(index, owner)
             }
+            15 -> if (boolean("$path continuation reference presence")) {
+                Value.Ref.Cont(graph.continuation(int("$path continuation id"), path))
+            } else Value.NULL_CONT
             else -> throw SnapshotFormatException("$path has unknown value tag $tag")
         }
     }
@@ -1967,12 +2107,18 @@ private class SnapshotGraphEncoder(
     private val component: ComponentHeap?,
 ) {
     private val nodes = mutableListOf<GuestHeapNode>()
+    private val continuations by lazy(LazyThreadSafetyMode.NONE) {
+        mutableMapOf<GuestContinuation, RuntimeContinuationSnapshot>()
+    }
+    private var frameCount = 0
     private val ids = component?.encoded ?: mutableMapOf<GuestHeapNode, Int>()
+
+    private var context = instance
 
     fun foreignOwner(value: Value.Ref.Func): Int? {
         val owner = value.owner ?: return null
-        if (owner === instance) return null
-        return component?.owners?.get(owner)
+        if (owner === context) return null
+        return component?.owners?.index(owner)
             ?: throw SnapshotStateException("function in a different instance outside the snapshot graph")
     }
 
@@ -1991,6 +2137,7 @@ private class SnapshotGraphEncoder(
         private set
 
     fun scan(state: RuntimeStoreSnapshot) {
+        frameCount = state.frames.size
         state.instance.tables.forEachIndexed { tableIndex, table ->
             scanValues(table.values(), "table $tableIndex element")
         }
@@ -2018,14 +2165,22 @@ private class SnapshotGraphEncoder(
         while (nodeIndex < nodes.size) {
             val prefix = "heap node $nodeIndex value"
             when (val node = nodes[nodeIndex]) {
+                is GuestContinuation -> {
+                    var slot = 0
+                    continuations.getValue(node).visitValues { scanValue(it, prefix, 0, slot++) }
+                }
                 is GuestException -> scanValues(node.arguments, prefix)
-                is StructObject -> node.visitReferences { i, ref -> scanValue(ref, prefix, 0, i) }
+                is StructObject -> {
+                    node.visitReferences { i, ref -> scanValue(ref, prefix, 0, i) }
+                    node.descriptor?.let { scanValue(it, "heap node $nodeIndex descriptor", 0) }
+                }
                 is ArrayObject -> if (!node.isNumeric) {
                     for (i in node.indices) scanValue(node[i], prefix, 0, i)
                 }
             }
             nodeIndex++
         }
+        component?.nodes?.addAll(nodes)
     }
 
     fun idOf(node: GuestHeapNode, path: String): Int =
@@ -2046,17 +2201,42 @@ private class SnapshotGraphEncoder(
                 is StructObject -> 0
                 is ArrayObject -> 1
                 is GuestException -> 2
+                is GuestContinuation -> 3
             })
-            writer.u8(0)
-            writer.u16(0)
+            // Each embedded member needs over 128 bytes even with empty storage.
+            // A ByteArray graph therefore fits a 24-bit index. Core reserves these bytes as zero.
+            val member = component?.owners?.let { it.index(it.source(node)) } ?: 0
+            writer.u8(member and 0xFF)
+            writer.u16(member ushr 8)
             writer.u32(when (node) {
                 is GcObject -> node.typeIndex
-                is GuestException -> canonicalTagIndex.getValue(node.tag)
+                is GuestContinuation -> node.typeIndex
+                is GuestException -> component?.owners?.tagIndex(node) ?: canonicalTagIndex.getValue(node.tag)
             })
             writer.u32(node.size)
         }
         nodes.forEachIndexed { nodeIndex, node ->
-            if (node is ArrayObject && node.isNumeric) {
+            // Compact function references in a payload use the allocating member's index space.
+            context = component?.owners?.source(node) ?: instance
+            if (node is GuestContinuation) {
+                val state = continuations.getValue(node)
+                val entry = state.entry
+                when {
+                    entry != null -> {
+                        writer.u8(1)
+                        writer.values(state.bound, "bound argument", externs, this)
+                        writer.value(entry, "continuation entry", externs, this)
+                    }
+                    state.frames.isNotEmpty() -> {
+                        writer.u8(if (state.frameMembers == null) 2 else 3)
+                        writer.values(state.bound, "bound argument", externs, this)
+                        writer.values(state.values, "suspended operand", externs, this)
+                        writer.frames(state.frames, externs, this, embedded = true)
+                        state.frameMembers?.forEach(writer::u32)
+                    }
+                    else -> writer.u8(0)
+                }
+            } else if (node is ArrayObject && node.isNumeric) {
                 val size = node.size.toLong() * node.storage.numericWidth
                 if (size > writer.remaining || size > Int.MAX_VALUE) {
                     throw SnapshotStateException("heap node $nodeIndex exceeds snapshot size limit")
@@ -2065,8 +2245,12 @@ private class SnapshotGraphEncoder(
             } else {
                 val prefix = "heap node $nodeIndex value"
                 for (i in node.indices) writer.value(node[i], prefix, externs, this, index = i)
+                if (node is StructObject && node.hasDescriptor) {
+                    writer.value(checkNotNull(node.descriptor), "heap node $nodeIndex descriptor", externs, this)
+                }
             }
         }
+        context = instance
     }
 
     private fun scanValues(values: List<Value>, prefix: String) {
@@ -2098,6 +2282,7 @@ private class SnapshotGraphEncoder(
             }
             is Value.Ref.Gc -> value.value?.let { addGc(it, valuePath(prefix, index)) }
             is Value.Ref.Exn -> value.value?.let { addException(it, valuePath(prefix, index)) }
+            is Value.Ref.Cont -> value.value?.let { addContinuation(it, valuePath(prefix, index)) }
             is Value.Ref.AnyExtern -> {
                 hasConvertedRefs = true
                 scanValue(value.external, "${valuePath(prefix, index)} converted externref", nesting + 1)
@@ -2109,12 +2294,13 @@ private class SnapshotGraphEncoder(
     private fun addGc(objectValue: GcObject, path: String) {
         if (objectValue in ids) return
         ensureNodeCapacity(path)
-        if (!objectValue.belongsTo(instance)) {
+        val owner = component?.owners?.source(objectValue) ?: instance
+        if (!objectValue.belongsTo(owner)) {
             throw SnapshotStateException(
                 "$path contains a GC object owned by another or detached instance",
             )
         }
-        val definition = instance.module.types.getOrNull(objectValue.typeIndex)
+        val definition = owner.module.types.getOrNull(objectValue.typeIndex)
         when (objectValue) {
             is StructObject -> {
                 if (definition !is StructType || !objectValue.hasLayoutOf(definition)) {
@@ -2137,19 +2323,37 @@ private class SnapshotGraphEncoder(
             }
         }
         addHeapValues(objectValue.size, path)
+        if (objectValue is StructObject && objectValue.hasDescriptor) addHeapValues(1, path)
         ids[objectValue] = ids.size
         nodes += objectValue
+    }
+
+    private fun addContinuation(node: GuestContinuation, path: String) {
+        if (node in ids) return
+        ensureNodeCapacity(path)
+        val state = node.snapshot(component?.owners?.source(node) ?: instance, component?.owners)
+        val policy = instance.store.config.limits
+        if (state.values.size > minOf(limits.maxValues, policy.maxValueStackSlots) ||
+            state.bound.size > limits.maxValues || state.frames.size > limits.maxFrames - frameCount
+        ) throw SnapshotStateException("$path exceeds continuation stack limits")
+        SnapshotBinary.checkFrameLimits(state.frames, limits, policy)
+        frameCount += state.frames.size
+        heapBytes += state.heapBytes
+        addHeapValues(state.size, path)
+        continuations[node] = state
+        ids[node] = ids.size
+        nodes += node
     }
 
     private fun addException(exception: GuestException, path: String) {
         if (exception in ids) return
         ensureNodeCapacity(path)
-        val identityIndex = canonicalTagIndex[exception.tag] ?:
+        val identityIndex = component?.owners?.tagIndex(exception) ?: canonicalTagIndex[exception.tag] ?:
             throw SnapshotStateException(
                 "$path contains an exception with a tag outside the snapshotted instance",
             )
         val thrownIndex = exception.tagIndex
-        if (thrownIndex != null && instance.tags.getOrNull(thrownIndex) !== exception.tag) {
+        if (component == null && thrownIndex != null && instance.tags.getOrNull(thrownIndex) !== exception.tag) {
             throw SnapshotStateException(
                 "$path exception tag index ${exception.tagIndex} disagrees with nominal tag " +
                     "identity $identityIndex",
@@ -2188,6 +2392,11 @@ private class DecodedGraph(
 ) {
     var hasExternalizedGuestRefs: Boolean = false
     var hasConvertedRefs: Boolean = false
+
+    var parkedFrames: Int = 0
+
+    fun continuation(id: Int, path: String): GuestContinuation = nodes.getOrNull(id) as? GuestContinuation
+        ?: throw SnapshotFormatException("$path heap node $id is not a continuation")
 
     fun gc(id: Int, path: String): GcObject {
         val node = nodes.getOrNull(id)

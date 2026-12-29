@@ -4,10 +4,14 @@ import io.heapy.kwasm.binary.Export
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Function
+import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.ModuleBuilder
 import io.heapy.kwasm.binary.ModuleValidator
+import io.heapy.kwasm.binary.RefType
+import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.ValType
+import io.heapy.kwasm.binary.frozen
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -33,6 +37,33 @@ class LocalInitializationTest {
         val second = instance.invoke("run").single() as Value.V128
         assertContentEquals(ByteArray(16), second.bytes)
         assertContentEquals(ByteArray(16) { 42 }, first.bytes)
+    }
+
+    @Test
+    fun mixedLocalsUseModuleSpecificNullsAndClearBothVectorWords() {
+        val bytes = byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
+        val functions = ModuleBuilder().apply { types += FuncType(emptyList(), emptyList()) }.build(bytes)
+        val structs = ModuleBuilder().apply { types += StructType(emptyList()) }.build(bytes)
+        val prefix = Value.Ref.Host(Any())
+        val stack = RuntimeValueStack(initialCapacity = 1)
+        stack.addLast(prefix)
+        val group = listOf(ValType.V128, RefType(HeapType.Index(0), nullable = true), ValType.I64)
+        for (copies in listOf(1, 3)) {
+            val locals = List(copies) { group }.flatten().frozen()
+            for ((module, zero) in listOf(functions to Value.NULL_FUNC, structs to Value.NULL_GC)) {
+                repeat(locals.size) { stack.addLastV128(-1L, -1L) }
+                stack.truncate(1)
+                stack.appendZeroLocals(0, locals, module)
+                assertSame(prefix, stack[0])
+                assertEquals(1 + locals.size, stack.size)
+                repeat(copies) { i ->
+                    assertContentEquals(ByteArray(16), (stack[1 + i * 3] as Value.V128).bytes)
+                    assertSame(zero, stack[2 + i * 3])
+                    assertEquals(Value.I64(0L), stack[3 + i * 3])
+                }
+                stack.truncate(1)
+            }
+        }
     }
 
     @Test

@@ -1,0 +1,141 @@
+--- a/benchmarks/module-study/build.gradle.kts
++++ b/benchmarks/module-study/build.gradle.kts
+@@ -93,6 +93,7 @@
+                 kotlin.srcDir("src/driver/kotlin")
+                 dependencies {
+                     implementation(project(":benchmarks"))
++                    implementation(project(":compiler"))
+                     implementation(project(":vector"))
+                 }
+             }
+--- a/benchmarks/module-study/src/driver/kotlin/io/heapy/kwasm/study/Main.kt
++++ b/benchmarks/module-study/src/driver/kotlin/io/heapy/kwasm/study/Main.kt
+@@ -7,6 +7,9 @@
+ public fun main(args: Array<String>) {
+     val policy = args.first()
+     val workload = args.drop(1).toTypedArray()
++    if (workload.getOrNull(4) == "stores") {
++        io.heapy.kwasm.compiler.RetryTrial.configure(workload[5], workload.getOrNull(6) == "proof")
++    }
+     val name = when (val guest = workload.first()) {
+         "layout", "scroll", "compile" -> "guest"
+         "fuel" -> "coremark"
+--- a/wasm-compiler/src/commonMain/kotlin/io/heapy/kwasm/compiler/LoopCompiler.kt
++++ b/wasm-compiler/src/commonMain/kotlin/io/heapy/kwasm/compiler/LoopCompiler.kt
+@@ -21,14 +21,94 @@
+ ): Boolean {
+     val location = path.toList()
+     val compiler = KwasmCompiler(module, generator)
+-    return installHotLoop(module, function, location, backedges, generator.spec) { body ->
++    val skip: ((Int) -> Boolean)? = if (RetryTrial.early) {
++        { body -> RetryTrial.declined(CodeKey(compiler.id, function, body)) }
++    } else null
++    return installHotLoop(module, function, location, backedges, generator.spec, skip) { body ->
+         val key = CodeKey(compiler.id, function, body)
++        if (RetryTrial.active) {
++            val region = RetryTrial.request(key, cache, { compiler.compileRegion(function, location) }, load)
++            return@installHotLoop region?.let { CompiledModule(compiler.id, listOf(it)) }
++        }
++        var status = "hit"
+         val region = cache.getOrCompile(key) { budget ->
+-            val compiled = compiler.compileRegion(function, location) as? Compilation.Emitted
+-                ?: return@getOrCompile null
++            val compiled = compiler.compileRegion(function, location)
++            if (compiled is Compilation.Declined) {
++                if (RetryTrial.proof) status = compiled.reason.name
++                return@getOrCompile null
++            }
++            check(compiled is Compilation.Emitted)
++            if (RetryTrial.proof) status = "build"
+             if (compiled.bytes > budget.maxBytes || budget.expired) return@getOrCompile null
+             load(compiled.output, budget)
++        }
++        if (RetryTrial.proof) {
++            check((status == "hit" || status == "build") == (region != null))
++            RetryTrial.report(key, status)
+         }
+         region?.let { CompiledModule(compiler.id, listOf(it)) }
+     }
+ }
++
++/** Study only. One single-threaded, single-policy process with a shared application cache. */
++@InternalKwasmApi
++public object RetryTrial {
++    internal var active: Boolean = false
++    internal var proof: Boolean = false
++    internal var early: Boolean = false
++    private var rejected: LinkedHashSet<CodeKey>? = null
++
++    public fun configure(policy: String, diagnostic: Boolean) {
++        proof = diagnostic
++        active = policy != "stock"
++        early = policy == "precheck"
++        rejected = if (early || policy == "bounded") linkedSetOf() else null
++    }
++
++    internal fun declined(key: CodeKey): Boolean {
++        if (key !in checkNotNull(rejected)) return false
++        if (proof) report(key, "pruned")
++        return true
++    }
++
++    internal inline fun <T> request(
++        key: CodeKey, cache: SharedCodeCache, crossinline build: () -> Compilation<T>,
++        crossinline load: (T, CompilationBudget) -> GeneratedCode?,
++    ): io.heapy.kwasm.CompiledRegion? {
++        val known = rejected
++        if (!early && known != null && key in known) {
++            if (proof) report(key, "remembered")
++            return null
++        }
++        var status = "hit"
++        val region = cache.getOrCompile(key) { budget ->
++            when (val result = build()) {
++                is Compilation.Declined -> {
++                    if (proof) status = result.reason.name
++                    if (known != null && when (result.reason) {
++                        Refusal.UnsupportedBody, Refusal.UnsupportedType, Refusal.UnsupportedOperation,
++                        Refusal.NoClosedLoop -> true
++                        else -> false
++                    }) {
++                        if (known.size == 256) known.remove(known.first())
++                        known.add(key)
++                    }
++                    null
++                }
++                is Compilation.Emitted -> {
++                    if (proof) status = "build"
++                    if (result.bytes > budget.maxBytes || budget.expired) null else load(result.output, budget)
++                }
++            }
++        }
++        if (proof) {
++            check((status == "hit" || status == "build") == (region != null))
++            report(key, status)
++        }
++        return region
++    }
++
++    internal fun report(key: CodeKey, status: String) {
++        println("REQUEST function=${key.function} body=${key.body} status=$status")
++    }
++}
+--- a/wasm-core/src/wasm/core/Store.kt
++++ b/wasm-core/src/wasm/core/Store.kt
+@@ -232,6 +232,7 @@
+         path: List<Int>,
+         backedges: Int,
+         expected: CompilationSpec,
++        knownDecline: ((body: Int) -> Boolean)? = null,
+         compile: (body: Int) -> CompiledModule?,
+     ): Boolean = inspectParked {
+         require(path.isNotEmpty() && backedges > 0)
+@@ -239,6 +240,8 @@
+             expected.relaxedSimd != 0
+         ) return@inspectParked false
+         val body = module.scalarRoot(function, path)?.first as? FrozenInstructions ?: return@inspectParked false
++        // The study driver accepts a completed negative lookup as a handled request.
++        if (knownDecline?.invoke(body.id.ordinal) == true) return@inspectParked true
+         val bindings = compiled ?: CompiledBindings(this).also { compiled = it }
+         bindings.arm(module, function, body.id, backedges, module.compilationId(expected), compile)
+     }

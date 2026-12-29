@@ -117,10 +117,14 @@ static inline int kw_connect(int fd, const kw_address *target) {
     socklen_t n = kw_addr(target, &a);
     return connect(fd, (struct sockaddr *)&a, n) < 0 ? -errno : 0;
 }
-static inline int kw_connected(int fd) {
-    struct pollfd p = {fd, POLLOUT, 0};
+static inline int kw_ready(int fd, int write) {
+    struct pollfd p = {fd, write ? POLLOUT : POLLIN, 0};
     int ready = poll(&p, 1, 0);
-    if (ready <= 0) return ready < 0 ? -errno : -EINPROGRESS;
+    return ready < 0 ? -errno : ready;
+}
+static inline int kw_connected(int fd) {
+    int ready = kw_ready(fd, 1);
+    if (ready <= 0) return ready < 0 ? ready : -EINPROGRESS;
     int error = 0;
     socklen_t n = sizeof(error);
     return getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &n) < 0 ? -errno : -error;

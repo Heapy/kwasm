@@ -96,6 +96,16 @@ internal fun Decoder.externalType(name: String): Port {
             1 -> Resource(name).also { fresh = true }
             else -> malformed("invalid type bound")
         }
+        Sort.VALUE -> {
+            // The pinned tools emit primitive types directly. The draft also has explicit value bounds.
+            val wire = when (r.peekByte().toInt()) {
+                0 -> { byte(); scope.get(Sort.VALUE, index()).shape as Wire }
+                1 -> { byte(); value() }
+                else -> value()
+            }
+            valid(!wire.containsBorrow) { "borrowed handle in value definition" }
+            wire
+        }
         Sort.INSTANCE -> typeIndex<Interface>().fresh(name)
         Sort.FUNCTION -> typeIndex<Signature>()
         Sort.COMPONENT -> typeIndex<ComponentType>()
@@ -105,7 +115,7 @@ internal fun Decoder.externalType(name: String): Port {
     return Port(sort, shape, fresh)
 }
 
-private fun Decoder.value(): Wire {
+internal fun Decoder.value(): Wire {
     val type = r.readS33()
     if (type in -13L..-1L) return Wire.primitive[-type.toInt() - 1]
     if (type < 0 || type > Int.MAX_VALUE) malformed("invalid component value type $type")

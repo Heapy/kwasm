@@ -76,7 +76,7 @@ private val portableModule = $$"""
 private fun storeForTransfer() = Store(StoreConfig(
     canonicalizeNaNs = true,
     fuelEnabled = true,
-    limits = ExecutionLimits(maxGcHeapBytes = 46, maxMemoryPages = 0, maxTableElements = 1),
+    limits = ExecutionLimits(maxGcHeapBytes = 46, maxMemoryBytes = 0, maxTableElements = 1),
 ))
 
 private fun transferImports(park: Boolean = false, bias: Int = 5, shared: Boolean = true): ResolvedImports {

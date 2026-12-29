@@ -28,7 +28,7 @@ internal suspend fun Activation.lower(def: Lower, values: List<Value>): List<Val
         scope.transfer()
         val value = target.call(args)
         val type = def.type.result
-        val out = if (type.layout.flat.size > 1) values.last().i32().address() else null
+        val out = if (type.layout(def.options.pointer).flat.size > 1) values.last().bits() else null
         guarded { abi.lower(type, value, 1, out) }
     }
 }

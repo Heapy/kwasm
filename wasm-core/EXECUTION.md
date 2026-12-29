@@ -1,7 +1,8 @@
 # Execution and code generation
 
 JVM and Kotlin/Native use the same portable interpreter and register VM.
-Only the [optional study](#optional-vector-kernels) generates host code.
+Hosts may add [compiled regions](../wasm-compiler/README.md) or
+[vector kernels](#optional-vector-kernels). The VM requires neither.
 The validated module and guest state are sufficient for recovery on either
 host. Executable plans are disposable.
 
@@ -112,6 +113,17 @@ share a slot above the guest peak. Initialize these slots once at plan
 entry and skip the initializers on every backedge. Each original use still
 costs fuel. Recovery maps can read these slots until the plan exits.
 
+For code generation, [scalarFlow](src/io/heapy/kwasm/ir/ScalarFlow.kt)
+uses the same SSA with explicit call boundaries. The [control-flow pass](src/io/heapy/kwasm/ir/ControlFlow.kt)
+splits at labels and transfers, discards unreachable rows and computes
+immediate dominators in source order. Every backward edge targets an
+enclosing loop header. Union the predecessor walks from all latches up to
+that header. Propagate live block arguments backwards to a fixed point,
+applying the parallel copies for each edge independently. Check logical
+label types even for dropped values. At a poll or trap the recovery tuple
+describes the stack before the source operation, including its predicate.
+No block graph is retained by the register VM.
+
 Remove redundant copies and dead results before relocating labels. At a
 forward branch keep locals live on either path. Keep the full frame at a
 possible exit. Source offsets include eliminated instructions.
@@ -176,6 +188,27 @@ peak must fit and the whole callee must finish before the next checkpoint.
 Keep the arguments and countdown unchanged until success. A failed guard
 or arithmetic trap retries from entry with a real frame. Listeners and
 custom costs always see the ordinary call.
+
+Before planning in a fresh Store, `enableIndexedAccess()` opts into
+[guarded array reads](src/io/heapy/kwasm/ir/IndexedAccess.kt).
+`enableIndexedAccess(stores = true)` also admits one terminal `array.set`
+in the outer callee. The payload must be the original third argument.
+Only no-ops and the final return can follow a write. The
+[commit path](src/wasm/core/IndexedAccessExecution.kt) checks all casts,
+bounds, branch conditions, nested limits and the fuel slice before touching
+the cell. Guard failure leaves the complete call for the VM. On success
+the write finishes the callee without another exit or poll. Compiled
+managed calls retain the read-only restriction. Both VM options are
+experimental and absent from snapshots. See the [timings](../benchmarks/compiler-plugin/RESULTS.md).
+
+With `enableTerminalExits()`, build the full CFG before removing any
+call continuation. Require a backedge and walk backwards from the loop
+header. A dispatching call in that set prevents admission. Cut the other
+paths at the first call, preserving continuations with another predecessor.
+A terminal return or outer branch leaves its arguments for the VM.
+Resume with the correct globals, live operands and unpaid PC. Retry only
+after a paid branch has selected its label arguments and the dispatcher
+has reloaded the current control. A popped frame can be reused immediately.
 
 Unit-cost fuel uses the source offsets. Enter only if the current slice
 can cover the planned region. At a call or backedge, commit the
@@ -251,31 +284,148 @@ Build a taken edge from the prefix below `stackBase` and the last
 all values except the condition. Check both edges against the destination
 maps before allocating slots.
 
+## Compiled functions and loops
+
+The optional [compiler](../wasm-compiler/README.md) consumes the same
+validated scalar flow. A [binding](src/wasm/core/CompiledBindings.kt) maps
+the current module, function, body and PC to a region. Installation checks
+the digest, ABI, target and numeric policy. A mismatch drops the binding.
+Execution uses the current instance on every entry. The compiler, its
+profiles and generated artifacts are absent from ordinary VM builds.
+
+A pending loop request keeps the enclosing function in the dispatcher
+until its threshold. Count only taken branches whose arguments moved to
+the label and whose checkpoint completed, including a resumed poll.
+A rejected build allows the register VM to take over. An accepted region
+receives a store-local [frame](src/wasm/core/CompiledFrame.kt) with primitive
+locals followed by the live operand prefix. Recreate nested controls and
+the pre-operation tuple on a side exit. Execute the unpaid instruction
+before trying another entry at that PC.
+
+A [managed region](src/wasm/core/ManagedFrame.kt) gives each reference slot
+a separate strong root. The matching numeric word has no meaning. Keep
+the pre-operation tuple until a read, cast or call guard succeeds. On
+failure, replay the unpaid instruction with the entire prefix and target.
+On success, publish the results before clearing all temporary roots in
+`finally`. Each store binds type indices and source instructions to its
+own decoded module. Predictions remember only local function indices
+and read plans. Always verify the actual defining instance.
+
+A guarded read can traverse local calls only on a bounded read-only path.
+Check the casts, branch predicates, array address, nested frame limits
+and fuel reservation before committing. A materializing branch, resource
+shortage or incompatible target leaves the original call to the VM.
+The last nested call renews the slice. Charge its suffix exactly once
+at the next checkpoint or exit.
+
+A linked numeric callee has a store-local [scratch area](src/wasm/core/ProcedureScratch.kt).
+Validate the child limits and reserve the combined slice before committing
+the call. On a side exit publish the caller's live prefix, advance past
+the paid call, construct the child frame and replace its initial arguments
+with its current locals. Restore the child's pending controls and operands
+before dispatching the first unpaid operation. Its charges are part of the
+caller region's total. Guest handlers still unwind the real frames.
+
+An installed loop blocks register plans at its own and enclosing headers.
+An unrelated sibling can still use its register plan. After a side exit,
+the dispatcher executes the first unpaid operation before retrying at a
+mapped entry. This includes exits to PC zero. The [delayed retries](../benchmarks/optimizing/REGIONS.md#recursion-and-stack-limits)
+removed useful calls after host imports. No retry state needs to survive
+restoration in a VM without compiled bindings.
+
+[Counted kernels](src/wasm/core/CompiledLoop.kt) reserve a bounded number
+of iterations. Each successful intermediate poll pays one iteration and
+renews the interval. An interrupt or short fuel balance leaves the last
+branch to source execution. The final fallthrough pays its full cost
+without a poll. Observe `compiledStats()` on a parked store to distinguish
+successful entries, completions, exits, backedges and refused attempts.
+
 ## Optional vector kernels
 
-The [study](../benchmarks/vector-study/) installs a trusted compiler before
-the first planning attempt. Production stores leave this hook empty. The
-[scheduler](src/io/heapy/kwasm/ir/VectorKernel.kt) recognizes two full
-loads, an integer lane operation and a full store at fixed displacements
-from the same i32 local. An intervening read of that local is the only
-allowed gap. All intermediates die inside the region. There is one entry,
-one memory and no internal checkpoint.
+The register VM is the default. Before planning, a host can install an
+expression compiler with `Store.installVectorCompiler` or a loop compiler
+with `Store.installVectorLoops`. The latter defaults to the portable
+[Kotlin implementation](src/wasm/core/VectorLoopExecution.kt).
 
-The VM checks the largest end address as an unsigned sum in a Long before
-touching memory. Failure publishes the first load's stack map and PC,
-including its uncharged suffix. Success pays for all five guest operations.
-Both reads precede the store, even for overlapping unaligned addresses.
-SSA liveness must cover both the aliased operands at a fault and concrete
-stack copies used after a successful access.
+For platform kernels, enable `-Pkwasm.vector=true` and add
+`implementation(project(":vector"))` to the host. On JDK 17 launch
+with `--add-modules=jdk.incubator.vector`. Native selects NEON on ARM64
+and the highest supported SSE2, SSE4.1 or AVX2 implementation on x64.
+Android uses the portable implementation in `:core`. The [platform
+library](../wasm-vector/) has no dependency on the study's code generators.
 
-A binding consumes 12 words of the planning budget. The compiler owns its
-bounded code cache and must outlive the stores using it. A leaf receives
-the current byte array and base on every invocation. It cannot suspend,
-retain the address or call guest code. Other live values stay in VM banks.
-After a host call, growth or restore, the next entry rechecks the backing
-storage. Paged memory takes the interpreter path. Only guest state crosses
-the [snapshot boundary](#state-at-an-execution-boundary).
+```kotlin
+import io.heapy.kwasm.ExperimentalKwasmApi
+import io.heapy.kwasm.InternalKwasmApi
+import io.heapy.kwasm.Store
+import io.heapy.kwasm.vector.installPlatformVectorLoops
 
-Promote a region only when savings cover compilation, code size and exit costs.
-Measure cold CLI runs, alternating plugin stores, UI import traffic and suspended
-server invocations using the [benchmark profiles](../benchmarks/README.md).
+@OptIn(ExperimentalKwasmApi::class, InternalKwasmApi::class)
+fun mixerStore() = Store().apply {
+    installPlatformVectorLoops()
+}
+```
+
+Install on each new store before instantiation or restore so a start
+function also uses the compiler. To restrict compilation, pass `estimate` and
+`cacheLimitBytes` as described in [tier selection](#profiling-and-tier-selection).
+
+The [scheduler](src/io/heapy/kwasm/ir/VectorKernel.kt) recognizes two
+`v128.load` operations, one `i32x4.add/sub/mul` and a `v128.store` at fixed
+displacements from one i32 local. All intermediate vectors die inside the
+expression. A failed bound check returns to the first load's source map
+with the remaining instructions unpaid.
+
+The [loop matcher](src/io/heapy/kwasm/ir/VectorLoop.kt) accepts an empty
+loop signature, a single entry, a step of 16 on that local and a trailing
+unsigned less-than test with `br_if 0`. It also accepts a vector copy or
+constant fill in place of arithmetic. The stack prefix and other locals
+are invariant. With one contiguous wasm32 memory, round the unsigned
+distance up to at least one full vector, then check the exclusive end plus
+the largest displacement against the live byte size using Long arithmetic.
+Failure leaves the entire loop to ordinary execution from the first effect.
+On success complete every read before the corresponding write and preserve
+iteration order. Forward overlap and a partially written prefix on a late
+trap make substitution of Wasm bulk operations unsound.
+
+The trusted leaf receives the current buffer, first base and exclusive end.
+It returns the next base, so `(next - start) / 16` stores completed and
+`next < end` identifies an interrupted run. Poll only between iterations.
+A successful poll commits a taken backedge and its fuel slice. A failed
+poll leaves the branch unpaid. In both cases the VM runs the last completed
+iteration's increment, comparison and branch from the original schedule.
+A short slice runs at source PCs. Listeners and custom costs retain stepping.
+A foreign unmetered loop can use a separate interrupt latch per store.
+Clear the latch before reading pending signals, check it on each taken edge,
+then let the VM recheck authoritative state on return.
+
+A leaf cannot suspend, call guest code or retain a pointer. Native pins the
+guest array only during the call. Recheck storage on every entry after a
+host call, growth or restore. Paged memory takes the interpreter path.
+Only guest state crosses the [snapshot boundary](#state-at-an-execution-boundary).
+
+### Profiling and tier selection
+
+Enable `Store.enableProfiling()` before execution. Inspect
+`executionProfile()` while parked for guest function entries, taken
+backedges, register exits, admission failures, checks and kernel traffic.
+Rejections count failed attempts. A rejected tier can still enter another
+tier, and a planned handoff to the interpreter needs no failed guard.
+`functionProfile` counts calls and backedges by function body across
+instances in this store, including inlined getters. The first 16,384
+functions have individual counters. Later ones count only toward totals.
+Per-access VM traffic requires `traceVectorMemory = true`. Keep it out
+of timing runs.
+
+An optional [TierEstimator](src/wasm/core/ExecutionProfile.kt) receives
+the module, function index and operation shape during planning. The
+[admission tests](test/wasm/core/VectorKernelTest.kt) use a parked store's
+function counts to distinguish hot and cold uses of the same shape.
+A binding must fit the remaining cache budget and satisfy
+`remainingCalls × savingNs > preparationNs`.
+A declined loop can still use an installed expression compiler. Returning
+null spends no budget. Without an estimate the host explicitly requests
+every matching site. A binding reserves 24 words for a loop or 14 for an
+expression in `registerKernelBytes`. Backend code caches have their own
+limits and must outlive the stores using them. See the [measurements](../benchmarks/vector-study/LOOPS.md)
+for workload coverage and the cost of enabling counters.

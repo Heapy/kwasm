@@ -1,5 +1,6 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.snapshot.CheckpointReader
 import io.heapy.kwasm.GuestSuspended
 import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.binary.ValType
@@ -14,14 +15,19 @@ internal class GraphReader(
     private val acquired: MutableList<ComponentResource>,
 ) : GraphIndex(runtime, limits, hooks) {
     private val pipes = mutableListOf<Pipe>()
+    private val exported = mutableSetOf<Pipe>()
     private val outstanding = mutableSetOf<Subtask>()
 
+    private fun context(frame: Activation, values: LongArray) {
+        val wide = frame.plan.contextType == ValType.I64
+        for (i in values.indices) values[i] = if (wide) source.long() else source.int().address()
+    }
+
     fun load(active: Boolean, stacks: List<GuestSuspended>) = with(source) {
-        val maximum = minOf(Int.MAX_VALUE.toLong(), policy.maxHandles.toLong() * frames.size).toInt()
-        repeat(count(maximum, 16)) { pipes.add(pipe()) }
+        repeat(count(policy.maxHandles, 16)) { pipes.add(pipe()) }
         for (frame in frames) {
             frame.pressure = index(65536)
-            frame.scratchContext.indices.forEach { frame.scratchContext[it] = int() }
+            context(frame, frame.scratchContext)
             val table = frame.handles
             val joins = mutableListOf<Pair<WaitSet, List<Int>>>()
             val n = count(policy.maxHandles)
@@ -42,6 +48,29 @@ internal class GraphReader(
                     val member = handle(frame, id) as? Waitable ?: malformedState("invalid waitable")
                     if (member.set != null) malformedState("duplicate wait set member")
                     member.join(set)
+                }
+            }
+        }
+        if (runtime.values.isNotEmpty()) {
+            expect(runtime.values.size)
+            for (value in runtime.values) {
+                value.bytes = null
+                if (flag()) value.restore(blob(policy.maxTransferBytes)) { wire ->
+                    val kind = index(6)
+                    if (kind == 3) {
+                        val pipe = pipes[index(pipes.size)]
+                        if (!wire.equivalent(pipe.wire) || pipe.reader != null || pipe.readerClosed ||
+                            pipe.transfer != null || !exported.add(pipe)
+                        ) malformedState("invalid exported reader")
+                        if (wire.kind == Kind.STREAM) StreamReader(pipe) else FutureReader(pipe)
+                    } else {
+                        val expected = wire.resource?.let { value.origin?.resource(it) }
+                            ?: malformedState("invalid handle in exported value")
+                        if (kind !in 4..5) malformedState("invalid exported resource")
+                        val handle = resource(kind)
+                        if (handle.type !== expected) malformedState("exported resource type mismatch")
+                        handle.value
+                    }
                 }
             }
         }
@@ -88,7 +117,7 @@ internal class GraphReader(
     private fun checkPipes(active: Boolean) {
         for (pipe in pipes) {
             if ((pipe.writer == null) != pipe.writerClosed ||
-                (pipe.reader == null) != (pipe.readerClosed || pipe.transfer != null)
+                (pipe.reader == null) != (pipe.readerClosed || pipe.transfer != null || pipe in exported)
             ) malformedState("incomplete channel graph")
             val transfer = pipe.transfer ?: continue
             if (runtime.owners[HostIdentity(transfer)] !is ChannelEnd) malformedState("missing transfer future")
@@ -109,28 +138,16 @@ internal class GraphReader(
             1 -> WaitSet().also { joins.add(it to List(count(policy.maxHandles)) { int() }) }
             2 -> subtask(frame)
             3 -> channel(frame)
-            else -> {
-                val (name, type) = resources[index(resources.size)]
-                if ((kind == 4) != (type.origin != null)) malformedState("wrong resource owner")
-                val value = if (kind == 4) GuestResource(type, int()) else {
-                    val key = blob(limits.maxExternKeyBytes)
-                    val value = (hooks as? ComponentResourceHooks)?.rehydrate(name, key)
-                        ?: invalidState("external resource '$name' was not authorized")
-                    if (HostIdentity(value) in runtime.owners) invalidState("resource hook returned an existing owner")
-                    acquired.add(value)
-                    value
-                }
-                Handle(value, type)
-            }
+            else -> resource(kind)
         }
         if (result is Waitable && flag()) {
             val event = Event(int(), id, int())
             when (result) {
                 is ChannelEnd -> {
                     val status = event.payload and 15
-                    if (!result.copying || event.code != result.code || status !in 0..2 ||
-                        !result.stream && event.payload != status
-                    ) malformedState("invalid channel event")
+                    if (event.code != result.code || !result.validEvent(status, event.payload)) {
+                        malformedState("invalid channel event")
+                    }
                 }
                 is Subtask -> if (event.code != 1 || event.payload != result.state || result.delivered) {
                     malformedState("invalid subtask event")
@@ -138,10 +155,24 @@ internal class GraphReader(
             }
             result.pending = event
         }
-        if (result is ChannelEnd && result.copying && result.pending == null && result.buffer == null) {
-            malformedState("missing channel buffer")
-        }
+        if (result is ChannelEnd && result.pending == null &&
+            (result.copying && result.buffer == null || result.closed && !result.done)
+        ) malformedState("incomplete channel operation")
         return@with result
+    }
+
+    private fun resource(kind: Int): Handle = with(source) {
+        val (name, type) = resources[index(resources.size)]
+        if ((kind == 4) != (type.origin != null)) malformedState("wrong resource owner")
+        val value = if (kind == 4) GuestResource(type, int()) else {
+            val key = blob(limits.maxExternKeyBytes)
+            val value = (hooks as? ComponentResourceHooks)?.rehydrate(name, key)
+                ?: invalidState("external resource '$name' was not authorized")
+            if (HostIdentity(value) in runtime.owners) invalidState("resource hook returned an existing owner")
+            acquired.add(value)
+            value
+        }
+        Handle(value, type)
     }
 
     private fun subtask(frame: Activation): Subtask = with(source) {
@@ -197,7 +228,9 @@ internal class GraphReader(
             }
             val address = long()
             val length = int()
-            if (address !in 0..0xffffffffL || !end.stream && length != 1) malformedState("invalid guest buffer")
+            if (op.options.pointer.unpack(address) != address || !end.stream && length != 1) {
+                malformedState("invalid guest buffer")
+            }
             val buf = GuestBuffer(CanonicalABI(CallScope(frame), op.options), type.parts.single(), address, length)
             buf.progress = index(length + 1)
             end.buffer = buf
@@ -233,21 +266,28 @@ internal class GraphReader(
         val frame = task.frame
         val id = int()
         val entry = if (flag()) address(runtime) else null
-        if (entry != null && (entry.type.params != listOf(ValType.I32) || entry.type.results.isNotEmpty())) {
+        if (entry != null && frame.plan.steps.none { (_, op) -> op is Builtin && op.entryType == entry.type }) {
             malformedState("invalid thread entry type")
         }
-        val thread = GuestThread(task, entry, int(), id)
-        thread.context.indices.forEach { thread.context[it] = int() }
+        val argument = if (entry?.type?.params?.single() == ValType.I64) long() else int().address()
+        if (entry == null && argument != 0L) malformedState("unexpected implicit thread argument")
+        val thread = GuestThread(task, entry, argument, id)
+        context(frame, thread.context)
         thread.suspended = flag()
-        if (flag()) {
-            if (frame.exclusive != null) malformedState("duplicate exclusive thread")
-            frame.exclusive = thread
-        }
+        val exclusive = flag()
         thread.callbackYield = flag()
         val waitSet = int()
         if (waitSet != 0) thread.callbackSet = frame.waitSet(waitSet).also { it.waiters++ }
         val stack = index(stacks.size + 1)
-        if (thread.callbackYield || waitSet != 0) {
+        val callback = thread.callbackYield || waitSet != 0
+        if (exclusive != (entry == null && task.started && task.needsExclusive && !callback)) {
+            malformedState("invalid component thread exclusivity")
+        }
+        if (exclusive) {
+            if (frame.exclusive != null) malformedState("duplicate exclusive thread")
+            frame.exclusive = thread
+        }
+        if (callback) {
             if (entry != null || task.def.options.callback == null || stack != 0 || thread.callbackYield && waitSet != 0) {
                 malformedState("invalid callback wait")
             }
@@ -269,13 +309,23 @@ internal class GraphReader(
                 val set = frame.waitSet(args[0].i32())
                 thread.waiting = set
                 set.waiters++
-                thread.poll = WaitPoll(frame, op, set, args[1].i32().address())
+                thread.poll = WaitPoll(frame, op, set, args[1].bits())
             }
             0x06, in 0x0f..0x12, in 0x16..0x19 -> {
                 val wait = handle(frame, args[0].i32()) as? Waitable ?: malformedState("invalid blocked channel")
                 if (op.options.async || wait.set != null || wait.syncWait || (op.op == 6) != (wait is Subtask)) {
                     malformedState("invalid synchronous wait")
                 }
+                if (wait is ChannelEnd) {
+                    val action = (op.op - 0x0e) % 7
+                    if (!wait.copying || (action % 2 == 1) != wait.readable || !wait.wire.equivalent(checkNotNull(op.data)) ||
+                        wait.cancelling != (action > 2)
+                    ) malformedState("synchronous channel mismatch")
+                    val buffer = wait.buffer
+                    if (action <= 2 && buffer != null && (buffer.abi.options !== op.options ||
+                        buffer.address != args[1].bits() || wait.stream && buffer.length.toLong() != args[2].bits())
+                    ) malformedState("synchronous buffer mismatch")
+                } else if (wait is Subtask && (!wait.cancelling || wait.delivered)) malformedState("invalid subtask wait")
                 wait.syncWait = true
                 thread.waiting = wait
             }

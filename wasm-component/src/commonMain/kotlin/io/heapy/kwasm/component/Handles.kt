@@ -15,7 +15,7 @@ internal class GuestResource(val type: ResourceType, val representation: Int) : 
         val owner = checkNotNull(type.origin)
         val dtor = type.destructor ?: return
         val runtime = owner.runtime
-        if (runtime.store.poisoned) return
+        if (runtime.store.poisoned || !runtime.store.job.isActive) return
         val args = listOf(Value.I32(representation))
         if (runtime.executing) owner.invoke(dtor, args) else runtime.execute { owner.invoke(dtor, args) }
     }
@@ -38,20 +38,13 @@ internal class HandleTable(private val runtime: ComponentRuntime) {
     val free = ArrayDeque<Int>()
 
     fun restore(index: Int, handle: Handle) {
-        if (handle.borrow != null || runtime.owners.put(HostIdentity(handle.value), handle) != null) {
-            invalidState("duplicate or borrowed resource")
-        }
+        runtime.acquire(handle, restoring = true)
         slots[index] = handle
         if (handle is Waitable) handle.index = index
     }
 
     fun add(handle: Handle): Int {
-        if (free.isEmpty() && slots.size > runtime.limits.maxHandles) trap("component handle limit exceeded")
-        if (handle.borrow == null) {
-            val key = HostIdentity(handle.value)
-            if (runtime.owners.containsKey(key)) trap("resource already has an owner")
-            runtime.owners[key] = handle
-        }
+        runtime.acquire(handle)
         val index = free.removeLastOrNull() ?: slots.size.also { slots.add(null) }
         slots[index] = handle
         if (handle is Waitable) handle.index = index
@@ -70,8 +63,8 @@ internal class HandleTable(private val runtime: ComponentRuntime) {
         if (handle.lenders > 0) trap("handle $index is still lent")
         slots[index] = null
         free.addLast(index)
-        if (handle.borrow == null) runtime.owners.remove(HostIdentity(handle.value))
-        else handle.borrow.borrowed.remove(index)
+        runtime.release(handle)
+        handle.borrow?.borrowed?.remove(index)
         return handle
     }
 
@@ -80,7 +73,7 @@ internal class HandleTable(private val runtime: ComponentRuntime) {
         for (i in slots.indices.reversed()) {
             val handle = slots[i] ?: continue
             slots[i] = null
-            if (handle.borrow == null) runtime.owners.remove(HostIdentity(handle.value))
+            runtime.release(handle)
             try {
                 handle.dispose()
             } catch (cleanup: Throwable) {

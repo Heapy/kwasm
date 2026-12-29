@@ -16,8 +16,10 @@ public object GcHeapCost {
     public fun array(storage: StorageType, size: Int): Long = HEADER + size.toLong() * storage.slotKind().width
     public fun struct(type: StructType): Long = struct(type.layout)
     public fun exception(arguments: Int): Long = HEADER + arguments * 16L
+    public fun continuation(slots: Long, frames: Int, controls: Long): Long =
+        HEADER + slots * 16L + frames * 32L + controls * 32L
 
-    internal fun struct(layout: StructLayout): Long = HEADER + 8L * (layout.words + layout.referenceIndices.size)
+    internal fun struct(layout: StructLayout): Long = HEADER + 8L * (layout.words + layout.referenceCount)
 }
 
 /**
@@ -32,6 +34,7 @@ public data class GcHeapStats(
     public val exceptions: Int,
     public val allocatedObjects: Long,
     public val allocatedBytes: Long,
+    public val continuations: Int = 0,
 )
 
 /** Cumulative work enforcing a finite WasmGC quota. Excludes inspection and snapshot validation. */
@@ -110,7 +113,7 @@ internal class GcHeap(private val store: Store) {
 
     private fun checkLimit(trace: HeapTrace, requested: Long) {
         val live = trace.finish()
-        visitedNodes += trace.arrays.toLong() + trace.structs + trace.exceptions
+        visitedNodes += trace.arrays.toLong() + trace.structs + trace.exceptions + trace.continuations
         upperBound = live
         if (requested > limit - live) {
             throw ExecutionTrap(TrapKind.GC_HEAP_EXHAUSTED, "live $live + requested $requested exceeds $limit bytes")
@@ -134,7 +137,7 @@ internal class GcHeap(private val store: Store) {
 
     fun stats(): GcHeapStats {
         val trace = liveGraph()
-        return GcHeapStats(trace.finish(), trace.arrays, trace.structs, trace.exceptions, allocatedObjects, allocatedBytes)
+        return GcHeapStats(trace.finish(), trace.arrays, trace.structs, trace.exceptions, allocatedObjects, allocatedBytes, trace.continuations)
     }
 
     private fun liveGraph(guard: HeapGuard? = null, replacing: Instance? = null): HeapTrace =
@@ -150,6 +153,8 @@ internal class HeapTrace(private val guard: HeapGuard? = null) {
     var arrays = 0
         private set
     var structs = 0
+        private set
+    var continuations = 0
         private set
     var exceptions = 0
         private set
@@ -211,7 +216,13 @@ internal class HeapTrace(private val guard: HeapGuard? = null) {
                     if (guard != null && node.layout.referenceIndices.isNotEmpty() && node.owner?.guard !== guard) {
                         tracked = false
                     }
+                    if (node.layout.hasDescriptor) value(node.descriptor)
                     for (i in node.layout.referenceIndices) value(node.reference(i))
+                }
+                is GuestContinuation -> {
+                    continuations++
+                    bytes += node.heapBytes()
+                    node.body?.visitValues(::value)
                 }
                 is GuestException -> {
                     exceptions++

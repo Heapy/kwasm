@@ -1,0 +1,8 @@
+package kwasm:tests;
+
+world errors {
+  import wasi:cli/stdout@0.2.12;
+  import wasi:filesystem/types@0.2.12;
+  import wasi:http/types@0.2.12;
+  export wasi:cli/run@0.2.12;
+}

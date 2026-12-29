@@ -1,6 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.AnyRefType
+import io.heapy.kwasm.binary.ContType
 import io.heapy.kwasm.binary.ExternRefType
 import io.heapy.kwasm.binary.FuncRefType
 import io.heapy.kwasm.binary.FuncType
@@ -29,6 +30,7 @@ internal fun Value.valueType(): ValType = when (this) {
     is Value.Ref.Host -> ExternRefType
     is Value.Ref.I31 -> RefType(HeapType.I31, nullable = false)
     is Value.Ref.Gc -> value?.let { RefType(HeapType.Index(it.typeIndex), nullable = false) } ?: AnyRefType
+    is Value.Ref.Cont -> RefType(value?.let { HeapType.Index(it.typeIndex) } ?: HeapType.NoCont, nullable = value == null)
     is Value.Ref.Exn -> RefType(HeapType.Exn, nullable = value == null)
     is Value.Ref.AnyExtern -> RefType(HeapType.Any, nullable = false)
 }
@@ -48,10 +50,12 @@ internal fun Value.matches(type: ValType, module: Module? = null): Boolean = whe
 internal fun nullValue(heap: HeapType, module: Module?): Value.Ref = when (heap) {
     HeapType.Extern, HeapType.NoExtern -> Value.NULL_EXTERN
     HeapType.Exn, HeapType.NoExn -> Value.NULL_EXN
+    HeapType.Cont, HeapType.NoCont -> Value.NULL_CONT
     HeapType.Func, HeapType.NoFunc -> Value.NULL_FUNC
     is HeapType.Index ->
         when (module?.types?.getOrNull(heap.value)) {
             is FuncType -> Value.NULL_FUNC
+            is ContType -> Value.NULL_CONT
             else -> Value.NULL_GC
         }
     else -> Value.NULL_GC

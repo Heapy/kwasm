@@ -164,7 +164,17 @@ class ExecutableBodyTest {
     @Test
     fun wideOperandsExitBeforeTheAccessAndRetainTheTrapLocation(): Unit = runBlocking {
         assertTrue(lower(Instr.Store(0x36, 0, 0uL, 4096)).needsRuntime)
-        assertTrue(lower(Instr.RawImmediate(0x1_006A, longArrayOf(), byteArrayOf())).needsRuntime)
+        for (op in io.heapy.kwasm.binary.AtomicOperator.entries) {
+            val plain = lower(Instr.Atomic(op))
+            assertTrue(plain.needsRuntime, op.mnemonic)
+            assertEquals(op.subOpcode, plain.subOpcode)
+            if (!op.acceptsOrder) continue
+            assertEquals(io.heapy.kwasm.binary.AtomicOrder.SequentiallyConsistent, plain.atomicOrder)
+            val order = io.heapy.kwasm.binary.AtomicOrder.AcquireRelease
+            val ordered = lower(Instr.Atomic(op, explicitOrder = order))
+            assertTrue(ordered.needsRuntime)
+            assertEquals(order, ordered.atomicOrder)
+        }
         val load = Instr.Load(0x28, 2, 1uL shl 32)
         assertTrue(lower(load).needsRuntime)
         val module = ModuleBuilder().apply {

@@ -21,19 +21,22 @@ internal fun Module.planRegisterBody(
     canonicalizeNaNs: Boolean = false,
     vectorFusion: Boolean = true,
     vectorCompiler: VectorCompiler? = null,
+    loopCompiler: VectorLoopCompiler? = null,
+    terminalExits: Boolean = false,
 ): RegisterPlan? {
     // Keep the register VM's compilation threshold out of the common IR. Short numeric
     // helpers can still repay lowering when they contain a chain or a guarded return.
     val short = kind == ControlKind.Function && body.size < MIN_STRAIGHT_LINE_LENGTH
     val smallHelper = short && !body.hasMultiplePureOperators()
     if (smallHelper && body.none { it.mayJustifyShortPlan() }) return null
-    val graph = lowerScalarBody(functionIndex, body, kind, code, foldExtraction, loopType) ?: return null
+    val graph = lowerScalarBody(functionIndex, body, kind, code, foldExtraction, loopType,
+        terminalExits = terminalExits) ?: return null
     if (canonicalizeNaNs && graph.domain.floating) return null
     if (smallHelper && !graph.domain.vectors && graph.instructions < MIN_STRAIGHT_LINE_LENGTH && !graph.hasLoop && !graph.recursive &&
         graph.rows.none { it.opcode == ScalarOp.RESUME }
     ) return null
-    val kernels = if (vectorCompiler != null && graph.domain.vectors && graph.usesMemory) {
-        graph.scheduleVectorKernels(vectorCompiler)
+    val kernels = if ((vectorCompiler != null || loopCompiler != null) && graph.domain.vectors && graph.usesMemory) {
+        graph.scheduleVectorKernels(vectorCompiler, loopCompiler.takeIf { importedMemoryCount + memories.size == 1 })
     } else null
     if (!graph.recursive) graph.joinArithmetic()
     if (accumulator || superinstructions) graph.scheduleChains(accumulator, superinstructions)

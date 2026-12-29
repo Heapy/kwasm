@@ -2,6 +2,8 @@
 
 package io.heapy.kwasm.tck
 
+import io.heapy.kwasm.Store
+import io.heapy.kwasm.binary.Module
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.toKString
@@ -43,6 +45,9 @@ class GeneratedSpecCorpusNativeTest {
         val input = environment("KWASM_TCK_TRANSFER_INPUT")
         val output = environment("KWASM_TCK_TRANSFER_OUTPUT")
         verifySnapshotTransfers(
+            components = environment("KWASM_WASI_COMPONENTS_DIR")?.let { root ->
+                { file -> readNativeBytes("$root/$file") }
+            },
             input = { file -> input?.let { readNativeBytes("$it/$file") } },
             output = { file, bytes -> if (output != null) writeNativeBytes("$output/$file", bytes) },
         )
@@ -150,11 +155,25 @@ private data class NativeManifestFailure(
     val detail: String,
 )
 
+internal fun selectedProposal(): String? = environment("KWASM_TCK_PROPOSAL")
+
+internal suspend fun runCompiledCorpus(backend: String, prepareModule: (Module, Store) -> Unit): Boolean {
+    val summary = executeConfiguredNativeCorpus(
+        generatedDirectory = environment(GENERATED_DIRECTORY_ENVIRONMENT),
+        exclusionsDirectory = environment(EXCLUSIONS_DIRECTORY_ENVIRONMENT),
+        prepareModule = prepareModule,
+    ) ?: return false
+    summary.requireSuccess()
+    println(summary.description().replace("kwasm generated", "kwasm $backend"))
+    return true
+}
+
 private suspend fun executeConfiguredNativeCorpus(
     generatedDirectory: String?,
     exclusionsDirectory: String?,
     mode: CorpusMode = CorpusMode.Default,
     coverage: OpcodeCoverage? = null,
+    prepareModule: ((Module, Store) -> Unit)? = null,
 ): NativeCorpusSummary? {
     val configuredDirectory = generatedDirectory?.takeIf(String::isNotBlank) ?: return null
     val configuredExclusions = exclusionsDirectory?.takeIf(String::isNotBlank)
@@ -185,14 +204,18 @@ private suspend fun executeConfiguredNativeCorpus(
             val script = WastScript.parse(
                 readNativeBytes(manifestPath).decodeToString(throwOnInvalidSequence = true),
             )
+            val features = corpusFeatures(selectedProposal())
+            val loader = confinedNativeAssetLoader(
+                generatedRoot = generatedRoot,
+                manifestDirectory = manifestPath.substringBeforeLast('/'),
+            )
             reports += WastRunner(
-                assets = confinedNativeAssetLoader(
-                    generatedRoot = generatedRoot,
-                    manifestDirectory = manifestPath.substringBeforeLast('/'),
-                ),
+                assets = loader,
                 exclusions = exclusions,
-                storeFactory = { mode.store(coverage) },
-            ).run(script)
+                storeFactory = { mode.store(coverage, script.commands.any { it is WastCommand.Thread }) },
+                features = features,
+                prepareModule = prepareModule,
+            ).run(script.forProfile(features, loader))
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (failure: Exception) {

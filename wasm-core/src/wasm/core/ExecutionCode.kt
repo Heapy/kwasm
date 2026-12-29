@@ -14,6 +14,7 @@ import io.heapy.kwasm.ir.inlinePlan
 @ExperimentalKwasmApi
 public data class CodeCacheStats(
     public val plannedBodies: Int,
+    public val overflowBodies: Int,
     public val fusionBytes: Int,
     public val irBodies: Int,
     public val irBytes: Int,
@@ -22,6 +23,8 @@ public data class CodeCacheStats(
     public val registerCodeBytes: Int,
     public val registerSiteBytes: Int,
     public val registerScratchBytes: Int,
+    /** Store budget reserved for kernel bindings. Excludes backend-owned code. */
+    public val registerKernelBytes: Int,
     public val registerAccumulatorTransfers: Int,
     public val registerSuperinstructions: Int,
 )
@@ -33,6 +36,7 @@ internal class BodyPlan(val id: BodyId?, val ir: ExecutableBody?, val inlinePlan
     else Fusion.plan(ir, USE_TWO_SLOT_I32_EXPRESSION_PLAN)
     var checkedRegisters = false
     var registers: RegisterPlan? = null
+    var profile: FunctionCounters? = null
 }
 
 internal class IrBudget(
@@ -79,6 +83,7 @@ internal class ExecutionCode(
         maxBodies = MAX_IR_BODIES_PER_STORE,
     )
     val registers = RegisterSpecializer()
+    var indexedAccess: ((Module, Int, List<Instr>) -> InlinePlan?)? = null
     val expressionScratch = IntArray(Fusion.MAX_DEPTH)
 
     // The usual single module needs one reference lookup per level and no hash entries.
@@ -86,6 +91,12 @@ internal class ExecutionCode(
     // high ordinals use the identity map. A large source ordinal cannot size an allocation.
     private val pages = arrayOfNulls<Array<BodyPlan?>>(MAX_PLANNED_BODIES_PER_STORE / PAGE_SIZE)
     private var overflow: HashMap<BodyId, BodyPlan>? = null
+    private var pageMask = Int.MAX_VALUE
+
+    fun foldPages() {
+        check(plannedBodies == 0 && pages.size.countOneBits() == 1)
+        pageMask = pages.lastIndex
+    }
     private var lastCode: BodyPlan = EMPTY_BODY_PLAN
     var plannedInstructions: Int = 0
         private set
@@ -98,6 +109,7 @@ internal class ExecutionCode(
 
     fun stats(): CodeCacheStats = CodeCacheStats(
         plannedBodies = plannedBodies,
+        overflowBodies = overflow?.size ?: 0,
         fusionBytes = fusionBytes,
         irBodies = irBodies,
         irBytes = irInstructions * Long.SIZE_BYTES,
@@ -106,15 +118,16 @@ internal class ExecutionCode(
         registerCodeBytes = registers.codeWords * Int.SIZE_BYTES,
         registerSiteBytes = registers.siteWords * Int.SIZE_BYTES,
         registerScratchBytes = registers.scratchWords * Int.SIZE_BYTES,
+        registerKernelBytes = registers.kernelWords * Int.SIZE_BYTES,
         registerAccumulatorTransfers = registers.accumulatorTransfers,
         registerSuperinstructions = registers.superinstructions,
     )
 
-    fun planFor(body: List<Instr>, module: Module? = null): BodyPlan {
+    fun planFor(body: List<Instr>, module: Module? = null, function: Int = -1): BodyPlan {
         if (body.isEmpty()) return EMPTY_BODY_PLAN
         val id = (body as FrozenInstructions).id
         if (lastCode.id === id) return lastCode
-        val page = id.ordinal / PAGE_SIZE
+        val page = (id.ordinal / PAGE_SIZE) and pageMask
         val slot = id.ordinal % PAGE_SIZE
         val entry = pages.getOrNull(page)?.get(slot)
         val cached = if (entry?.id === id) entry else overflow?.get(id)
@@ -125,7 +138,7 @@ internal class ExecutionCode(
         if (plannedBodies >= maxBodies || body.size > maxInstructions - plannedInstructions) {
             return EMPTY_BODY_PLAN
         }
-        val built = build(body, module)
+        val built = build(body, module, function)
         if (entry == null && page < pages.size) {
             val entries = pages[page] ?: arrayOfNulls<BodyPlan>(PAGE_SIZE).also { pages[page] = it }
             entries[slot] = built
@@ -140,9 +153,11 @@ internal class ExecutionCode(
         return built
     }
 
-    private fun build(body: FrozenInstructions, module: Module?): BodyPlan {
+    private fun build(body: FrozenInstructions, module: Module?, function: Int): BodyPlan {
         val ir = if (body.size <= MAX_IR_BODY_INSTRUCTIONS && budget.tryReserve(body.size)) ExecutableBody(body) else null
-        return BodyPlan(body.id, ir, ir?.inlinePlan(body, module))
+        val inline = ir?.inlinePlan(body, module)
+            ?: if (ir != null && module != null) indexedAccess?.invoke(module, function, body) else null
+        return BodyPlan(body.id, ir, inline)
     }
 }
 

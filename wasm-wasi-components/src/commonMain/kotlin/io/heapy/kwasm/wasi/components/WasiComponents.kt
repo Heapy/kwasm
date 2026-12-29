@@ -1,6 +1,7 @@
 package io.heapy.kwasm.wasi.components
 
 import io.heapy.kwasm.ExperimentalKwasmApi
+import io.heapy.kwasm.InternalKwasmApi
 import io.heapy.kwasm.Store
 import io.heapy.kwasm.component.*
 import io.heapy.kwasm.wasi.*
@@ -26,19 +27,19 @@ public class WasiComponents(
     /** Host-defined identity for the authorized network and HTTP policy on both sides of a transfer. */
     public val servicePolicy: String? = null,
 ) {
+    private var observer: ((String) -> Unit)? = null
+
+    /** Future linkers report entry to the resolved provider operation. Restores do not replay the event. */
+    @InternalKwasmApi
+    public fun observeCalls(action: (String) -> Unit): WasiComponents = apply { observer = action }
+
     public fun linker(): ComponentLinker {
         val host = Host(this)
-        val linker = ComponentLinker().registerParticipant(WasiComponentState(host))
-        if (preview3) {
-            linker.registerSink(host.stdout)
-            linker.registerSink(host.stderr)
-        }
-        bindings(host).install(linker)
-        return linker
+        return host.linker(bindings(host))
     }
 
     internal fun bindings(host: Host = Host(this)): WasiBindings {
-        val bindings = WasiBindings()
+        val bindings = WasiBindings(observer)
         if (preview2) {
             bindings.p2Types()
             host.preview2(bindings)
@@ -93,10 +94,21 @@ public class WasiComponents(
 }
 
 internal class Host(val services: WasiComponents) {
+    fun linker(bindings: WasiBindings, handler: String? = null): ComponentLinker {
+        val linker = ComponentLinker().registerParticipant(WasiComponentState(this, handler))
+        if (services.preview3) {
+            linker.registerSink(stdout)
+            linker.registerSink(stderr)
+        }
+        bindings.install(linker)
+        return linker
+    }
+
     val config = services.config
     var seed: List<Long>? = null
     val stdout = StandardSink(1, config.standardOutput, config.limits.maxTransferBytes)
     val stderr = StandardSink(2, config.standardError, config.limits.maxTransferBytes)
+    val sockets = Sockets(this)
     var descriptors = 0
     val transferLimit = config.limits.maxTransferBytes
 

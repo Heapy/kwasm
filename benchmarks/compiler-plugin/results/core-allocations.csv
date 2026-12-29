@@ -1,0 +1,12 @@
+host,case,policy,iterations,unit,calls,processes,probes,lost,median,minimum,maximum,liveGuestBytes
+jvm,plugin,vm,0,bytes,1,4,20,0,582896.0,582896.0,582896.0,22472
+jvm,plugin,indexed,0,bytes,1,4,20,0,582896.0,582896.0,582896.0,22472
+jvm,plugin,access,0,bytes,1,4,20,0,582896.0,582896.0,582896.0,22472
+jvm,plugin,terminal,0,bytes,1,4,20,0,582896.0,582896.0,582896.0,22472
+jvm,plugin,fixed-aot,0,bytes,1,4,20,0,2817152.0,2817152.0,2817152.0,22472
+jvm,plugin,fixed-class,0,bytes,1,4,20,0,2817152.0,2817152.0,2817152.0,22472
+native,plugin,vm,0,objects,1,4,20,0,109148.0,109148.0,109148.0,22472
+native,plugin,indexed,0,objects,1,4,20,0,109148.0,109148.0,109148.0,22472
+native,plugin,access,0,objects,1,4,20,0,109148.0,109148.0,109148.0,22472
+native,plugin,terminal,0,objects,1,4,20,0,109148.0,109148.0,109148.0,22472
+native,plugin,fixed-aot,0,objects,1,4,20,0,109153.0,109153.0,109153.0,22472

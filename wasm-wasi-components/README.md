@@ -57,13 +57,54 @@ Use `WasiComponents.httpService(component, entry, store)` for
 A service owns one instance. Complete each response before the next request.
 `body.transferTo(output)` streams the response and returns trailers.
 `body.readAll(maxBytes)` buffers a bounded response. Call `body.close()` if
-abandoning a response, then `service.close()` and `store.cancel()` at shutdown.
+abandoning a response. At shutdown call `service.close()`. Cancel a Store
+you supplied separately. A restored service and one created without an
+explicit Store own their Store and cancel it on close.
 
 `WasiHttp(client = …, next = …)` accepts host transports or other services.
 The host supplies the transport, enforces its timeouts and chooses its own
 network permissions. Both callbacks default to absent. The
 [middleware test](src/commonTest/kotlin/io/heapy/kwasm/wasi/components/HttpTest.kt)
 exercises both paths using in-process handlers.
+
+### Transfer between requests
+
+Use the [portable configuration](#runtime-boundaries) on both hosts.
+A separate step finishes callbacks that returned a result before completing
+their work. It executes guest instructions and can wait for host operations,
+so apply the same fuel and cancellation policy as for a request.
+
+```kotlin
+val config = StoreConfig(canonicalizeNaNs = true, fuelEnabled = true, initialFuel = 100_000_000L)
+val store = Store(config)
+val service = source.httpService(component, store = store)
+val image = try {
+    val reply = service.handle(request)
+    try { reply.body.transferTo(output) } finally { reply.body.close() }
+    service.awaitIdle()
+    service.captureSnapshot()
+} finally {
+    try { service.close() } finally { store.cancel() }
+}
+val copy = destination.restoreHttpService(component, image, config = config)
+try {
+    // Serve the next request here. Restore did not invoke the handler.
+} finally {
+    copy.close()
+}
+```
+
+Pass the same explicit `entry` on both hosts for an ambiguous export.
+Wait for every outstanding response to finish closing, including its
+release callback. Capture leaves the source usable, spends no fuel and
+rejects outstanding work. A service snapshot requires the same handler,
+WASI capabilities and external `servicePolicy`. Guest-owned Preview 2
+request handles can outlive a response. After transfer or closure of the body
+the host can preserve the method, target, ordered header values and consumption
+state. It releases its reference to the body on transfer. Retaining request
+handles still consumes handle slots and space in the image. Live bodies or
+dependent header views prevent capture. Other external handles require
+corresponding `ComponentResourceHooks`.
 
 ## Version and world coverage
 
@@ -87,13 +128,18 @@ behavioral conformance for every operation.
 | `wasi:http` | 37 | `service`, `middleware` | Streaming messages, trailers, client and next-handler capabilities. The embedding application supplies HTTP dispatch. |
 
 The [guest signatures](../wasm-tck/components/guests.wit.txt) include 0.3.0
-in all six packages and 0.3.3 in all except sockets. The socket world links at
-0.3.3 and [host tests](src/commonTest/kotlin/io/heapy/kwasm/wasi/components/SocketsTest.kt)
-exercise it directly, including IPv4, IPv6, cancellation and timeouts.
+in all six packages and 0.3.3 in all six. The [socket guests](src/commonTest/kotlin/io/heapy/kwasm/wasi/components/SocketGuestTest.kt)
+resolve localhost and use a loopback UDP socket on both minor versions.
+The 0.2 command connects two TCP peers, shuts down the send half and
+checks the return path after EOF. The 0.3 suite now exercises all 127
+stable functions through the guest ABI. The [body consumer](../wasm-tck/components/worlds/consume-p3.wat)
+moves a response, reads its bytes and closes the stream and both futures.
+[Host tests](src/commonTest/kotlin/io/heapy/kwasm/wasi/components/SocketsTest.kt)
+also exercise TCP, IPv4, IPv6, cancellation and timeouts.
 
-The [0.2 guests](../wasm-tck/components/p2.json) and mixed-version fixtures
-use a **subset** of the 0.2.12 provider. It installs 102 of 177 function
-contracts including the command export. The versions below describe the
+The 0.2.12 provider covers **31 interfaces, 116 types and 177 functions**
+including the command export. The [0.2 guests](../wasm-tck/components/p2.json)
+invoke every stable function through the component ABI. The versions below describe the
 [observed binary contracts](../wasm-tck/components/guests.wit.txt).
 
 | WASI 0.2 package | Functions | Guest versions | Scope |
@@ -102,9 +148,21 @@ contracts including the command export. The versions below describe the
 | `wasi:io` | 19 | 0.2.4, 0.2.9, 0.2.12 | `imports` with streams, errors and polling |
 | `wasi:clocks` | 6 | 0.2.9, 0.2.12 | `imports` with wall and monotonic clocks |
 | `wasi:random` | 5 | 0.2.9, 0.2.12 | `imports` with exact-length random bytes, words and seed |
-| `wasi:filesystem` | 7 | 0.2.12 | Subset of `imports` with preopens, descriptor type and stat, read/write/append via streams and filesystem error codes. |
-| `wasi:http` | 53 | 0.2.9 | Kotlin `proxy` with incoming and outgoing handlers, headers, bodies and trailers |
-| `wasi:sockets` | 0 | — | No 0.2 socket provider |
+| `wasi:filesystem` | 30 | 0.2.12 | Preopens, rights, metadata, directories, links, direct and streaming I/O. [Backend limits](../wasm-wasi/README.md) apply. |
+| `wasi:http` | 53 | 0.2.9, 0.2.12 | Kotlin `proxy`, outgoing requests, timeouts, headers, bodies and trailers |
+| `wasi:sockets` | 52 | 0.2.12 | `WasiNetwork` governs resolution, TCP and UDP. Start and finish methods cooperate with `wasi:io/poll`. |
+
+Use [call evidence](../wasm-tck/components/README.md#which-members-ran)
+to distinguish guest imports from direct host tests.
+Socket and address-resolution operations require an explicit
+[grant](src/commonMain/kotlin/io/heapy/kwasm/wasi/components/WasiNetwork.kt).
+The two versions share the host socket quota. The listener remains
+active across idle intervals. Cancel or drop its stream to stop accepting.
+Keepalive durations are rounded to whole seconds. Native configures
+TCP options and unicast hop limits. JVM applies the keepalive settings
+available on the channel. The JVM unicast hop limit is stored for the guest
+because NIO only exposes multicast TTL. The backlog cannot be changed
+after the JVM listener has bound. Polling of OS readiness uses 1 ms checks.
 
 The 0.3.0 corpus uses 0.2.4 imports. A separate set of guests exercises 0.3.3
 without 0.2. See [reproduction commands](../wasm-tck/components/README.md) and
@@ -117,11 +175,32 @@ resource, scheduler and package checks.
 The [Component Model feature set](https://github.com/WebAssembly/WASI/blob/v0.3.3/docs/ComponentModelFeatures.md)
 includes async calls, streams, futures, maps, name attributes and cooperative
 threads. Cooperating guest threads share fuel and a single Store executor.
-Canonical transfers use 32-bit memory. Parallel guest threads, shared memory,
-stackful async lift, synchronous channel copying, asynchronous cancellation
-built-ins, component-level start, timezone and HTTP filter extensions are
-outside this profile. `ComponentLimits` bounds the size of the graph, handle
-tables, runnable tasks, host operations and data transfers.
+Each adapter follows its selected memory's address type. With memory64,
+pointers, lengths, indirect results and all four realloc arguments use i64.
+The high bit tags compact UTF-16. Transfer limits still apply before
+narrowing host counts. Thread table indices follow the table type
+independently of the closure and context widths. See the [wide
+fixtures](../wasm-tck/components/abi/strings64.wat).
+A stackful async lift returns through `task.return` and can park its Core
+stack in a synchronous stream or future copy. Other stackful entries do
+not contend for the instance's shadow stack. A cancellation request can
+be delivered at queued entry or to a callback. It does not synthesize a
+waitable event for a parked stackful call. Asynchronous cancellation of
+copies and subtasks can return `BLOCKED`. Retain the buffer until the
+completion event. `ComponentLimits` bounds live handles across the graph,
+running and queued guest threads, host operations and data transfers.
+External cancellation joins host tasks before releasing owned resources.
+Shared-Everything functions and concurrent execution of guest stacks,
+timezone and HTTP filter extensions are outside this profile.
+
+Register pure input values with `defineValue`. Core and component starts
+run in declaration order after link validation. Read a linear export once
+with `takeValue`. Close the instance to release unclaimed exports. An
+unclaimed guest stream or future can travel with its peer. An external
+channel without a portable codec prevents capture. The [pinned binary
+draft](https://github.com/WebAssembly/component-model/blob/79e3205ce5226dbe7dcd0ab9e6279624b9785c8c/design/mvp/Binary.md)
+also permits literal values and multiple starts. Their binary fixtures
+are tested separately from the features accepted by wasm-tools 1.264.
 
 For portable state use `StoreConfig(canonicalizeNaNs = true)` and
 `WasiComponents.linker()`. Capture from outside the invocation with
@@ -129,7 +208,7 @@ For portable state use `StoreConfig(canonicalizeNaNs = true)` and
 `linker.restore(component, bytes, config, hooks)` and call `resume()` if the
 capture was taken during a wait. A restored instance owns a fresh Store.
 Use the same runtime revision, component, dependencies, bindings and compatible
-capabilities. Restore skips Core starts.
+capabilities. Restore skips both Core and component starts.
 
 [Transfer tests](../wasm-tck/src/commonTest/kotlin/io/heapy/kwasm/tck/ComponentTransfer.kt)
 preserve a timer's remaining duration and resume a short write after its

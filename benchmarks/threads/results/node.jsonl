@@ -1,0 +1,12 @@
+{"count":1,"iterations":1,"result":59156}
+{"count":2,"iterations":1,"result":1892992}
+{"count":4,"iterations":1,"result":1821058304}
+{"count":1,"iterations":2,"result":29374}
+{"count":2,"iterations":2,"result":939968}
+{"count":4,"iterations":2,"result":904249216}
+{"count":1,"iterations":4,"result":40853}
+{"count":2,"iterations":4,"result":1307296}
+{"count":4,"iterations":4,"result":1257618752}
+{"count":1,"iterations":8,"result":52433}
+{"count":2,"iterations":8,"result":1677856}
+{"count":4,"iterations":8,"result":1614097472}

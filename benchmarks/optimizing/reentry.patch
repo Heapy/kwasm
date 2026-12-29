@@ -1,0 +1,161 @@
+--- a/benchmarks/optimizing/src/commonMain/kotlin/io/heapy/kwasm/optimizing/ManagedStudy.kt
++++ b/benchmarks/optimizing/src/commonMain/kotlin/io/heapy/kwasm/optimizing/ManagedStudy.kt
+@@ -35,5 +35,6 @@
+     val parts = policy.split('+')
+     if (parts.first().substringBefore('-') in setOf("edge", "typed", "layout", "outer", "recursive")) {
+-        require(parts.drop(1).all { it in setOf("all", "terminal") })
++        require(parts.drop(1).all { it in setOf("all", "terminal", "backedge", "once") })
++        require("once" !in parts || "backedge" !in parts)
+         var cached: CompiledModule? = null
+         return { module, store ->
+@@ -53,4 +54,6 @@
+             fun bind(code: CompiledModule) {
+                 check(store.installCompiledModule(module, code, code.id.spec))
++                if ("once" in parts) store.compiledReentry(CompiledReentry.NextInvocation)
++                if ("backedge" in parts) store.compiledReentry(CompiledReentry.NextBackedge)
+             }
+             if (!diagnostic) bind(artifact()) else {
+--- a/benchmarks/optimizing/src/commonMain/kotlin/io/heapy/kwasm/optimizing/StackStudy.kt
++++ b/benchmarks/optimizing/src/commonMain/kotlin/io/heapy/kwasm/optimizing/StackStudy.kt
+@@ -17,5 +17,5 @@
+     val module = Module.decode(studyBytes("fib"))
+     val hash = module.encodedSha256().toHexString()
+-    val policies = listOf("source", "vm", "terminal", "recursive")
++    val policies = listOf("source", "vm", "terminal", "recursive", "recursive+backedge", "recursive+once")
+     println("sha256,limit,policy,input,result,trap,frames,pcs,fuel,functions,registerEntries,entries,paid,exits")
+     suspend fun evaluate(limit: String, limits: ExecutionLimits, policy: String, input: Int): Outcome {
+--- a/wasm-compiler/src/commonTest/kotlin/io/heapy/kwasm/compiler/LinkedProceduresTest.kt
++++ b/wasm-compiler/src/commonTest/kotlin/io/heapy/kwasm/compiler/LinkedProceduresTest.kt
+@@ -39,16 +39,19 @@
+ 
+     @Test
+-    fun retryOnlyAfterProgressEvenWhenEveryCallMisses(): Unit = runBlocking {
++    fun retryOnlyAfterTheChosenBoundaryEvenWhenEveryCallMisses(): Unit = runBlocking {
+         val code = CompiledModule(Optimized.artifact.id,
+             Optimized.artifact.regions.filter { it.layout.function == index("inlineLoop") })
+         val reference = instance(settings.copy(listener = StepInterpreter), null)
+         val expected = reference.invoke("inlineLoop", i32(37))
+-        val guest = instance(artifact = code)
+-        assertEquals(expected, guest.invoke("inlineLoop", i32(37)))
+-        assertEquals(reference.store.fuel, guest.store.fuel)
+-        val stats = assertNotNull(guest.store.compiledStats())
+-        assertEquals(37L, stats.exits)
+-        assertEquals(1L, stats.completions)
+-        guest.store.cancel()
++        for (retry in CompiledReentry.entries) {
++            val guest = instance(artifact = code)
++            guest.store.compiledReentry(retry)
++            assertEquals(expected, guest.invoke("inlineLoop", i32(37)))
++            assertEquals(reference.store.fuel, guest.store.fuel)
++            val stats = assertNotNull(guest.store.compiledStats())
++            assertEquals(if (retry == CompiledReentry.NextInvocation) 1L else 37L, stats.exits)
++            assertEquals(if (retry == CompiledReentry.EveryEntry) 1L else 0L, stats.completions)
++            guest.store.cancel()
++        }
+         reference.store.cancel()
+     }
+@@ -78,18 +81,21 @@
+         val expected = Instance.instantiate(slow, module).invoke("drive", i32(6))
+         assertEquals(i32(6), expected)
+-        val store = Store(settings)
+-        store.enableRegionProfiling(module)
+-        assertTrue(Handler.install(store, module))
+-        val guest = Instance.instantiate(store, module)
+-        assertEquals(expected, guest.invoke("drive", i32(6)))
+-        assertEquals(slow.fuel, store.fuel)
+-        val stats = assertNotNull(store.compiledStats()?.procedures)
+-        assertEquals(6L, stats.entries)
+-        assertEquals(1L, stats.exits)
+-        val exits = store.regionProfile()!!.regions.single { it.tier == RegionTier.Compiled }.exits
+-        val point = exits.keys.single()
+-        assertEquals(0, point.body.function)
+-        assertEquals(0x08, point.opcode)
+-        store.cancel()
++        for (retry in CompiledReentry.entries) {
++            val store = Store(settings)
++            store.enableRegionProfiling(module)
++            assertTrue(Handler.install(store, module))
++            store.compiledReentry(retry)
++            val guest = Instance.instantiate(store, module)
++            assertEquals(expected, guest.invoke("drive", i32(6)))
++            assertEquals(slow.fuel, store.fuel)
++            val stats = assertNotNull(store.compiledStats()?.procedures)
++            assertEquals(6L, stats.entries)
++            assertEquals(1L, stats.exits)
++            val exits = store.regionProfile()!!.regions.single { it.tier == RegionTier.Compiled }.exits
++            val point = exits.keys.single()
++            assertEquals(0, point.body.function)
++            assertEquals(0x08, point.opcode)
++            store.cancel()
++        }
+         slow.cancel()
+     }
+--- a/wasm-core/src/wasm/core/CompiledBindings.kt
++++ b/wasm-core/src/wasm/core/CompiledBindings.kt
+@@ -13,4 +13,5 @@
+ internal class CompiledBindings(private val store: Store) {
+     val frame = CompiledFrame(store)
++    var reentry = CompiledReentry.EveryEntry
+     private class Entry(
+         val region: CompiledRegion, val block: Int, val sites: ManagedSites?, val loops: IntArray?,
+@@ -65,4 +66,8 @@
+ 
+     fun afterPoll(call: GuestCallFrame, target: GuestControlFrame) {
++        if (reentry == CompiledReentry.NextBackedge && target.kind == ControlKind.Loop && target.pc == 0) {
++            // A standalone function may own the loop header as an additional entry.
++            for (i in 0 until call.controls.size) call.controls[i].deferCompiled = false
++        }
+         if (pending.isEmpty() || target.kind != ControlKind.Loop || target.pc != 0) return
+         val id = (target.body as? FrozenInstructions)?.id ?: return
+@@ -145,4 +150,5 @@
+             if (depth < 0) continue
+             val root = call.controls[depth]
++            if (root.deferCompiled) continue
+             val bodyId = (root.body as? FrozenInstructions ?: continue).id
+             if (bodyId.ordinal != layout.root) continue
+@@ -198,4 +204,5 @@
+             return CompiledOutcome.Completed
+         }
++        root.deferCompiled = reentry != CompiledReentry.EveryEntry
+         restore(call, root, exit)
+         val child = frame.procedure
+--- a/wasm-core/src/wasm/core/CompiledCode.kt
++++ b/wasm-core/src/wasm/core/CompiledCode.kt
+@@ -41,4 +41,8 @@
+     public val parents: IntArray = intArrayOf(),
+ )
++
++/** Hints are local to the active control. Restore always starts with a fresh entry decision. */
++@InternalKwasmApi
++public enum class CompiledReentry { EveryEntry, NextBackedge, NextInvocation }
+ 
+ /** The guard-only variant measures target checks independently of call replacement. */
+--- a/wasm-core/src/wasm/core/ExecutionStack.kt
++++ b/wasm-core/src/wasm/core/ExecutionStack.kt
+@@ -73,4 +73,5 @@
+         control.bodyPlan = bodyPlan
+         control.retryRegisters = false
++        control.deferCompiled = false
+         return control
+     }
+--- a/wasm-core/src/wasm/core/GuestFrames.kt
++++ b/wasm-core/src/wasm/core/GuestFrames.kt
+@@ -19,4 +19,5 @@
+     // Only the first taken backedge after a pause should reconsider an active loop.
+     var retryRegisters: Boolean = false
++    var deferCompiled: Boolean = false
+ }
+ 
+--- a/wasm-core/src/wasm/core/Store.kt
++++ b/wasm-core/src/wasm/core/Store.kt
+@@ -244,4 +244,10 @@
+     }
+ 
++    /** After a side exit, delay further entries within the same root until this boundary. */
++    @InternalKwasmApi
++    public fun compiledReentry(policy: CompiledReentry): Unit = inspectParked {
++        checkNotNull(compiled) { "install a module or arm a loop first" }.reentry = policy
++    }
++
+     /** Set after installation to inject a pause or cancellation before a compiled branch poll.
+      * The observer belongs to this store and stays out of shared code and snapshots. */

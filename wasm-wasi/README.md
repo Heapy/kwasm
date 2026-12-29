@@ -48,13 +48,36 @@ follow the final link. Native filestat/timestamp requests that would follow a
 final symlink fail closed with `NOTCAPABLE`; Native hard-link requests with
 `LOOKUP_SYMLINK_FOLLOW` report `NOTSUP`.
 
+## Sockets and signals
+
+The [Preview 1 WITX](https://github.com/WebAssembly/WASI/blob/fae981bae14809d91f9bc2d63852d461f331d161/preview1/witx/wasi_snapshot_preview1.witx)
+defines 46 imports. Supply listeners or connected stream or datagram endpoints
+in `WasiConfig.sockets` using [WasiSocketGrant](src/commonMain/kotlin/io/heapy/kwasm/wasi/WasiSockets.kt).
+The first fd is `3 + preopens.size`. No sockets are supplied by default.
+The host owns connection policy and must implement cancellable operations,
+non-consuming readiness probes and nonblocking `AGAIN`. A process takes
+ownership on construction. Accepted streams inherit only the listener's
+remaining inheritable rights. Validate the output address and fd budget
+before accepting. One send or receive covers the whole iovec array, including
+through `fd_read` and `fd_write`. `poll_oneoff` checks readiness at
+millisecond intervals and observes the earliest timer. Close all sockets
+before capture. Use a receiver without preopened sockets.
+
+`proc_raise` follows the [WASI default signal actions](https://github.com/WebAssembly/WASI/blob/fae981bae14809d91f9bc2d63852d461f331d161/preview1/witx/typenames.witx).
+Terminating signals throw `WasiProcessExit(128 + signal)` at the guest
+boundary. Ignored signals and CONT succeed. The four stop signals return
+`NOTSUP` because there is no guest process group to resume them. Zero and
+unknown numbers return `INVAL`. Host OS signal handlers never run.
+
+## Process lifetime
+
 `WasiPreview1.instantiate` binds one process to one guest. Allocation
 listeners may run during initialization. They cannot close or rebind the
 process. A failed launch leaves the process available for retry and the
 rejected guest holds no storage or heap roots in the store.
 
 Call `WasiPreview1.close()` in the host’s `finally` block, including after
-`proc_exit` or a trap. It closes all remaining files once, even in a cancelled
+`proc_exit` or a trap. It closes all remaining files and sockets once, even in a cancelled
 coroutine, and permanently disables this process’s imports. The host owns the
 standard streams and preopens. Close `NativeFileSystem` separately when all
 processes using its directory tree have finished.

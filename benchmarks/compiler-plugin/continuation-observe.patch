@@ -1,0 +1,57 @@
+--- a/wasm-core/src/wasm/core/Interpreter.kt
++++ b/wasm-core/src/wasm/core/Interpreter.kt
+@@ -358,7 +358,10 @@
+             // A tail call can immediately reuse both the frame and the control.
+             // Only a completed non-tail leaf can leave the same frame on top.
+             if (op.opcode == 0x10 || op.opcode == 0x11 || op.opcode == 0x14) {
+-                if (store.stack.frames.last() === frame && store.compiled == null && store.sampler == null) return null
++                if (store.stack.frames.last() === frame && store.compiled == null && store.sampler == null) {
++                    store.controller.signals.counters?.regions?.continued(op.opcode)
++                    return null
++                }
+             }
+             return DispatchExit.Redispatch
+         }
+--- a/wasm-core/src/wasm/core/RegionProfile.kt
++++ b/wasm-core/src/wasm/core/RegionProfile.kt
+@@ -106,6 +106,17 @@
+     private var size = 0
+     private var overflow = 0L
+     private var dropped = 0L
++    private var directLeaves = 0L
++    private val continued = LongArray(3)
++
++    fun continued(opcode: Int) {
++        continued[when (opcode) {
++            0x10 -> 0
++            0x11 -> 1
++            0x14 -> 2
++            else -> error("tail call reused the caller")
++        }]++
++    }
+ 
+     private fun reserve(depth: Int): Boolean {
+         if (size >= limit || depth > MAX_PATH) {
+@@ -241,7 +252,10 @@
+             Counts(RegionId(function, emptyList()), tier).also { table[key] = it }
+         } else null
+         if (paid == null) row?.let { it.refused++ }
+-        else record(row, instance.store.stack.frames.last(), paid.toLong(), true)
++        else {
++            directLeaves++
++            record(row, instance.store.stack.frames.last(), paid.toLong(), true)
++        }
+     }
+ 
+     fun compiled(frame: GuestCallFrame, depth: Int, paid: Long, result: Int) {
+@@ -255,7 +269,9 @@
+         module.encodedSha256().toHexString(), regions.flatMap { it.values.map(Counts::snapshot) },
+         calls.values.map { RegionCall(it.point, it.counts.toMap(), it.overflow, it.checks, it.misses.toMap()) },
+         overflow, dropped,
+-    )
++    ).also {
++        println("CONTINUE\t$directLeaves\t" + continued.joinToString("\t"))
++    }
+ }
+ 
+ @InternalKwasmApi

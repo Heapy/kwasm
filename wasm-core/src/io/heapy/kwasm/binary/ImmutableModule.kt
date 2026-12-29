@@ -86,6 +86,7 @@ internal class FrozenInstructions private constructor(
                             elseBody = child(instruction.elseBody),
                         )
                         is Instr.BrTable -> Instr.BrTable(instruction.rawTargets, instruction.defaultTarget)
+                        is Instr.Resume -> instruction.copy(handlers = instruction.handlers.frozen())
                         is Instr.TryTable -> instruction.copy(
                             catches = instruction.catches.frozen(),
                             body = child(instruction.body),
@@ -96,11 +97,6 @@ internal class FrozenInstructions private constructor(
                                 it.copy(body = child(it.body))
                             }.frozen(),
                             catchAll = instruction.catchAll?.let(::child),
-                        )
-                        is Instr.RawImmediate -> Instr.RawImmediate(
-                            instruction.opcode,
-                            instruction.rawImmediates,
-                            instruction.rawBytes,
                         )
                         else -> instruction
                     }
@@ -113,6 +109,7 @@ internal class FrozenInstructions private constructor(
 
 internal fun freezeDefinedType(index: Int, type: DefinedType): DefinedType =
     when (type) {
+        is ContType -> type.copy(supertypes = type.supertypes.frozen())
         is FuncType -> type.frozenAt(index)
         is StructType -> type.copy(
             fields = type.fields.frozen(),

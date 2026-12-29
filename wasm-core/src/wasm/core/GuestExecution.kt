@@ -3,7 +3,6 @@ package io.heapy.kwasm
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.withContext
 import kotlin.coroutines.ContinuationInterceptor
 
 /**
@@ -153,8 +152,9 @@ public class GuestSuspended internal constructor(
 @InternalKwasmApi
 public suspend fun <T> Store.withGuestExecution(maxStacks: Int, block: suspend (GuestExecution) -> T): T {
     require(maxStacks > 0)
+    check(threadGroup == null) { "a cooperative scheduler owns this store" }
     return try {
-        withContext(executionContext(currentCoroutineContext())) {
+        executeGated {
             val context = currentCoroutineContext()
             val owner = GuestExecution(this@withGuestExecution, context[ContinuationInterceptor], maxStacks)
             beginInvocation(context[Job], component = true)

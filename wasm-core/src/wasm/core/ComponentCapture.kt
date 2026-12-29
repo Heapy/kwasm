@@ -16,13 +16,7 @@ public class ComponentCapture internal constructor(
     public fun stack(index: Int): RuntimeStoreSnapshot {
         val guest = suspended[index]
         val stack = guest.state.stack
-        return RuntimeStoreSnapshot(
-            RuntimeInstanceSnapshot(
-                emptyList(), emptyList(), emptyList(), emptyList(), emptyList<RuntimeMemorySnapshot>(),
-                emptyMap(), guest.owner.imports.aliases,
-            ),
-            stack.values.toList(), stack.snapshotFrames(guest.owner), guest.pending, fuel, countdown,
-        )
+        return guest.owner.stackState(stack, stack.values.toList(), guest.pending)
     }
 }
 
@@ -42,30 +36,32 @@ public fun Store.restoreComponent(
     fuel: Long,
     countdown: Int,
     resume: Boolean,
+    owners: SnapshotOwners,
 ): List<GuestSuspended> = storage.duringRestore {
     requireComponentGraph(instances)
+    owners.requireMembers(instances)
     if (poisoned || status.value != StoreStatus.Idle || suspendedGuests.isNotEmpty() || !job.isActive ||
         members.size != instances.size || fuel < 0 || countdown !in 0..config.checkpointInterval ||
         !resume && stacks.isNotEmpty()
     ) throw SnapshotStateException("invalid component restore target or execution state")
     val expectedFuel = controller.fuelValue()
     val trace = HeapTrace()
-    var pages = minOf(config.limits.maxMemoryPages, MemoryInstance.MAX_PAGES)
+    var memoryBytes = config.limits.maxMemoryBytes
     var elements = config.limits.maxTableElements
     fun prepare(instance: Instance, state: RuntimeStoreSnapshot, part: SnapshotPart): PreparedExecution {
         if (state.hostCall != null || state.fuel != fuel || state.instructionsUntilCheckpoint != countdown) {
             throw SnapshotStateException("inconsistent component member execution state")
         }
         trace.snapshot(state)
-        return prepareExecution(instance, state, freshInstance = true, part)
+        return prepareExecution(instance, state, freshInstance = true, part, owners = owners)
     }
     val prepared = members.mapIndexed { index, state ->
         if (state.pendingImport != null || state.frames.isNotEmpty() || state.valueStack().isNotEmpty()) {
             throw SnapshotStateException("unexpected execution in component storage")
         }
         for (memory in state.instance.memories) {
-            pages -= memory.byteSize / MemoryInstance.PAGE_SIZE
-            if (pages < 0) throw SnapshotStateException("component exceeds store memory limit")
+            memoryBytes -= memory.byteSize
+            if (memoryBytes < 0) throw SnapshotStateException("component exceeds store memory limit")
         }
         for (table in state.instance.tables) {
             elements -= table.size

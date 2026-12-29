@@ -24,7 +24,12 @@ internal fun ValType.value(bits: Long): Value = when (this) {
     else -> trap("invalid canonical slot")
 }
 
-/** Offsets are unsigned memory32 addresses. Always resolve the backing storage after realloc. */
+internal fun Long.canonicalCount(): Int {
+    if (this !in 0..Int.MAX_VALUE.toLong()) trap("canonical length exceeds limits")
+    return toInt()
+}
+
+/** Resolve the backing storage again after realloc, which may grow memory. */
 internal class CanonicalMemory(val frame: Activation, val options: Options) {
     private val limits = frame.runtime.limits
     private var bytesLeft = limits.maxTransferBytes
@@ -48,8 +53,10 @@ internal class CanonicalMemory(val frame: Activation, val options: Options) {
 
     suspend fun allocate(alignment: Int, bytes: Int): Long {
         val realloc = options.realloc ?: trap("canonical operation requires realloc")
-        val params = listOf(Value.I32(0), Value.I32(0), Value.I32(alignment), Value.I32(bytes))
-        val ptr = frame.invoke(realloc, params).single().i32().address()
+        val type = options.pointer.type
+        val zero = type.value(0)
+        val params = listOf(zero, zero, type.value(alignment.toLong()), type.value(bytes.toLong()))
+        val ptr = frame.invoke(realloc, params).single().bits()
         check(ptr, alignment, bytes)
         return ptr
     }
@@ -74,10 +81,11 @@ internal class CanonicalMemory(val frame: Activation, val options: Options) {
 
     private val stringAlignment get() = if (options.encoding == Encoding.UTF8) 1 else 2
 
-    fun string(ptr: Long, length: Int): String {
+    fun string(ptr: Long, length: Long): String {
         val compact = options.encoding == Encoding.COMPACT
-        val wide = options.encoding == Encoding.UTF16 || compact && length < 0
-        val units = if (compact) length and Int.MAX_VALUE else length
+        val tag = if (compact) options.pointer.utf16Tag else 0L
+        val wide = options.encoding == Encoding.UTF16 || length and tag != 0L
+        val units = (length and tag.inv()).canonicalCount()
         val bytes = charge(units, if (wide) 2 else 1, items = false)
         check(ptr, stringAlignment, bytes)
         if (wide) {
@@ -93,39 +101,36 @@ internal class CanonicalMemory(val frame: Activation, val options: Options) {
         }
     }
 
-    suspend fun putString(value: String): Pair<Int, Int> {
+    suspend fun putString(value: String): Pair<Long, Long> {
         value.requireScalars()
         val compact = options.encoding == Encoding.COMPACT
         val wide = options.encoding == Encoding.UTF16 || compact && value.any { it.code > 255 }
         val size: Int
-        val length: Int
         val data: ByteArray?
         when {
             wide -> {
                 data = null
                 size = charge(value.length, 2, items = false)
-                length = if (compact) value.length or Int.MIN_VALUE else value.length
             }
             compact -> {
                 size = charge(value.length, 1, items = false)
-                length = size
                 data = ByteArray(size) { value[it].code.toByte() }
             }
             else -> {
                 if (value.length > bytesLeft) trap("string exceeds transfer limit")
                 data = value.encodeToByteArray()
                 size = charge(data.size, 1, items = false)
-                length = size
             }
         }
         val ptr = allocate(stringAlignment, size)
         if (data != null) memory.store(ptr, data)
         else for (i in value.indices) memory.storeI16(ptr + 2L * i, value[i].code)
-        return ptr.toInt() to length
+        val length = if (wide) value.length.toLong() else size.toLong()
+        return ptr to if (wide && compact) length or options.pointer.utf16Tag else length
     }
 }
 
-private fun String.requireScalars() {
+internal fun String.requireScalars() {
     var i = 0
     while (i < length) {
         val char = this[i++]

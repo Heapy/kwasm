@@ -1,5 +1,6 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.AtomicOperator
 import io.heapy.kwasm.binary.ArrayType
 import io.heapy.kwasm.binary.BlockType
 import io.heapy.kwasm.binary.CatchClause
@@ -397,9 +398,9 @@ class ValidatorTest {
         }
 
         assertEquals(
-            "memory pages",
+            "memory bytes",
             assertFailsWith<LimitExceeded> {
-                ModuleValidator.validate(module, ModuleValidationLimits(maxMemoryPages = 1))
+                ModuleValidator.validate(module, ModuleValidationLimits(maxMemoryBytes = 65_536))
             }.limit,
         )
         assertEquals(
@@ -634,7 +635,7 @@ class ValidatorTest {
 
         val atomicOpcode = module {
             types += FuncType(emptyList(), emptyList())
-            functions += Function(0, emptyList(), listOf(RawImmediate(0xFE, longArrayOf(0), byteArrayOf())))
+            functions += Function(0, emptyList(), listOf(Atomic(checkNotNull(AtomicOperator.fromCode(3)))))
         }
         assertEquals("threads", assertFailsWith<UnsupportedFeature> { ModuleValidator.validate(atomicOpcode) }.feature)
 

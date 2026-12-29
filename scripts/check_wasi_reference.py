@@ -74,10 +74,12 @@ def read(stream, size=None):
 def options(binary, verb, row):
     api = "p3,http,cli"
     if any(k.startswith("wasi:sockets/") for k in row.get("imports", [])):
-        if not row.get("sha256"):
+        if not (row.get("sha256") or row.get("generatedSha256")):
             raise ValueError("socket fixtures require a pinned digest")
         api += ",inherit-network"
-    return [binary, verb, "-S", api, "-W", "component-model-async,component-model-threading"]
+        if any(k.startswith("wasi:sockets/ip-name-lookup@") for k in row["imports"]):
+            api += ",allow-ip-name-lookup"
+    return [binary, verb, "-S", api, "-W", "component-model-async,component-model-threading,component-model-async-stackful,component-model-more-async-builtins"]
 
 
 def command(binary, row, suite, temp):
@@ -93,7 +95,10 @@ def command(binary, row, suite, temp):
     if "root" in run:
         expect(run["root"], "fs-tests.dir")
         image = shutil.copytree(suite / run["root"], temp / "fs")
-        args.extend(["--dir", f"{image}::."])
+        mount = run.get("mount", ".")
+        if mount not in ("/", "."):
+            raise ValueError(f"invalid guest mount {mount}")
+        args.extend(["--dir", f"{image}::{mount}"])
     args.extend([suite / row["name"], *run.get("args", [])])
     with process(args) as child, contextlib.ExitStack() as stack:
         connections = {}
@@ -124,7 +129,8 @@ def command(binary, row, suite, temp):
         expect(stderr, spec.get("stderr", "").encode())
         code = wait.get("exit_code", 0)
         # WAVE displays the result of run(). An explicit wasi:cli/exit terminates the process.
-        expect(child.returncode, code if row["name"] == "cli-exit.wasm" else 0)
+        exits = ("cli-exit.wasm", "consume-p3.wasm", "system-p2.wasm", "files-p2.wasm")
+        expect(child.returncode, code if row["name"] in exits else 0)
         returned = b"" if child.returncode else b"err\n" if code else b"ok\n"
         expect(stdout, spec.get("stdout", "").encode() + returned)
 
@@ -151,7 +157,9 @@ def service(binary, row, suite):
             expect(kind, "request")
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
             try:
-                connection.request(op["method"], "http://localhost" + op["path"], body=op.get("body", "").encode(),
+                # The client fixture makes one POST back to this same ephemeral loopback listener.
+                origin = f"http://127.0.0.1:{port}" if row["name"] == "client-p2.wasm" else "http://localhost"
+                connection.request(op["method"], origin + op["path"], body=op.get("body", "").encode(),
                                    headers=op.get("headers", {}))
                 response = connection.getresponse()
                 expected = op["response"]
@@ -196,8 +204,9 @@ def main():
         data = (FIXTURES / f"p{minor}.json").read_bytes()
         expect((suite / f"p{minor}.json").read_bytes(), data)
         for row in json.loads(data):
-            if "sha256" in row:
-                expect(sha((suite / row["name"]).read_bytes()), row["sha256"])
+            digest = row.get("sha256") or row.get("generatedSha256")
+            if digest:
+                expect(sha((suite / row["name"]).read_bytes()), digest)
             with tempfile.TemporaryDirectory() as temp:
                 def run():
                     if row["entry"].startswith("wasi:http/"):
@@ -208,12 +217,19 @@ def main():
     for name, call, expected in [
         ("cancel-child", "run(false)", b"4\n"), ("cancel-child", "run(true)", b"3\n"),
         ("threads", "run(0)", b"42\n"), ("nested", "first.add(16, 26)", b"42\n"),
-        ("portable-component", "timer()", b"42\n"), ("portable-component", "send()", b"hello world11\n"),
+        *[(name, call, expected) for name in ("portable-component", "portable-core-start")
+          for call, expected in (("timer()", b"42\n"), ("send()", b"hello world11\n"))],
         *[("strings", f'{encoding}("abc✅")', '"abc✅"\n'.encode()) for encoding in ("utf", "wide", "compact")],
     ]:
         def invoke():
             cli = options(binary, "run", {}) + ["--invoke", call, cache / f"{name}.wasm"]
-            expect(subprocess.check_output(cli, timeout=20), expected)
+            run = subprocess.run(cli, capture_output=True, timeout=20)
+            if (name == "portable-component" and run.returncode != 0 and
+                    b"support for component model `value`s is not enabled" in run.stderr):
+                return "component start values unavailable"
+            if run.returncode:
+                raise RuntimeError(run.stderr[:512].decode(errors="replace"))
+            expect(run.stdout, expected)
         compare(name + ".wasm", call, invoke)
     for call, reason in [("misaligned()", b"return pointer not aligned"),
                          ("past-end()", b"pointer out of bounds of memory")]:

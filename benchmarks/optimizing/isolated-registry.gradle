@@ -1,0 +1,21 @@
+// The module host normally generates its own registry. This study installs
+// exactly one previously generated Kotlin registry instead, with no compiler on the classpath.
+allprojects {
+    if (path == ':module-study') {
+        def selected = providers.gradleProperty('kwasm.registryDir')
+        def target = layout.buildDirectory.dir('generated/kwasm')
+        tasks.withType(JavaExec).configureEach {
+            if (name == 'compileGuests' && selected.isPresent()) {
+                def input = file(selected.get())
+                inputs.dir(input).withPathSensitivity(PathSensitivity.RELATIVE)
+                doLast {
+                    def output = target.get().asFile
+                    if (output.list().toList() != ['Registry.kt'] || !new File(input, 'Registry.kt').isFile()) {
+                        throw new GradleException('Use one registry with kwasm.modulePolicies=vm')
+                    }
+                    input.eachFileMatch(~/.*\.kt/) { src -> new File(output, src.name).bytes = src.bytes }
+                }
+            }
+        }
+    }
+}

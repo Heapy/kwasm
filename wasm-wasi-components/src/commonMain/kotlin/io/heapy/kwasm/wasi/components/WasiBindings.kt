@@ -2,9 +2,11 @@ package io.heapy.kwasm.wasi.components
 
 import io.heapy.kwasm.component.ComponentFunction
 import io.heapy.kwasm.component.ComponentLinker
+import io.heapy.kwasm.component.ComponentOperation
+import io.heapy.kwasm.component.ResumableComponentFunction
 
 /** Only registered operations are linkable. A component cannot acquire a capability by naming it. */
-internal class WasiBindings {
+internal class WasiBindings(private val observer: ((String) -> Unit)? = null) {
     class Member(val signature: String, val function: ComponentFunction)
     val interfaces = mutableMapOf<String, MutableMap<String, Member>>()
     val types = mutableMapOf<String, MutableMap<String, String>>()
@@ -17,13 +19,34 @@ internal class WasiBindings {
         for (name in interfaces.keys + types.keys) {
             linker.defineInterface(name) {
                 for ((id, shape) in types[name].orEmpty()) type(id, shape)
-                for ((id, op) in interfaces[name].orEmpty()) function(id, op.signature, op.function)
+                for ((id, op) in interfaces[name].orEmpty()) {
+                    val call = if (observer == null) op.function else observed(op.function, "$name#$id", observer)
+                    function(id, op.signature, call)
+                }
             }
             // Only stable earlier patches in the pinned minor line, checked member by member.
             for (patch in 0 until name.substringAfterLast('.').toInt()) {
                 linker.allowPatch(name.substringBeforeLast('.') + ".$patch", name)
             }
         }
+    }
+}
+
+private fun observed(fn: ComponentFunction, name: String, observer: (String) -> Unit): ComponentFunction {
+    if (fn is ResumableComponentFunction) return object : ResumableComponentFunction by fn {
+        override suspend fun call(arguments: List<Any?>): Any? {
+            observer(name)
+            return fn.call(arguments)
+        }
+
+        override fun begin(arguments: List<Any?>): ComponentOperation {
+            observer(name)
+            return fn.begin(arguments)
+        }
+    }
+    return ComponentFunction { args ->
+        observer(name)
+        fn.call(args)
     }
 }
 

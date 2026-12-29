@@ -39,8 +39,8 @@ class ComponentTest {
     @Test
     fun staticFailuresAreRejectedAtDecode() {
         for (name in listOf(
-            "duplicate", "destructor", "type", "map-key", "map-value", "implements", "realloc",
-            "table", "table64", "private-resource", "private-instance", "outer-resource", "reexport-resource",
+            "duplicate", "destructor", "type", "map-key", "map-value", "implements", "realloc", "realloc64", "narrow64",
+            "table", "table64", "context-mix", "private-resource", "private-instance", "outer-resource", "reexport-resource",
             "private-record", "more-async", "cancel-async", "copy-sync",
         )) {
             assertFailsWith<KwasmException>(name) { Component.decode(fixture("$name.bad")) }

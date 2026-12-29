@@ -18,6 +18,8 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
 import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTargetWithHostTests
+import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
 import java.io.ByteArrayOutputStream
@@ -130,6 +132,9 @@ abstract class Wast2JsonTask @Inject constructor(
     abstract val wasmToolsBinary: RegularFileProperty
 
     @get:Input
+    abstract val proposal: Property<Boolean>
+
+    @get:Input
     abstract val zeroDataCountScripts: ListProperty<String>
 
     private val quotedInvalidModule = Regex(
@@ -178,8 +183,12 @@ abstract class Wast2JsonTask @Inject constructor(
                 }
                 val json = outputRoot.resolve(relativeScript.removeSuffix(".wast") + ".json")
                 json.parentFile.mkdirs()
-                if (exclusion != null || relativeScript in zeroCounts) {
-                    val reason = if (exclusion != null) "WABT parser" else "zero data count"
+                if (proposal.get() || exclusion != null || relativeScript in zeroCounts) {
+                    val reason = when {
+                        proposal.get() -> "proposal"
+                        exclusion != null -> "WABT parser"
+                        else -> "zero data count"
+                    }
                     logger.lifecycle("Converting $relativeScript with wasm-tools ($reason)")
                     execOperations.exec {
                         executable = wasmToolsBinary.get().asFile.absolutePath
@@ -420,6 +429,15 @@ plugins {
     alias(libs.plugins.android.kotlin.multiplatform.library)
 }
 
+val configuredProposal = providers.gradleProperty("kwasm.tck.proposal")
+val proposalBundle = providers.gradleProperty("kwasm.tck.proposalBundle").orNull.toBoolean()
+val suiteDirectory = if (proposalBundle) {
+    require(configuredProposal.orNull?.matches(Regex("[a-z][a-z0-9-]*")) == true) {
+        "A proposal bundle needs a single kwasm.tck.proposal name"
+    }
+    configuredProposal.get()
+} else "."
+
 kotlin {
     jvmToolchain(17)
     compilerOptions {
@@ -433,7 +451,7 @@ kotlin {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
         withHostTest {}
     }
-    jvm { compilerOptions.jvmTarget.set(JvmTarget.JVM_17) }
+    val host = jvm { compilerOptions.jvmTarget.set(JvmTarget.JVM_17) }
     iosArm64()
     iosSimulatorArm64()
     linuxArm64()
@@ -454,10 +472,52 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.core)
         }
+        jvmTest.dependencies { implementation(project(":compiler")) }
         jvmMain.dependencies {
             implementation(project(":snapshot"))
             implementation(libs.kotlinx.coroutines.core)
         }
+    }
+
+    if (providers.gradleProperty("kwasm.tck.managedRegister").orNull.toBoolean()) {
+        require(providers.gradleProperty("kwasm.tck.wastDir").isPresent) { "Register replay needs a configured Core corpus" }
+        sourceSets.matching { it.name == "jvmTest" || it.name == "nativeTest" }.configureEach {
+            kotlin.srcDir("src/registerTest/kotlin")
+            if (name == "nativeTest") dependencies { implementation(project(":compiler")) }
+        }
+    }
+
+    if (providers.gradleProperty("kwasm.tck.kotlinAot").orNull.toBoolean()) {
+        require(providers.gradleProperty("kwasm.tck.wastDir").isPresent) { "Kotlin AOT needs a configured Core corpus" }
+        val generator = host.compilations.create("aotGenerator") {
+            associateWith(host.compilations.getByName("main"))
+            defaultSourceSet.dependencies { implementation(project(":compiler")) }
+        }
+        val generateCorpus = tasks.register<JavaExec>("generateKotlinCorpus") {
+            val input = tasks.named<Wast2JsonTask>("generateWastJson").flatMap { it.outputDirectory }
+            val output = layout.buildDirectory.dir("generated/kotlinCorpus")
+            inputs.dir(input).withPathSensitivity(PathSensitivity.RELATIVE)
+            outputs.dir(output)
+            classpath(generator.output.allOutputs, generator.runtimeDependencyFiles)
+            mainClass.set("io.heapy.kwasm.tck.CorpusGeneratorKt")
+            args(input.get().asFile, output.get().asFile)
+            val profile = if (proposalBundle) "--by-proposal" else configuredProposal.orNull
+            inputs.property("kwasm.tck.generatorProfile", profile.orEmpty())
+            profile?.let { args(it) }
+        }
+        sourceSets.commonTest { kotlin.srcDir(generateCorpus) }
+        sourceSets.matching { it.name == "jvmTest" || it.name == "nativeTest" }.configureEach {
+            kotlin.srcDir("src/aotTest/kotlin")
+        }
+    }
+}
+
+// The same per-case timeouts apply under emulation. Keep the ordinary debug test available.
+if (providers.gradleProperty("kwasm.tck.hostRelease").orNull.toBoolean()) {
+    kotlin.targets.withType<KotlinNativeTargetWithHostTests>().configureEach {
+        binaries.test(listOf(NativeBuildType.RELEASE))
+        val release = binaries.getTest(NativeBuildType.RELEASE)
+        testRuns.named("test") { setExecutionSourceFrom(release) }
     }
 }
 
@@ -494,6 +554,13 @@ val converterManifests = buildList {
     }
 }
 
+if (configuredProposal.isPresent) {
+    require(configuredTckCorpus.isPresent && providers.gradleProperty("kwasm.tck.wasmTools").isPresent) {
+        "A proposal corpus needs kwasm.tck.wastDir and kwasm.tck.wasmTools"
+    }
+    require(!configuredConverterExclusions.isPresent) { "Run proposals separately from the Core corpus" }
+}
+
 val generateWastJson = tasks.register<Wast2JsonTask>("generateWastJson") {
     group = "verification"
     description = "Convert a configured WebAssembly spec .wast corpus with WABT wast2json"
@@ -501,6 +568,7 @@ val generateWastJson = tasks.register<Wast2JsonTask>("generateWastJson") {
         inputDirectory.set(rootProject.file(corpusPath))
     }
     outputDirectory.set(layout.buildDirectory.dir("generated/tck"))
+    proposal.set(configuredProposal.isPresent)
     wast2jsonExecutable.convention(configuredWast2Json)
     providers.gradleProperty("kwasm.tck.wasmTools").orNull?.let { executable ->
         wasmToolsBinary.set(rootProject.file(executable))
@@ -549,6 +617,7 @@ val configuredNativeCorpusTestTasks = setOf(
 )
 
 tasks.named<Test>("jvmTest") {
+    configuredProposal.orNull?.let { systemProperty("kwasm.tck.proposal", it) }
     componentSuite?.let { input ->
         inputs.dir(input).withPropertyName("kwasm.wasi.components").withPathSensitivity(PathSensitivity.RELATIVE)
         systemProperty("kwasm.wasi.components.dir", input.absolutePath)
@@ -583,7 +652,7 @@ tasks.named<Test>("jvmTest") {
     if (configuredTckCorpus.isPresent) {
         // The adapters read files directly. A normal build must not package
         // the corpus or clear a configured test's inputs in another build.
-        val generatedDirectory = generateWastJson.flatMap { it.outputDirectory }
+        val generatedDirectory = generateWastJson.flatMap { it.outputDirectory.dir(suiteDirectory) }
         inputs.dir(generatedDirectory)
             .withPropertyName("kwasm.tck.generatedCorpus")
             .withPathSensitivity(PathSensitivity.RELATIVE)
@@ -591,8 +660,8 @@ tasks.named<Test>("jvmTest") {
             "kwasm.tck.generatedDir",
             generatedDirectory.get().asFile.absolutePath,
         )
-        if (configuredConverterExclusions.isPresent) {
-            val sources = rootProject.file(configuredTckCorpus.get())
+        if (configuredConverterExclusions.isPresent || configuredProposal.isPresent) {
+            val sources = rootProject.file(configuredTckCorpus.get()).resolve(suiteDirectory)
             inputs.dir(sources)
                 .withPropertyName("kwasm.tck.composerSources")
                 .withPathSensitivity(PathSensitivity.RELATIVE)
@@ -628,6 +697,11 @@ private fun KotlinNativeTest.corpusEnvironment(key: String, path: File) {
 
 tasks.withType<KotlinNativeTest>().configureEach {
     if (name !in configuredNativeCorpusTestTasks) return@configureEach
+    configuredProposal.orNull?.let {
+        inputs.property("kwasm.tck.proposal", it)
+        val prefix = if (this is KotlinNativeSimulatorTest) "SIMCTL_CHILD_" else ""
+        environment(prefix + "KWASM_TCK_PROPOSAL", it)
+    }
     componentSuite?.let { input ->
         inputs.dir(input).withPropertyName("kwasm.wasi.components").withPathSensitivity(PathSensitivity.RELATIVE)
         corpusEnvironment("KWASM_WASI_COMPONENTS_DIR", input)
@@ -648,7 +722,7 @@ tasks.withType<KotlinNativeTest>().configureEach {
         configuredTckCorpus.map { true }.orElse(false),
     )
     if (configuredTckCorpus.isPresent) {
-        val generatedDirectory = generateWastJson.flatMap { it.outputDirectory }
+        val generatedDirectory = generateWastJson.flatMap { it.outputDirectory.dir(suiteDirectory) }
         inputs.dir(generatedDirectory)
             .withPropertyName("kwasm.tck.generatedCorpus")
             .withPathSensitivity(PathSensitivity.RELATIVE)

@@ -38,6 +38,93 @@
     "name": "sync-p2.wasm"
   },
   {
+    "entry": "wasi:cli/run@0.2.12",
+    "expect": {
+      "exit_code": 0,
+      "mount": "/",
+      "root": "fs-tests.dir",
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "2583cf426f6a5222131541a1a3549a9ea730506e1470f10207f15a3d47b52e09",
+    "imports": [
+      "wasi:cli/environment@0.2.12",
+      "wasi:cli/exit@0.2.12",
+      "wasi:cli/stderr@0.2.12",
+      "wasi:cli/stdin@0.2.12",
+      "wasi:cli/stdout@0.2.12",
+      "wasi:cli/terminal-input@0.2.12",
+      "wasi:cli/terminal-output@0.2.12",
+      "wasi:cli/terminal-stderr@0.2.12",
+      "wasi:cli/terminal-stdin@0.2.12",
+      "wasi:cli/terminal-stdout@0.2.12",
+      "wasi:clocks/wall-clock@0.2.12",
+      "wasi:filesystem/preopens@0.2.12",
+      "wasi:filesystem/types@0.2.12",
+      "wasi:io/error@0.2.12",
+      "wasi:io/streams@0.2.12"
+    ],
+    "name": "file-pread-pwrite-p2.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.2.12",
+    "expect": {
+      "exit_code": 0,
+      "mount": "/",
+      "root": "fs-tests.dir",
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "bc62c8e45d90880889e1c16eff841dbcf75ff91eb8ab8fcd2f851b058c6c58b6",
+    "imports": [
+      "wasi:cli/environment@0.2.12",
+      "wasi:cli/exit@0.2.12",
+      "wasi:cli/stderr@0.2.12",
+      "wasi:cli/stdin@0.2.12",
+      "wasi:cli/stdout@0.2.12",
+      "wasi:cli/terminal-input@0.2.12",
+      "wasi:cli/terminal-output@0.2.12",
+      "wasi:cli/terminal-stderr@0.2.12",
+      "wasi:cli/terminal-stdin@0.2.12",
+      "wasi:cli/terminal-stdout@0.2.12",
+      "wasi:clocks/wall-clock@0.2.12",
+      "wasi:filesystem/preopens@0.2.12",
+      "wasi:filesystem/types@0.2.12",
+      "wasi:io/error@0.2.12",
+      "wasi:io/streams@0.2.12"
+    ],
+    "name": "fd-readdir-p2.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.2.12",
+    "expect": {
+      "exit_code": 0,
+      "mount": "/",
+      "root": "fs-tests.dir",
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "068f7acdd1c59f2e4678975a435366838e3300b08454ae2ad4f08e5487c67c2a",
+    "imports": [
+      "wasi:cli/environment@0.2.12",
+      "wasi:cli/exit@0.2.12",
+      "wasi:cli/stderr@0.2.12",
+      "wasi:cli/stdin@0.2.12",
+      "wasi:cli/stdout@0.2.12",
+      "wasi:cli/terminal-input@0.2.12",
+      "wasi:cli/terminal-output@0.2.12",
+      "wasi:cli/terminal-stderr@0.2.12",
+      "wasi:cli/terminal-stdin@0.2.12",
+      "wasi:cli/terminal-stdout@0.2.12",
+      "wasi:clocks/wall-clock@0.2.12",
+      "wasi:filesystem/preopens@0.2.12",
+      "wasi:filesystem/types@0.2.12",
+      "wasi:io/error@0.2.12",
+      "wasi:io/streams@0.2.12"
+    ],
+    "name": "path-link-p2.wasm"
+  },
+  {
     "entry": "wasi:http/incoming-handler@0.2.9",
     "expect": {
       "operations": [
@@ -92,5 +179,130 @@
       "wasi:random/random@0.2.9"
     ],
     "name": "kotlin-proxy.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.2.12",
+    "expect": {
+      "exit_code": 19,
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "c54b404bdaa688911436263eeb4cf40aa32756e1434892fc3374b569ccd1e526",
+    "imports": [
+      "wasi:cli/environment@0.2.12",
+      "wasi:cli/exit@0.2.12",
+      "wasi:cli/terminal-input@0.2.12",
+      "wasi:cli/terminal-output@0.2.12",
+      "wasi:cli/terminal-stderr@0.2.12",
+      "wasi:cli/terminal-stdin@0.2.12",
+      "wasi:cli/terminal-stdout@0.2.12",
+      "wasi:clocks/monotonic-clock@0.2.12",
+      "wasi:clocks/wall-clock@0.2.12",
+      "wasi:io/poll@0.2.12",
+      "wasi:random/insecure-seed@0.2.12",
+      "wasi:random/insecure@0.2.12",
+      "wasi:random/random@0.2.12"
+    ],
+    "name": "system-p2.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.2.12",
+    "expect": {
+      "exit_code": 1,
+      "root": "fs-tests.dir",
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "81a68e3dc0ce03b1bae516df1453baaf413136e4ee5176e276ad082f5010d67e",
+    "imports": [
+      "wasi:cli/exit@0.2.12",
+      "wasi:clocks/wall-clock@0.2.12",
+      "wasi:filesystem/preopens@0.2.12",
+      "wasi:filesystem/types@0.2.12",
+      "wasi:io/error@0.2.12",
+      "wasi:io/poll@0.2.12",
+      "wasi:io/streams@0.2.12"
+    ],
+    "name": "files-p2.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.2.12",
+    "expect": {
+      "exit_code": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "a11b4dedefe8a96b09350d0ee738de746fd24e6ff8c12ad49526032b3a3b719a",
+    "imports": [
+      "wasi:cli/stdout@0.2.12",
+      "wasi:filesystem/types@0.2.12",
+      "wasi:http/types@0.2.12",
+      "wasi:io/error@0.2.12",
+      "wasi:io/streams@0.2.12"
+    ],
+    "name": "errors-p2.wasm"
+  },
+  {
+    "entry": "wasi:http/incoming-handler@0.2.12",
+    "expect": {
+      "operations": [
+        {
+          "type": "run"
+        },
+        {
+          "method": "GET",
+          "path": "/start",
+          "response": {
+            "body": "pong",
+            "headers": {
+              "x-abi": "one"
+            },
+            "status": 202
+          },
+          "type": "request"
+        },
+        {
+          "signal": "SIGINT",
+          "type": "kill"
+        },
+        {
+          "type": "wait"
+        }
+      ],
+      "world": "wasi:http/proxy"
+    },
+    "generatedSha256": "b27140b2a50f0c2648c0ff4923e5f98793c8de844c3e6146b922486f58e0ce47",
+    "imports": [
+      "wasi:clocks/monotonic-clock@0.2.12",
+      "wasi:http/outgoing-handler@0.2.12",
+      "wasi:http/types@0.2.12",
+      "wasi:io/error@0.2.12",
+      "wasi:io/poll@0.2.12",
+      "wasi:io/streams@0.2.12"
+    ],
+    "name": "client-p2.wasm"
+  },
+  {
+    "entry": "wasi:cli/run@0.2.12",
+    "expect": {
+      "exit_code": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "generatedSha256": "eb86c200917c24655f205f8a003f72f57d8b147986aaf03af9877a1ca6514985",
+    "imports": [
+      "wasi:clocks/monotonic-clock@0.2.12",
+      "wasi:io/error@0.2.12",
+      "wasi:io/poll@0.2.12",
+      "wasi:io/streams@0.2.12",
+      "wasi:sockets/instance-network@0.2.12",
+      "wasi:sockets/ip-name-lookup@0.2.12",
+      "wasi:sockets/network@0.2.12",
+      "wasi:sockets/tcp-create-socket@0.2.12",
+      "wasi:sockets/tcp@0.2.12",
+      "wasi:sockets/udp-create-socket@0.2.12",
+      "wasi:sockets/udp@0.2.12"
+    ],
+    "name": "sockets-p2.wasm"
   }
 ]

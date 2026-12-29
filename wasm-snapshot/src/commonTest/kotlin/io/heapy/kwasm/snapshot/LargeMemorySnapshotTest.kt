@@ -6,7 +6,7 @@ import io.heapy.kwasm.HostSnapshotHooks
 import io.heapy.kwasm.HostSnapshotRestore
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.InstanceScopedHostSnapshotParticipant
-import io.heapy.kwasm.MemoryInstance.Companion.PAGE_SIZE
+import io.heapy.kwasm.binary.MemoryType.Companion.DEFAULT_PAGE_SIZE as PAGE_SIZE
 import io.heapy.kwasm.ResolvedImports
 import io.heapy.kwasm.RuntimeInstanceSnapshot
 import io.heapy.kwasm.RuntimeMemoryRun
@@ -42,7 +42,7 @@ class LargeMemorySnapshotTest {
     private val limits = SnapshotLimits(maxTotalMemoryBytes = logical)
     private fun store() = Store(StoreConfig(
         canonicalizeNaNs = true,
-        limits = ExecutionLimits(maxMemoryPages = logical / PAGE_SIZE + 1),
+        limits = ExecutionLimits(maxMemoryBytes = logical + PAGE_SIZE),
     ))
 
     private suspend fun parked(test: suspend (Instance) -> Unit): Unit = withTimeout(10_000) {
@@ -82,7 +82,7 @@ class LargeMemorySnapshotTest {
             val memory = source.memories[0]
             val bytes = KwasmSnapshot.capture(source, limits = limits)
             assertTrue(bytes.size in 4 * PAGE_SIZE..4 * PAGE_SIZE + 1024)
-            assertEquals(4L, source.store.storageStats().memoryCapacityPages)
+            assertEquals(4L * 65_536, source.store.storageStats().memoryCapacityBytes)
             stream(source, bytes)
             val dst = ByteArray(bytes.size + 2) { -1 }
             assertEquals(bytes.size, KwasmSnapshot.captureInto(source, dst, 1, limits = limits))
@@ -111,7 +111,7 @@ class LargeMemorySnapshotTest {
             for (guest in listOf(target, fresh)) {
                 assertEquals(0x5a, guest.memories[0].loadByte(0))
                 assertEquals(logical, guest.store.storageStats().memoryBytes)
-                assertEquals(4L, guest.store.storageStats().memoryCapacityPages)
+                assertEquals(4L * 65_536, guest.store.storageStats().memoryCapacityBytes)
                 assertEquals(expected, guest.resume())
                 assertEquals(65_538L, guest.memories[0].grow(1))
                 assertEquals(0, guest.memories[0].loadByte(four + 2L * PAGE_SIZE))
@@ -270,7 +270,7 @@ class LargeMemorySnapshotTest {
                 val bad = bytes.copyOf().also(change)
                 assertFailsWith<SnapshotFormatException> { KwasmSnapshot.restore(bad, target, limits = limits) }
                 assertEquals(7, target.memories[0].loadByte(0))
-                assertEquals(3L, target.store.storageStats().memoryPages)
+                assertEquals(3L * 65_536, target.store.storageStats().memoryBytes)
             }
             reject { it[11] = (it[11].toInt() and 0xef).toByte() }
             reject { it[payload + 4] = 1 }

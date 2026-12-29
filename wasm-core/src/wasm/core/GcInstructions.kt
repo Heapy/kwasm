@@ -30,9 +30,15 @@ internal fun execGc(
     val origin = instance.gcOwner
 
     when (sub) {
-        0, 1 -> {
-            val defaults = sub == 1
+        0, 1, 32, 33 -> {
+            val defaults = sub == 1 || sub == 33
+            // Reserve while both descriptor and initializer fields remain visible to the heap trace.
+            val descriptor = if (sub >= 32) stack.requireDescriptor() else null
             val struct = instance.newStruct(immediate, defaults)
+            if (descriptor != null) {
+                stack.dropLast(1)
+                struct.initializeDescriptor(descriptor)
+            }
             if (!defaults) {
                 for (i in struct.indices.reversed()) struct.popFrom(i, stack, origin)
             }
@@ -136,6 +142,8 @@ internal fun execGc(
                 }
             }
         }
+        34 -> stack.addLast(checkNotNull(requireStruct(stack.removeLast()).descriptor))
+        35, 36 -> if (!stack.castDescriptor(sub == 36)) throw ExecutionTrap(TrapKind.DESCRIPTOR_CAST_FAILURE)
         26 -> stack.addLast((stack.removeLast() as Value.Ref).internalizeExtern())
         27 -> stack.addLast((stack.removeLast() as Value.Ref).externalizeAny())
         28 -> stack.addLastI31(stack.removeLastI32())
@@ -150,13 +158,28 @@ internal fun execGc(
     }
 }
 
+private fun RuntimeValueStack.requireDescriptor(): Value.Ref.Gc {
+    val reference = last() as Value.Ref.Gc
+    if (reference.value == null) throw ExecutionTrap(TrapKind.NULL_DESCRIPTOR)
+    return reference
+}
+
+internal fun RuntimeValueStack.castDescriptor(nullable: Boolean): Boolean {
+    val descriptor = requireDescriptor()
+    dropLast(1)
+    val source = last()
+    if (source.isNullRef()) return nullable
+    val actual = (source as? Value.Ref.Gc)?.value as? StructObject ?: return false
+    return actual.descriptor?.value === descriptor.value
+}
+
 private fun requireStruct(value: Value): StructObject {
     val reference = value as? Value.Ref.Gc ?: throw ExecutionTrap.castFailure()
     val obj = reference.value ?: throw ExecutionTrap.nullReference()
     return obj as? StructObject ?: throw ExecutionTrap.castFailure()
 }
 
-private fun popArray(stack: RuntimeValueStack): ArrayObject = requireArray(stack.removeLast())
+internal fun popArray(stack: RuntimeValueStack): ArrayObject = requireArray(stack.removeLast())
 
 private fun requireArray(value: Value): ArrayObject {
     val reference = value as? Value.Ref.Gc ?: throw ExecutionTrap.castFailure()
@@ -171,7 +194,7 @@ private fun checkElementRange(size: Int, offset: Int, count: Int) {
 }
 
 private fun checkArrayIndex(array: ArrayObject, index: Int) {
-    if (index !in array.indices) throw ExecutionTrap.arrayOutOfBounds(index, array.size)
+    if (!array.containsIndex(index)) throw ExecutionTrap.arrayOutOfBounds(index, array.size)
 }
 
 private fun checkArrayRange(array: ArrayObject, offset: Int, count: Int) {

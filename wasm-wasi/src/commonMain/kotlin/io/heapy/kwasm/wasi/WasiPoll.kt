@@ -57,17 +57,25 @@ private suspend fun WasiProcess.pollOneoff(
     val elapsed = if (clocks == subscriptions.size) {
         waitForClocks(earliest)
     } else {
-        // A descriptor produces either a ready event or an error. Include
-        // any clocks that expired while reading its metadata as well.
         val start = if (clocks == 0) null else TimeSource.Monotonic.markNow()
-        for (subscription in subscriptions) {
-            if (subscription is PollSubscription.FileDescriptor) pollDescriptor(subscription)
+        var elapsed: ULong
+        while (true) {
+            var ready = false
+            for (subscription in subscriptions) {
+                if (subscription !is PollSubscription.FileDescriptor) continue
+                pollDescriptor(subscription)
+                if (subscription.ready) ready = true
+            }
+            elapsed = start?.elapsedNow()?.inWholeNanoseconds?.toULong() ?: 0uL
+            if (ready || elapsed >= earliest) break
+            delay(1)
         }
-        start?.elapsedNow()?.inWholeNanoseconds?.toULong() ?: 0uL
+        elapsed
     }
     var count = 0
     for (subscription in subscriptions) {
         if (subscription is PollSubscription.Clock && subscription.remainingNanos > elapsed) continue
+        if (subscription is PollSubscription.FileDescriptor && !subscription.ready) continue
         writeEvent(memory, eventsAddress + count * EVENT_SIZE.toLong(), subscription)
         count++
     }
@@ -118,11 +126,28 @@ private fun WasiProcess.clockWaitNanos(subscription: PollSubscription.Clock): UL
 private suspend fun WasiProcess.pollDescriptor(subscription: PollSubscription.FileDescriptor) {
     val descriptor = descriptors.getOrNull(subscription.fd)
     val read = subscription.type == EVENTTYPE_FD_READ
-    val direction = if (read) WasiRights.FD_READ else WasiRights.FD_WRITE
+    val direction = when {
+        !read -> WasiRights.FD_WRITE
+        descriptor is SocketDescriptor && descriptor.socket.kind == WasiSocketKind.Listener -> WasiRights.SOCK_ACCEPT
+        else -> WasiRights.FD_READ
+    }
+    subscription.ready = true
     when {
         descriptor == null -> subscription.error = WasiErrno.BADF
         !descriptor.rightsBase.includesRights(WasiRights.POLL_FD_READWRITE or direction) ->
             subscription.error = WasiErrno.NOTCAPABLE
+        descriptor is SocketDescriptor -> {
+            try {
+                val event = descriptor.socket.ready(write = !read)
+                if (event == null) subscription.ready = false
+                else {
+                    subscription.hangup = event.hangup
+                    subscription.readableBytes = event.bytes
+                }
+            } catch (failure: WasiSocketException) {
+                subscription.error = failure.errno
+            }
+        }
         read && descriptor is FileDescriptor -> {
             try {
                 val size = descriptor.file.size()
@@ -148,6 +173,7 @@ private fun writeEvent(
             memory.writeU16(address + 8, subscription.error.code)
             memory.writeU8(address + 10, subscription.type)
             memory.writeU64(address + 16, subscription.readableBytes)
+            if (subscription.hangup) memory.writeU16(address + 24, 1)
         }
     }
 }
@@ -170,6 +196,8 @@ private sealed interface PollSubscription {
         val type: Int,
         val fd: Int,
     ) : PollSubscription {
+        var ready = false
+        var hangup = false
         var error: WasiErrno = WasiErrno.SUCCESS
         var readableBytes: ULong = 0u
     }

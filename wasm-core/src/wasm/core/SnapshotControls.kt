@@ -127,13 +127,26 @@ internal fun prepareSnapshotControls(
     return controls
 }
 
-internal fun ExecutionStack.snapshotFrames(instance: Instance): List<RuntimeFrameSnapshot> {
-    val frameSnapshots = ArrayList<RuntimeFrameSnapshot>(frames.size)
-    for (frameIndex in 0 until frames.size) {
-        val frame = frames[frameIndex]
-        if (frame.instance !== instance) {
-            throw SnapshotStateException("the suspended frame stack spans an instance not being snapshotted")
-        }
+internal fun ExecutionStack.snapshotFrames(
+    instance: Instance, first: Int = 0, end: Int = frames.size, base: Int = 0,
+): List<RuntimeFrameSnapshot> = snapshotFrames(end - first, { index ->
+    val frame = frames[first + index]
+    if (frame.instance !== instance) {
+        throw SnapshotStateException("the suspended frame stack spans an instance not being snapshotted")
+    }
+    frame
+}, base, locals::toList)
+
+internal inline fun snapshotFrames(
+    count: Int,
+    frameAt: (Int) -> GuestCallFrame,
+    base: Int = 0,
+    localsAt: (Int, Int) -> List<Value>,
+): List<RuntimeFrameSnapshot> {
+    val frameSnapshots = ArrayList<RuntimeFrameSnapshot>(count)
+    for (frameIndex in 0 until count) {
+        val frame = frameAt(frameIndex)
+        val instance = frame.instance
         val function = instance.module.functions.getOrNull(
             frame.functionIndex - instance.imports.functions.size,
         ) ?: throw SnapshotStateException(
@@ -155,7 +168,7 @@ internal fun ExecutionStack.snapshotFrames(instance: Instance): List<RuntimeFram
                         route.append(snapshotBodyStep(frame.controls[controlIndex - 1], control))
                     },
                     pc = control.pc,
-                    stackBase = control.stackBase,
+                    stackBase = control.stackBase - base,
                     parameterCount = control.parameterCount,
                     resultCount = control.resultCount,
                     labelArity = control.labelArity,
@@ -166,8 +179,8 @@ internal fun ExecutionStack.snapshotFrames(instance: Instance): List<RuntimeFram
         frameSnapshots.add(
             RuntimeFrameSnapshot(
                 functionIndex = frame.functionIndex,
-                locals = locals.toList(frame.localsBase, frame.localCount),
-                stackBase = frame.stackBase,
+                locals = localsAt(frame.localsBase, frame.localCount),
+                stackBase = frame.stackBase - base,
                 controls = controlSnapshots,
             ),
         )

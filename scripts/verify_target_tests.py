@@ -1,15 +1,48 @@
 """Check for real test cases in each test task from the CI target matrix."""
 
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 
 PROJECT_DIRS = {
     "benchmarks": "benchmarks",
     "vector-study": "benchmarks/vector-study",
+    "module-study": "benchmarks/module-study",
     "samples-wasi-cli": "samples/wasi-cli",
     "test-support-wat": "wasm-wat",
 }
+
+
+def native_test_output(lines):
+    """Group stdout by passed test in a directly executed Kotlin/Native test binary."""
+    tests = {}
+    expected = active = passed = None
+    for line in lines:
+        if start := re.fullmatch(r"\[=+\] Running (\d+) tests? from .+", line):
+            if expected is not None:
+                raise ValueError("multiple Native test runs")
+            expected = int(start[1])
+        elif case := re.fullmatch(r"\[\s*RUN\s*\] (.+)", line):
+            if active is not None or case[1] in tests or passed is not None:
+                raise ValueError(f"duplicate or overlapping Native test {case[1]}")
+            active = case[1]
+            tests[active] = []
+        elif done := re.fullmatch(r"\[\s*OK\s*\] (.+) \(\d+ ms\)", line):
+            if done[1] != active:
+                raise ValueError(f"unexpected Native test completion {done[1]}")
+            active = None
+        elif total := re.fullmatch(r"\[\s*PASSED\s*\] (\d+) tests?\.", line):
+            if passed is not None or active is not None:
+                raise ValueError("unexpected Native test summary")
+            passed = int(total[1])
+        elif re.match(r"\[\s*(FAILED|SKIPPED)\s*\]", line):
+            raise ValueError(f"unsuccessful Native test: {line}")
+        elif active is not None:
+            tests[active].append(line)
+    if active is not None or not tests or len(tests) != expected or len(tests) != passed:
+        raise ValueError(f"incomplete Native test run: {len(tests)} observed, {passed} passed, {expected} expected")
+    return tests
 
 
 def verify(tasks, root=Path(".")):

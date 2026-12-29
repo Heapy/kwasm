@@ -97,6 +97,7 @@ internal suspend fun verifyComponentTransfers(
         try {
             assertContentEquals(payload, restored.captureSnapshot(receiving))
             assertEquals(if (timer) 42 else 11, restored.resume(), name)
+            assertEquals(20, restored.takeValue("initial"))
             if (timer) assertEquals(listOf(863uL), delays)
             else assertEquals(listOf("hello", " world"), checkNotNull(receiving).writes)
             if (incoming != null) println("kwasm $name snapshot: restored external bytes")

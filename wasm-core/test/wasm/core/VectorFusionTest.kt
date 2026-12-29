@@ -8,6 +8,7 @@ import io.heapy.kwasm.binary.Function
 import io.heapy.kwasm.binary.Global
 import io.heapy.kwasm.binary.GlobalType
 import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.ModuleFeatures
 import io.heapy.kwasm.binary.Instr.I32Const
 import io.heapy.kwasm.binary.Instr.LocalGet
 import io.heapy.kwasm.binary.Instr.Numeric
@@ -84,7 +85,7 @@ class VectorFusionTest {
         val operators = SimdOperator.entries.filter { op ->
             op.memoryBytes == 0 && op.result == v && op.inputs.isNotEmpty() && op.inputs.all { it == v }
         }
-        val module = validatedModule {
+        val module = validatedModule(ModuleFeatures(halfPrecision = true)) {
             memories += Memory(MemoryType(Limits(1u, null)))
             for (op in operators) {
                 val peers = op.inputs.size - 1

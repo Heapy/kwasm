@@ -15,6 +15,7 @@ import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.functionTypesEquivalent
+import io.heapy.kwasm.binary.indexedHeapSubtype
 import io.heapy.kwasm.binary.valueTypeSubtypeAcross
 import io.heapy.kwasm.binary.valueTypesEquivalent
 import kotlin.test.Test
@@ -40,6 +41,21 @@ class TypeRelationsTest {
         assertFalse(valueTypeSubtypeAcross(null, ref, null, ref))
         assertFalse(valueTypeSubtypeAcross(first, unknown, first, unknown))
         assertTrue(valueTypeSubtypeAcross(null, RefType(HeapType.Func, nullable = true), null, FuncRefType))
+    }
+
+    @Test
+    fun bareIndexRequiresValidOriginAndKeepsTheExpectedTypeSpace() {
+        val structs = module { types += StructType(emptyList()) }.typeSpace
+        val functions = module { types += FuncType(emptyList(), emptyList()) }.typeSpace
+        val empty = HeapType.Index(0)
+        assertTrue(structs.indexedHeapSubtype(0, null, HeapType.Struct))
+        assertTrue(structs.indexedHeapSubtype(0, structs, empty))
+        assertTrue(functions.indexedHeapSubtype(0, null, HeapType.Func))
+        assertFalse(structs.indexedHeapSubtype(0, functions, empty))
+        assertFalse(structs.indexedHeapSubtype(0, null, empty))
+        assertFalse(structs.indexedHeapSubtype(0, structs, HeapType.Index(-1)))
+        assertFalse(structs.indexedHeapSubtype(-1, null, HeapType.Any))
+        assertFalse(structs.indexedHeapSubtype(1, structs, HeapType.Struct))
     }
 
     @Test

@@ -93,7 +93,7 @@ class ExecutionTest {
         assertSame(view, memory.borrowBytes())
         assertEquals(1, memory.grow(1))
         assertEquals(42, memory.loadByte(0))
-        assertEquals(0, memory.loadByte(MemoryInstance.PAGE_SIZE.toLong()))
+        assertEquals(0, memory.loadByte(MemoryType.DEFAULT_PAGE_SIZE.toLong()))
         assertEquals(2, memory.grow(0))
     }
 

@@ -1,6 +1,7 @@
 package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.ControlKind
+import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.Simd
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.ir.RegisterOp
@@ -10,6 +11,8 @@ import io.heapy.kwasm.ir.Scalar
 import io.heapy.kwasm.ir.ScalarOp
 import io.heapy.kwasm.ir.ScalarScope
 import io.heapy.kwasm.ir.ScalarTransfer
+import io.heapy.kwasm.ir.VectorBinding
+import io.heapy.kwasm.ir.isI32x4Arithmetic
 import io.heapy.kwasm.ir.pureI32Binary
 import io.heapy.kwasm.ir.pureI32Unary
 import io.heapy.kwasm.ir.pureWideNumeric
@@ -17,6 +20,11 @@ import io.heapy.kwasm.ir.registerTag
 import io.heapy.kwasm.ir.simdHalf
 import io.heapy.kwasm.ir.simdScalar
 import kotlin.jvm.JvmInline
+
+private fun CheckpointSignals.refuse(reason: Rejection): Boolean {
+    counters?.reject(reason)
+    return false
+}
 
 /** A slow exit publishes ordinary guest frames before the dispatcher reuses the workspace. */
 internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean {
@@ -36,13 +44,17 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
         limits.maxFrames - store.stack.frames.size + 1,
         (limits.maxValueStackSlots - control.stackBase) / peak,
     )
-    if (depthLimit < 1) return false
+    val signals = store.controller.signals
+    if (depthLimit < 1) return signals.refuse(Rejection.Depth)
     val memory = if (usesMemory) frame.instance.memories[0] else null
     // A cached i32 plan may be reused after memory.grow changed the backing storage.
-    if (memory != null && !memory.contiguous) return false
+    if (memory != null && !memory.contiguous) return signals.refuse(Rejection.Storage)
     val enabled = store.config.checkpointMode == CheckpointMode.Enabled
-    if (enabled && store.meter.remaining <= frameCost) return false
-    if (globalCount != 0 && !readGlobals(slots, frame.instance)) return false
+    if (enabled && store.meter.remaining <= frameCost) {
+        signals.counters?.rejectShortSlice(store, frameCost)
+        return false
+    }
+    if (globalCount != 0 && !readGlobals(slots, frame.instance)) return signals.refuse(Rejection.Globals)
     readLocals(slots, store.stack.locals, frame.localsBase, locals)
     // The peak already includes an isolated loop's incoming operands. Leave the unrelated
     // prefix on the guest stack, including references that must stay visible to the host.
@@ -56,19 +68,26 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
         stack.truncate(control.stackBase)
     }
     val interval = store.config.checkpointInterval
-    val signals = store.controller.signals
     val initial = interval - store.meter.remaining
     // Bound the instructions in the chain of returns after the last call checkpoint.
     val depth = if (enabled && recursive) minOf(depthLimit, (interval - 1) / frameCost) else depthLimit
+    val meter = if (store.config.fuelEnabled) store.meter else null
+    // Self-calls and isolated loops charge the same enclosing function until publication.
+    val owner = signals.counters?.owner(frame)
     workspace.entries++
+    // Metered leaves specialize on slot width. In the unmetered i32 loop a constant
+    // null owner removes the counter check from every backedge and self-call.
     val exit = when {
-        vectors -> runVectors(slots, workspace.callers, signals, initial, memory, depth, enabled,
-            if (store.config.fuelEnabled) store.meter else null)
-        store.config.fuelEnabled && !mixed && !recursive ->
-            runMeteredLeaf(slots, workspace.callers, signals, initial, memory, store.meter)
-        store.config.fuelEnabled -> runMetered(slots, workspace.callers, signals, initial, memory, depth, store.meter)
-        mixed -> runMixed(slots, workspace.callers, signals, initial, memory, depth, enabled)
+        vectors -> runVectors(slots, workspace.callers, signals, initial, memory, depth, enabled, meter, owner)
+        meter != null && recursive ->
+            runMeteredRecursive(slots, workspace.callers, signals, initial, memory, depth, meter, owner)
+        meter != null && mixed -> runMeteredWideLeaf(slots, workspace.callers, signals, initial, memory, meter, owner)
+        meter != null -> runMeteredLeaf(slots, workspace.callers, signals, initial, memory, meter, owner)
+        mixed -> runMixed(slots, workspace.callers, signals, initial, memory, depth, enabled, owner)
+        !recursive && owner != null ->
+            runProfiledLeaf(slots, workspace.callers, signals, initial, memory, enabled, owner)
         !recursive -> runLeaf(slots, workspace.callers, signals, initial, memory, enabled)
+        owner != null -> runProfiledRecursive(slots, workspace.callers, signals, initial, memory, depth, enabled, owner)
         enabled -> runRecursive(slots, workspace.callers, signals, initial, memory, depth)
         else -> runRecursiveWithoutCheckpoints(slots, workspace.callers, signals, initial, memory, depth)
     }
@@ -93,7 +112,7 @@ internal fun RegisterPlan.execute(store: Store, frame: GuestCallFrame): Boolean 
  * without memory accesses or global writes can run here. Keep the arguments and
  * countdown intact until success, so a failed guard or a trap can replay normally.
  */
-internal fun RegisterPlan.tryDirectCall(instance: Instance, base: Int): Boolean {
+internal fun RegisterPlan.tryDirectCall(instance: Instance, base: Int, function: Int, body: List<Instr>): Boolean {
     val store = instance.store
     if (!directCall) return false
     val config = store.config
@@ -111,7 +130,7 @@ internal fun RegisterPlan.tryDirectCall(instance: Instance, base: Int): Boolean 
     workspace.entries++
     val exit = if (mixed) {
         for (i in parameters until locals) slots.setWide(i, stride, 0)
-        runMixed(slots, workspace.callers, signals, 0, null, 1, enabled)
+        runMixed(slots, workspace.callers, signals, 0, null, 1, enabled, null)
     } else {
         for (i in parameters until locals) slots[i] = 0
         runLeaf(slots, workspace.callers, signals, 0, null, enabled)
@@ -121,6 +140,7 @@ internal fun RegisterPlan.tryDirectCall(instance: Instance, base: Int): Boolean 
         return false
     }
     if (enabled) meter.remaining -= exit.charge
+    signals.counters?.regions?.direct(instance, function, body, exit.charge, RegionTier.Register)
     values.truncate(base)
     pushResults(values, slots, loop = false)
     return true
@@ -332,7 +352,20 @@ private fun RegisterPlan.runLeaf(
     memory: MemoryInstance?,
     enabled: Boolean,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, 1, checkpoints = enabled, calls = false, wide = false, vectorSlots = false, meter = null)
+    run(slots, callers, signals, initial, memory, 1, checkpoints = enabled, calls = false,
+        wide = false, vectorSlots = false, meter = null, owner = null)
+
+private fun RegisterPlan.runProfiledLeaf(
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
+    memory: MemoryInstance?,
+    enabled: Boolean,
+    owner: FunctionCounters,
+): RegisterExit =
+    run(slots, callers, signals, initial, memory, 1, checkpoints = enabled, calls = false,
+        wide = false, vectorSlots = false, meter = null, owner = owner)
 
 private fun RegisterPlan.runMeteredLeaf(
     slots: IntArray,
@@ -341,11 +374,50 @@ private fun RegisterPlan.runMeteredLeaf(
     initial: Int,
     memory: MemoryInstance?,
     meter: ExecutionMeter,
+    owner: FunctionCounters?,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, 1, checkpoints = true, calls = false, wide = false, vectorSlots = false, meter = meter)
+    run(slots, callers, signals, initial, memory, 1, checkpoints = true, calls = false,
+        wide = false, vectorSlots = false, meter = meter, owner = owner)
 
-// Keep the two recursive i32 loops out of the entry method so HotSpot can compile
-// each one independently. The control builds without call and backedge polls.
+private fun RegisterPlan.runMeteredWideLeaf(
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
+    memory: MemoryInstance?,
+    meter: ExecutionMeter,
+    owner: FunctionCounters?,
+): RegisterExit =
+    run(slots, callers, signals, initial, memory, 1, checkpoints = true, calls = false,
+        wide = true, vectorSlots = false, meter = meter, owner = owner)
+
+private fun RegisterPlan.runMeteredRecursive(
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
+    memory: MemoryInstance?,
+    depth: Int,
+    meter: ExecutionMeter,
+    owner: FunctionCounters?,
+): RegisterExit =
+    run(slots, callers, signals, initial, memory, depth, checkpoints = true, calls = true,
+        wide = mixed, vectorSlots = false, meter = meter, owner = owner)
+
+// Let HotSpot compile the checkpoint and profiling modes separately.
+private fun RegisterPlan.runProfiledRecursive(
+    slots: IntArray,
+    callers: IntArray,
+    signals: CheckpointSignals,
+    initial: Int,
+    memory: MemoryInstance?,
+    depth: Int,
+    enabled: Boolean,
+    owner: FunctionCounters,
+): RegisterExit =
+    run(slots, callers, signals, initial, memory, depth, checkpoints = enabled, calls = true,
+        wide = false, vectorSlots = false, meter = null, owner = owner)
+
 private fun RegisterPlan.runRecursive(
     slots: IntArray,
     callers: IntArray,
@@ -354,7 +426,8 @@ private fun RegisterPlan.runRecursive(
     memory: MemoryInstance?,
     depth: Int,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, depth, checkpoints = true, calls = true, wide = false, vectorSlots = false, meter = null)
+    run(slots, callers, signals, initial, memory, depth, checkpoints = true, calls = true,
+        wide = false, vectorSlots = false, meter = null, owner = null)
 
 private fun RegisterPlan.runRecursiveWithoutCheckpoints(
     slots: IntArray,
@@ -364,7 +437,8 @@ private fun RegisterPlan.runRecursiveWithoutCheckpoints(
     memory: MemoryInstance?,
     depth: Int,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, depth, checkpoints = false, calls = true, wide = false, vectorSlots = false, meter = null)
+    run(slots, callers, signals, initial, memory, depth, checkpoints = false, calls = true,
+        wide = false, vectorSlots = false, meter = null, owner = null)
 
 private fun RegisterPlan.runMixed(
     slots: IntArray,
@@ -374,19 +448,10 @@ private fun RegisterPlan.runMixed(
     memory: MemoryInstance?,
     depth: Int,
     enabled: Boolean,
+    owner: FunctionCounters?,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, depth, checkpoints = enabled, calls = recursive, wide = true, vectorSlots = false, meter = null)
-
-private fun RegisterPlan.runMetered(
-    slots: IntArray,
-    callers: IntArray,
-    signals: CheckpointSignals,
-    initial: Int,
-    memory: MemoryInstance?,
-    depth: Int,
-    meter: ExecutionMeter,
-): RegisterExit =
-    run(slots, callers, signals, initial, memory, depth, checkpoints = true, calls = recursive, wide = mixed, vectorSlots = false, meter = meter)
+    run(slots, callers, signals, initial, memory, depth, checkpoints = enabled, calls = recursive,
+        wide = true, vectorSlots = false, meter = null, owner = owner)
 
 private fun RegisterPlan.runVectors(
     slots: IntArray,
@@ -397,8 +462,10 @@ private fun RegisterPlan.runVectors(
     depth: Int,
     enabled: Boolean,
     meter: ExecutionMeter?,
+    owner: FunctionCounters?,
 ): RegisterExit =
-    run(slots, callers, signals, initial, memory, depth, enabled, recursive, wide = true, vectorSlots = true, meter = meter)
+    run(slots, callers, signals, initial, memory, depth, enabled, recursive,
+        wide = true, vectorSlots = true, meter = meter, owner = owner)
 
 /** Leave before the transfer on a pending signal or a short fuel slice. */
 @Suppress("NOTHING_TO_INLINE")
@@ -409,9 +476,14 @@ private inline fun RegisterPlan.nextCharge(
     charged: Int,
     frames: Int,
 ): Int = when {
-    signals.pending -> -1
+    signals.pending -> {
+        signals.counters?.reject(Rejection.Signal)
+        -1
+    }
     meter == null -> 0
-    else -> meter.tryRegisterCheckpoint(charged + sites[pc].after, frames * frameCost)
+    else -> meter.tryRegisterCheckpoint(charged + sites[pc].after, frames * frameCost).also {
+        if (it < 0) signals.counters?.reject(Rejection.Fuel)
+    }
 }
 
 /** Keep all arguments explicit. Default arguments duplicate the entire inlined loop in a JVM stub. */
@@ -428,6 +500,7 @@ private inline fun RegisterPlan.run(
     wide: Boolean,
     vectorSlots: Boolean,
     meter: ExecutionMeter?,
+    owner: FunctionCounters?,
 ): RegisterExit {
     val code = code
     // Frame dimensions are invariant across all self-calls and signal polls.
@@ -435,6 +508,9 @@ private inline fun RegisterPlan.run(
     val frameWords = if (vectorSlots) 4 * stride else if (wide) 2 * stride else stride
     val parameters = parameters
     val locals = locals
+    // Explicit null guards keep the old Long out of a boxed postfix-increment result.
+    val counters = if (vectorSlots) signals.counters else null
+    val vectorTraffic = if (counters?.traceVectorMemory == true) counters else null
     var charged = initial
     var pc = 0
     var base = 0
@@ -499,6 +575,7 @@ private inline fun RegisterPlan.run(
                 val mem = checkNotNull(memory)
                 val start = slots[base + (a and 255)]
                 if (start < 0 || start > mem.byteSize - (1 shl (a ushr 30))) {
+                    signals.counters?.reject(Rejection.Range)
                     return RegisterExit.atRow(depth, pc, charged)
                 }
                 val result = mem.buffer.loadTree(slots, base, stride, word, a, b, start)
@@ -510,17 +587,22 @@ private inline fun RegisterPlan.run(
                 check(HAS_REGISTER_SUPERINSTRUCTIONS)
                 val address = slots[base + ((a ushr 8) and 255)]
                 if (!checkNotNull(memory).tryLoadPair(slots, base + dest, stride, address, a, b)) {
+                    signals.counters?.reject(Rejection.Range)
                     return RegisterExit.atRow(depth, pc, charged)
                 }
             }
             RegisterOp.LOAD_I32, RegisterOp.LOAD_WIDE -> {
                 check(HAS_REGISTER_SUPERINSTRUCTIONS)
                 if (!checkNotNull(memory).tryLoadNumeric(slots, base, stride, word, a, b)) {
+                    signals.counters?.reject(Rejection.Range)
                     return RegisterExit.atRow(depth, pc, charged)
                 }
             }
             ScalarOp.CHECKED -> {
-                if (!slots.tryNumeric(base, stride, dest, a, b)) return RegisterExit.atRow(depth, pc, charged)
+                if (!slots.tryNumeric(base, stride, dest, a, b)) {
+                    signals.counters?.reject(Rejection.Arithmetic)
+                    return RegisterExit.atRow(depth, pc, charged)
+                }
             }
             ScalarOp.CALL -> {
                 check(calls)
@@ -531,7 +613,10 @@ private inline fun RegisterPlan.run(
                     pureI32Binary(a ushr 8, left, right)
                 } else 0
                 val nextCharge = when {
-                    depth + 1 == depthLimit -> -1
+                    depth + 1 == depthLimit -> {
+                        signals.counters?.reject(Rejection.Depth)
+                        -1
+                    }
                     checkpoints -> nextCharge(signals, meter, pc, charged, depth + 2)
                     else -> 0
                 }
@@ -540,6 +625,7 @@ private inline fun RegisterPlan.run(
                     return RegisterExit.atRow(depth, pc, charged)
                 }
                 if (checkpoints) charged = nextCharge
+                if (owner != null) owner.entries++
                 callers[depth++] = RegisterCaller(pc, dest).bits
                 val next = base + frameWords
                 if (a != 0) {
@@ -613,6 +699,7 @@ private inline fun RegisterPlan.run(
                         if (next < 0) return RegisterExit.atRow(depth, pc, charged)
                         charged = next + dest
                     }
+                    if (owner != null) owner.backedges++
                     pc = a ushr 8
                     continue
                 }
@@ -668,6 +755,7 @@ private inline fun RegisterPlan.run(
                             moveArguments(slots, base + 3 * stride, ScalarTransfer(transfer))
                         }
                     }
+                    if (target <= pc && owner != null) owner.backedges++
                     pc = target
                     continue
                 }
@@ -676,13 +764,37 @@ private inline fun RegisterPlan.run(
                 val address = slots[base + ((a ushr 8) and 255)]
                 if (!checkNotNull(memory).tryAccess(slots, base + dest, stride, address, a, b)) {
                     // Replay the original source operation to report an exact trap.
+                    signals.counters?.reject(Rejection.Range)
                     return RegisterExit.atRow(depth, pc, charged)
                 }
             }
             else -> {
                 if (vectorSlots && op in ScalarOp.SIMD..RegisterOp.VECTOR_KERNEL) {
-                    if (!tryVector(pc, slots, base, memory, op, dest, a, b)) {
-                        return RegisterExit.atRow(depth, pc, charged)
+                    if (op == RegisterOp.VECTOR_KERNEL) {
+                        val binding = checkNotNull(kernels)[dest]
+                        val mem = checkNotNull(memory)
+                        when (binding) {
+                            is VectorBinding.Loop -> {
+                                val next = runVectorLoop(binding, slots, mem, signals, checkpoints, meter, charged, owner)
+                                if (next == RANGE_EXIT) return RegisterExit.atRow(depth, pc, charged)
+                                charged = next
+                            }
+                            is VectorBinding.Operation -> if (!binding.execute(mem, slots[base + a], b, counters)) {
+                                return RegisterExit.atRow(depth, pc, charged)
+                            }
+                        }
+                    } else {
+                        val ok = tryVector(pc, slots, base, memory, op, dest, a, b)
+                        if (vectorTraffic != null && op != ScalarOp.SIMD) {
+                            vectorTraffic.rangeChecks++
+                            if (ok) vectorTraffic.vectorBytes += if (op == ScalarOp.SIMD_MEMORY) {
+                                (scopes[pc].body[sites[pc].pc] as Simd.Memory).operation.memoryBytes
+                            } else 16
+                        }
+                        if (!ok) {
+                            signals.counters?.reject(Rejection.Range)
+                            return RegisterExit.atRow(depth, pc, charged)
+                        }
                     }
                     pc++
                     continue
@@ -707,6 +819,7 @@ private inline fun RegisterPlan.run(
                             charged += dest
                         }
                     }
+                    if (target <= pc && owner != null) owner.backedges++
                     pc = target
                     continue
                 }
@@ -737,11 +850,11 @@ private fun RegisterPlan.tryVector(
     val x = base + (a and 255)
     val y = base + ((a ushr 8) and 255)
     if (op == ScalarOp.SIMD) {
-        if (b == 0xae) {
-            // i32x4.add operates directly on the four independent register banks.
+        if (isI32x4Arithmetic(b)) {
+            // Operate directly on the four independent i32 register banks.
             for (lane in 0..3) {
                 val offset = lane * stride
-                slots[dest + offset] = slots[x + offset] + slots[y + offset]
+                slots[dest + offset] = combineI32(b, slots[x + offset], slots[y + offset])
             }
         } else {
             val ins = scopes[pc].body[sites[pc].pc] as Simd
@@ -762,10 +875,7 @@ private fun RegisterPlan.tryVector(
     }
     val mem = checkNotNull(memory)
     val address = slots[x].toUInt().toLong() + b
-    if (op == RegisterOp.VECTOR_KERNEL) {
-        if (address + 16 > mem.byteSize) return false
-        checkNotNull(kernels)[payload].kernel.run(mem.buffer, slots[x])
-    } else if (op == ScalarOp.SIMD_MEMORY) {
+    if (op == ScalarOp.SIMD_MEMORY) {
         val ins = scopes[pc].body[sites[pc].pc] as Simd.Memory
         if (address + ins.operation.memoryBytes > mem.byteSize) return false
         simdMemory(mem, address, ins, slots.wide(y, stride), slots.wide(y + 2 * stride, stride)) { low, high ->
@@ -781,10 +891,11 @@ private fun RegisterPlan.tryVector(
             RegisterOp.V128_LOAD -> for (lane in 0..3) slots[dest + lane * stride] = bytes.readWord(start + lane * 4)
             RegisterOp.V128_STORE -> for (lane in 0..3) bytes.writeWord(start + lane * 4, slots[y + lane * stride])
             RegisterOp.LOAD_VECTOR -> {
-                if (payload ushr 8 == 0xae) {
+                val opcode = payload ushr 8
+                if (isI32x4Arithmetic(opcode)) {
                     for (lane in 0..3) {
                         val offset = lane * stride
-                        slots[dest + offset] = slots[y + offset] + bytes.readWord(start + lane * 4)
+                        slots[dest + offset] = combineI32(opcode, slots[y + offset], bytes.readWord(start + lane * 4))
                     }
                 } else {
                     val ins = scopes[pc].body[sites[pc].pc + 1] as Simd

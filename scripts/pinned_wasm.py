@@ -2,9 +2,10 @@
 
 import argparse
 from dataclasses import dataclass
+from functools import cache
+import hashlib
 import json
 import os
-import subprocess
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -69,13 +70,41 @@ def inventory(root, extension, corpus=CORPORA[REQUIRED]):
     return sorted(paths)
 
 
+CORE_IMAGES = ("vector", "memory64", "continuation", "handoff", "segment", "descriptor", "threads", "numeric")
+COMPONENT_IMAGES = ("pause", "fuel", "import", "timer", "write")
+SERVICE_IMAGES = {2: "kotlin-proxy.wasm", 3: "http-service-echo.wasm"}
+
+
+def source_digest(root):
+    """Fingerprint local code and fixture definitions, including files outside the Git index."""
+    paths = [root / name for name in ("settings.gradle.kts", "build.gradle.kts", "gradle.properties")]
+    for folder in (root / "scripts", root / "gradle", *root.glob("wasm-*")):
+        for directory, subdirs, files in os.walk(folder):
+            subdirs[:] = [d for d in subdirs if not d.startswith(".") and
+                          d not in ("build", "target", "node_modules", "__pycache__")]
+            for name in files:
+                p = Path(directory) / name
+                if not name.startswith(".") and p.suffix not in (".md", ".csv", ".pyc"):
+                    paths.append(p)
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        if path.is_file():
+            digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+@cache
+def evidence_revision():
+    return os.getenv("GITHUB_SHA") or "sha256:" + source_digest(Path(__file__).resolve().parents[1])
+
+
 def save_evidence(directory, target, family, results):
     if directory is None:
         return
-    revision = os.getenv("GITHUB_SHA") or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     folder = directory / target
     folder.mkdir(parents=True, exist_ok=True)
-    evidence = dict(revision=revision, target=target, family=family, results=results)
+    evidence = dict(revision=evidence_revision(), target=target, family=family, results=results)
     (folder / f"{family}.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
 
 

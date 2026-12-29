@@ -30,6 +30,9 @@ public class Module internal constructor(
     /** Recursive groups as ranges into [types]. */
     recursionGroups: List<RecursionGroup>,
     imports: List<Import>,
+    internal val compactImports: Boolean,
+    internal val customPageSizes: Boolean,
+    internal val validationFeatures: ModuleFeatures,
     functions: List<Function>,
     tables: List<Table>,
     memories: List<Memory>,
@@ -152,10 +155,12 @@ public class Module internal constructor(
     }
 }
 
-internal class ModuleBuilder {
+internal class ModuleBuilder(private val features: ModuleFeatures = ModuleFeatures(wideArithmetic = true)) {
     val types: MutableList<DefinedType> = mutableListOf()
     val recursionGroups: MutableList<RecursionGroup> = mutableListOf()
     val imports: MutableList<Import> = mutableListOf()
+    var compactImports: Boolean = false
+    var customPageSizes: Boolean = false
     val functions: MutableList<Function> = mutableListOf()
     val tables: MutableList<Table> = mutableListOf()
     val memories: MutableList<Memory> = mutableListOf()
@@ -176,6 +181,9 @@ internal class ModuleBuilder {
             types = types,
             recursionGroups = recursionGroups,
             imports = imports,
+            compactImports = compactImports,
+            customPageSizes = customPageSizes,
+            validationFeatures = features,
             functions = functions,
             tables = tables,
             memories = memories,
@@ -252,7 +260,7 @@ public data class Import(
 
 @io.heapy.kwasm.ExperimentalKwasmApi
 public sealed class ImportDesc {
-    public data class Function(public val typeIndex: Int) : ImportDesc()
+    public data class Function(public val typeIndex: Int, public val exact: Boolean = false) : ImportDesc()
     public data class Table(public val type: TableType) : ImportDesc()
     public data class Memory(public val type: MemoryType) : ImportDesc()
     public data class Global(public val type: GlobalType) : ImportDesc()

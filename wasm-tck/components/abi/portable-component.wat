@@ -14,12 +14,18 @@
     (global $n (export "n") (mut i32) (i32.const 0))
     (func $once
       global.get $n i32.const 1 i32.add global.set $n
-      i32.const 0 i32.const 20 i32.store)
+      i32.const 0 i32.const 19 i32.store)
     (start $once)
+    (func (export "init") (result i32)
+      i32.const 0 i32.const 0 i32.load i32.const 1 i32.add i32.store
+      i32.const 0 i32.load)
     (func (export "release") (param i32)
       global.get $n local.get 0 i32.add global.set $n))
   (core instance $s (instantiate $storage))
   (alias core export $s "memory" (core memory $m))
+  (func $init (result u32) (canon lift (core func $s "init")))
+  (start $init (result (value $initial)))
+  (export "initial" (value $initial))
   (type $token (resource (rep i32) (dtor (core func $s "release"))))
   (core func $new (canon resource.new $token))
   (core func $drop (canon resource.drop $token))
@@ -29,6 +35,7 @@
   (core func $free (canon waitable-set.drop))
   (core func $wait (canon waitable-set.wait (memory $m)))
   (core func $forget (canon subtask.drop))
+  (core func $return (canon task.return (result u32)))
   (core func $output (canon lower (func $stdout "write-via-stream")))
   (core func $stream (canon stream.new $bytes))
   (core func $write (canon stream.write $bytes (memory $m) async))
@@ -39,6 +46,7 @@
     (import "s" "memory" (memory 1))
     (import "s" "table" (table 1 funcref))
     (import "s" "n" (global $n (mut i32)))
+    (import "" "return" (func $return (param i32)))
     (import "" "new" (func $new (param i32) (result i32)))
     (import "" "drop" (func $drop (param i32)))
     (import "" "begin" (func $begin (param i64) (result i32)))
@@ -57,7 +65,8 @@
     (func $answer (result i32) i32.const 0 i32.load global.get $n i32.add)
     (elem (i32.const 0) $answer)
     (data (i32.const 32) "hello world")
-    (func (export "timer") (result i32) (local $token i32) (local $set i32) (local $sub i32)
+    (func (export "timer") call $timer call $return)
+    (func $timer (result i32) (local $token i32) (local $set i32) (local $sub i32)
       i32.const 21 call $new local.set $token
       i64.const 1000 call $begin i32.const 4 i32.shr_u local.tee $sub
       if
@@ -88,11 +97,12 @@
   (core instance $main (instantiate $main
     (with "s" (instance $s))
     (with "" (instance
+      (export "return" (func $return))
       (export "new" (func $new)) (export "drop" (func $drop))
       (export "begin" (func $begin)) (export "join" (func $join)) (export "set" (func $set))
       (export "wait" (func $wait)) (export "free" (func $free)) (export "forget" (func $forget))
       (export "output" (func $output)) (export "stream" (func $stream))
       (export "write" (func $write)) (export "close" (func $close))
       (export "read" (func $read)) (export "finish" (func $finish))))))
-  (func (export "timer") async (result u32) (canon lift (core func $main "timer")))
+  (func (export "timer") async (result u32) (canon lift (core func $main "timer") async))
   (func (export "send") async (result u32) (canon lift (core func $main "send"))))

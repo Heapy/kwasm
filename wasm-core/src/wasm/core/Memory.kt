@@ -3,17 +3,19 @@ package io.heapy.kwasm
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.MemoryType
 
-/** A little-endian linear memory with 64 KiB pages and unaligned scalar access. */
+/** Little-endian linear memory. Bounds are in bytes, growth counts guest pages. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class MemoryInstance(initial: MemoryType) {
     internal var budget: StorageBudget? = null
     private val minimumPages: ULong = initial.limits.min
+    public val shared: Boolean = initial.limits.shared
     public val indexType: IndexType = initial.limits.indexType
-    public val sizeInPages: ULong get() = (byteSize / PAGE_SIZE).toULong()
+    public val pageSize: Int = initial.pageSize.toInt()
+    private val pageShift = pageSize.countTrailingZeroBits()
+    public val sizeInPages: ULong get() = (byteSize ushr pageShift).toULong()
     public val maxPages: ULong? = initial.limits.max
     private val pageLimit = minOf(
-        maxPages ?: ULong.MAX_VALUE,
-        if (indexType == IndexType.I32) 65_536uL else MAX_PAGES.toULong(),
+        initial.maxPageCount, maxPages ?: ULong.MAX_VALUE, Long.MAX_VALUE.toULong() shr pageShift,
     ).toLong()
 
     /** Logical size. Growth, quotas and bounds checks never use the backing capacity. */
@@ -22,19 +24,20 @@ public class MemoryInstance(initial: MemoryType) {
     private var bytes: ByteArray
     private var pages: PagedMemory? = null
     internal val contiguous: Boolean get() = pages == null
-    internal val capacityPages: Long get() = pages?.capacity ?: (bytes.size / PAGE_SIZE).toLong()
+    internal val capacityBytes: Long get() = pages?.capacity?.times(STORAGE_BLOCK_BYTES) ?: bytes.size.toLong()
     internal val buffer: ByteArray get() = bytes
 
     init {
+        if (shared && maxPages == null) throw InstantiationFailure("shared memory requires a maximum")
         if (minimumPages > pageLimit.toULong()) {
             throw InstantiationFailure("memory minimum $minimumPages pages exceeds the backend limit of $pageLimit")
         }
-        byteSize = minimumPages.toLong() * PAGE_SIZE
+        byteSize = minimumPages.toLong() shl pageShift
         if (byteSize > MAX_CONTIGUOUS_BYTES) {
             pages = PagedMemory()
             bytes = EMPTY
         } else {
-            bytes = allocate(minimumPages.toInt())
+            bytes = allocate(byteSize.toInt())
                 ?: throw InstantiationFailure("memory minimum $minimumPages pages cannot be allocated by this backend")
         }
     }
@@ -52,14 +55,14 @@ public class MemoryInstance(initial: MemoryType) {
 
     /** Return the old page count, or -1 without mutation if the request cannot be met. */
     public fun grow(delta: Long): Long {
-        val old = byteSize / PAGE_SIZE
+        val old = byteSize ushr pageShift
         if (delta == 0L) return old
-        val available = budget?.availableMemoryPages() ?: Long.MAX_VALUE
+        val available = (budget?.availableMemoryBytes() ?: Long.MAX_VALUE) ushr pageShift
         if (delta < 0 || delta > pageLimit - old || delta > available) return -1
         val required = old + delta
-        val newSize = required * PAGE_SIZE
+        val newSize = required shl pageShift
         if (pages != null) {
-            budget?.resizeMemory(delta, 0)
+            budget?.resizeMemory(newSize - byteSize, 0)
             byteSize = newSize
         } else if (newSize > MAX_CONTIGUOUS_BYTES) {
             // Finish constructing the sparse image before detaching a host borrow.
@@ -73,10 +76,11 @@ public class MemoryInstance(initial: MemoryType) {
             bytes.fill(0, byteSize.toInt(), newSize.toInt())
             replaceBuffer(bytes, newSize)
         } else {
-            val ceiling = minOf(MAX_CONTIGUOUS_BYTES.toLong() / PAGE_SIZE, old + minOf(available, pageLimit - old))
-            val preferred = minOf(ceiling, maxOf(required, capacityPages + capacityPages / 2))
-            val replacement = allocate(preferred.toInt())
-                ?: (if (preferred > required) allocate(required.toInt()) else null)
+            val ceiling = minOf(MAX_CONTIGUOUS_BYTES.toLong() ushr pageShift, old + minOf(available, pageLimit - old))
+            val capacity = bytes.size.toLong() ushr pageShift
+            val preferred = minOf(ceiling, maxOf(required, capacity + capacity / 2))
+            val replacement = allocate((preferred shl pageShift).toInt())
+                ?: (if (preferred > required) allocate(newSize.toInt()) else null)
                 ?: return -1
             bytes.copyInto(replacement, endIndex = byteSize.toInt())
             replaceBuffer(replacement, newSize)
@@ -85,14 +89,14 @@ public class MemoryInstance(initial: MemoryType) {
     }
 
     private fun allocate(count: Int): ByteArray? = try {
-        ByteArray(count * PAGE_SIZE)
+        ByteArray(count)
     } catch (_: OutOfMemoryError) {
         null
     }
 
     private fun replaceBuffer(replacement: ByteArray, newSize: Long, sparse: PagedMemory? = null) {
-        val newCapacity = sparse?.capacity ?: (replacement.size / PAGE_SIZE).toLong()
-        budget?.resizeMemory((newSize - byteSize) / PAGE_SIZE, newCapacity - capacityPages)
+        val newCapacity = sparse?.capacity?.times(STORAGE_BLOCK_BYTES) ?: replacement.size.toLong()
+        budget?.resizeMemory(newSize - byteSize, newCapacity - capacityBytes)
         bytes = replacement
         pages = sparse
         byteSize = newSize
@@ -102,7 +106,7 @@ public class MemoryInstance(initial: MemoryType) {
         val before = storage.capacity
         operation(storage)
         val change = storage.capacity - before
-        if (change != 0L) budget?.resizeMemory(0, change)
+        if (change != 0L) budget?.resizeMemory(0, change * STORAGE_BLOCK_BYTES)
     }
 
     public fun checkRange(addr: Long, len: Int) {
@@ -228,10 +232,10 @@ public class MemoryInstance(initial: MemoryType) {
 
     internal fun validateSnapshotMemory(snapshot: RuntimeMemorySnapshot) {
         val size = snapshot.byteSize
-        if (size % PAGE_SIZE != 0L) {
-            throw SnapshotStateException("memory byte length $size is not a multiple of the $PAGE_SIZE-byte page size")
+        if (size % pageSize != 0L) {
+            throw SnapshotStateException("memory byte length $size is not a multiple of the $pageSize-byte page size")
         }
-        val count = size / PAGE_SIZE
+        val count = size ushr pageShift
         if (count < minimumPages.toLong() || count > pageLimit) {
             throw SnapshotStateException("memory snapshot has $count pages, permitted range is $minimumPages..$pageLimit")
         }
@@ -252,10 +256,10 @@ public class MemoryInstance(initial: MemoryType) {
     }
 
     public companion object {
-        public const val PAGE_SIZE: Int = 65_536
         public const val MAX_CONTIGUOUS_BYTES: Int = 256 * 1024 * 1024
-        /** Byte addresses, logical sizes and store-wide byte counters must fit a signed Long. */
-        public const val MAX_PAGES: Long = Long.MAX_VALUE / PAGE_SIZE
+        /** Sparse storage and wire block. Independent of a guest's page size. */
+        @InternalKwasmApi
+        public const val STORAGE_BLOCK_BYTES: Int = 65_536
         private val EMPTY = ByteArray(0)
     }
 }

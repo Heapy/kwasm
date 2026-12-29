@@ -68,9 +68,9 @@ internal class RuntimeValueStack(initialCapacity: Int = 32) {
                 return
             }
         }
-        // References may depend on the defining module.
-        for (type in locals) {
-            when (type) {
+        // Frozen declarations support indexed access. Iteration can allocate per frame.
+        for (index in locals.indices) {
+            when (val type = locals[index]) {
                 ValType.I32 -> addLastI32(0)
                 ValType.I64 -> addLastI64(0L)
                 ValType.F32 -> addLastF32(0f)

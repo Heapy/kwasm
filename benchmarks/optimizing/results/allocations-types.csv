@@ -1,0 +1,17 @@
+host,case,policy,iterations,unit,calls,processes,probes,lost,median,minimum,maximum,liveGuestBytes
+jvm,kotlin,vm,0,bytes,1,2,10,0,792296.0,792296.0,792296.0,386846
+jvm,kotlin,indexed,0,bytes,1,2,10,0,1768328.0,1768328.0,1768328.0,386846
+jvm,kotlin,reg-inline,0,bytes,1,2,10,0,793112.0,793112.0,793112.0,386846
+jvm,kotlin,aot-inline,0,bytes,1,2,10,0,793112.0,793112.0,793112.0,386846
+native,kotlin,vm,0,objects,1,2,10,0,100696.0,100696.0,100696.0,386846
+native,kotlin,indexed,0,objects,1,2,10,0,65125.0,65125.0,65125.0,386846
+native,kotlin,reg-inline,0,objects,1,2,10,0,131530.0,131530.0,131530.0,386846
+native,kotlin,aot-inline,0,objects,1,2,10,0,131530.0,131530.0,131530.0,386846
+jvm,kotlin-echo,vm,0,bytes,1,2,10,0,127208.0,127208.0,127208.0,309893
+jvm,kotlin-echo,indexed,0,bytes,1,2,10,0,127208.0,127208.0,127208.0,309893
+native,kotlin-echo,vm,0,objects,1,2,10,0,8291.0,8291.0,8291.0,309893
+native,kotlin-echo,indexed,0,objects,1,2,10,0,8014.0,8014.0,8014.0,309893
+jvm,compile,vm,0,bytes,1,2,10,0,2179664.0,2179664.0,2179664.0,398033
+jvm,compile,indexed,0,bytes,1,2,10,0,2179664.0,2179664.0,2179664.0,398033
+native,compile,vm,0,objects,1,2,10,0,73894.0,73894.0,73894.0,398033
+native,compile,indexed,0,objects,1,2,10,0,72308.0,72308.0,72308.0,398033

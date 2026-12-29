@@ -1,0 +1,53 @@
+--- a/benchmarks/module-study/src/driver/kotlin/io/heapy/kwasm/study/Main.kt
++++ b/benchmarks/module-study/src/driver/kotlin/io/heapy/kwasm/study/Main.kt
+@@ -18,8 +18,12 @@
+         "vm" -> runRegisterStudy(workload, allocations)
+         "kernels" -> runRegisterStudy(workload, allocations) { _, store -> store.installPlatformVectorLoops() }
+         else -> try {
+-            runRegisterStudy(workload, allocations) { module, store ->
+-                check(install(policy, name, module, store)) { "missing or mismatched artifact for $name/$policy" }
++            check(workload[4] == "breakdown")
++            repeat(2) { pass ->
++                println("PASS $pass")
++                runRegisterStudy(workload, allocations) { module, store ->
++                    check(install(policy, name, module, store)) { "missing or mismatched artifact for $name/$policy" }
++                }
+             }
+         } finally {
+             finishPlatform(report = workload.getOrNull(4) == "breakdown" || allocations != null)
+--- a/wasm-compiler/src/commonMain/kotlin/io/heapy/kwasm/compiler/LoopCompiler.kt
++++ b/wasm-compiler/src/commonMain/kotlin/io/heapy/kwasm/compiler/LoopCompiler.kt
+@@ -23,12 +23,30 @@
+     val compiler = KwasmCompiler(module, generator)
+     return installHotLoop(module, function, location, backedges, generator.spec) { body ->
+         val key = CodeKey(compiler.id, function, body)
++        val clock = kotlin.time.TimeSource.Monotonic
++        var buildNs = 0L
++        var loadNs = 0L
++        var status = "hit"
++        val start = clock.markNow()
+         val region = cache.getOrCompile(key) { budget ->
+-            val compiled = compiler.compileRegion(function, location) as? Compilation.Emitted
+-                ?: return@getOrCompile null
++            val compile = clock.markNow()
++            val compiled = compiler.compileRegion(function, location)
++            buildNs = compile.elapsedNow().inWholeNanoseconds
++            if (compiled is Compilation.Declined) {
++                status = compiled.reason.name
++                return@getOrCompile null
++            }
++            check(compiled is Compilation.Emitted)
++            status = "build"
+             if (compiled.bytes > budget.maxBytes || budget.expired) return@getOrCompile null
+-            load(compiled.output, budget)
++            val define = clock.markNow()
++            val code = load(compiled.output, budget)
++            loadNs = define.elapsedNow().inWholeNanoseconds
++            code
+         }
++        val total = start.elapsedNow().inWholeNanoseconds
++        check((status == "hit" || status == "build") == (region != null))
++        println("JIT function=$function body=$body status=$status buildNs=$buildNs loadNs=$loadNs totalNs=$total")
+         region?.let { CompiledModule(compiler.id, listOf(it)) }
+     }
+ }

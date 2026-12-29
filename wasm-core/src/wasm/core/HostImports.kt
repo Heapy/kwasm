@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 
 internal fun Instance.prepareHostImport(index: Int, arguments: List<Value>?, tail: Boolean) {
     val type = functionType(index)
+    if (arguments == null) store.controller.signals.counters?.regions?.call(store.stack.frames.last(), this, index)
     val values = arguments ?: store.stack.values.takeTop(type.params.size)
     requireArguments(this, type, values, index)
     if (tail) store.stack.values.truncate(store.stack.releaseLastFrame())

@@ -2,6 +2,7 @@ package io.heapy.kwasm.gradle
 
 import com.google.devtools.ksp.gradle.KspAATask
 import io.heapy.kwasm.ExperimentalKwasmApi
+import io.heapy.kwasm.compiler.KOTLIN_GENERATOR_VERSION
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
@@ -10,6 +11,7 @@ import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.TaskProvider
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 
 @ExperimentalKwasmApi
@@ -20,6 +22,9 @@ public const val PREPARE_KWASM_BINDINGS_TASK_NAME: String = "prepareKwasmBinding
 
 @ExperimentalKwasmApi
 public const val EMBED_KWASM_GUEST_TASK_NAME: String = "embedKwasmGuest"
+
+@ExperimentalKwasmApi
+public const val KWASM_AOT_COMPILE_TASK_NAME: String = "kwasmAotCompile"
 
 @ExperimentalKwasmApi
 public const val KWASM_DEV_RELOAD_TASK_NAME: String = "kwasmDevReload"
@@ -61,6 +66,24 @@ public class KwasmPlugin : Plugin<Project> {
             it.devMode.convention(extension.devMode)
         }
 
+        val aot = project.tasks.register(KWASM_AOT_COMPILE_TASK_NAME, KwasmAotCompile::class.java) {
+            val options = extension.aot
+            it.group = KWASM_TASK_GROUP
+            it.description = "Compiles the selected Wasm guest into host Kotlin sources."
+            it.generate.convention(options.enabled)
+            it.onlyIf("kwasm AOT is enabled") { task -> (task as KwasmAotCompile).generate.get() }
+            it.guestPath.convention(extension.guestPath)
+            it.backend.convention(options.backend)
+            it.generatorVersion.convention(KOTLIN_GENERATOR_VERSION)
+            it.optimization.convention(options.optimization)
+            it.fallback.convention(options.fallback)
+            it.promoteGlobals.convention(options.promoteGlobals)
+            it.canonicalizeNaNs.convention(options.canonicalizeNaNs)
+            it.profile.convention(options.profile)
+            it.codeBudgetBytes.convention(options.codeBudgetBytes)
+            it.outputDirectory.convention(project.layout.buildDirectory.dir("generated/kwasm/aot"))
+        }
+
         val devReload = project.tasks.register(
             KWASM_DEV_RELOAD_TASK_NAME,
             GenerateKwasmReloadManifestTask::class.java,
@@ -82,11 +105,10 @@ public class KwasmPlugin : Plugin<Project> {
 
         project.tasks.register(ASSEMBLE_KWASM_TASK_NAME) {
             it.group = KWASM_TASK_GROUP
-            it.description = "Prepares bindings and embeds the kwasm guest module."
-            it.dependsOn(prepareBindings, embedGuest, devReload)
+            it.description = "Prepares bindings and the selected guest implementation."
+            it.dependsOn(prepareBindings)
         }
 
-        configureHostResources(project, extension, embedGuest)
         registerBindgenProject(project, extension, prepareBindings)
 
         /*
@@ -96,6 +118,27 @@ public class KwasmPlugin : Plugin<Project> {
          * resolves the executable task after every project has registered it.
          */
         project.afterEvaluate {
+            val closed = extension.aot.enabled.get() && !extension.aot.fallback.get()
+            if (closed) {
+                if (extension.devMode.get()) throw GradleException("kwasm static AOT does not support development reload")
+                embedGuest.configure { it.enabled = false }
+                devReload.configure { it.enabled = false }
+            } else {
+                project.tasks.named(ASSEMBLE_KWASM_TASK_NAME).configure { it.dependsOn(embedGuest, devReload) }
+                configureHostResources(project, extension, embedGuest)
+            }
+            if (extension.aot.enabled.get()) {
+                project.tasks.named(ASSEMBLE_KWASM_TASK_NAME).configure { it.dependsOn(aot) }
+                val output = aot.flatMap(KwasmAotCompile::outputDirectory)
+                if (project.pluginManager.hasPlugin(KOTLIN_JVM_PLUGIN_ID)) {
+                    project.extensions.getByType(KotlinJvmProjectExtension::class.java)
+                        .sourceSets.named("main").configure { it.kotlin.srcDir(output) }
+                }
+                if (project.pluginManager.hasPlugin(KOTLIN_MULTIPLATFORM_PLUGIN_ID)) {
+                    project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+                        .sourceSets.named("commonMain").configure { it.kotlin.srcDir(output) }
+                }
+            }
             val guestProjectPath = extension.guestProject.orNull
             if (guestProjectPath != null) {
                 val guestProject = project.rootProject.findProject(guestProjectPath)
@@ -110,7 +153,7 @@ public class KwasmPlugin : Plugin<Project> {
         }
 
         project.gradle.projectsEvaluated {
-            configureGuestProject(project, extension, embedGuest)
+            configureGuestProject(project, extension, embedGuest, aot)
         }
     }
 
@@ -118,6 +161,7 @@ public class KwasmPlugin : Plugin<Project> {
         hostProject: Project,
         extension: KwasmExtension,
         embedGuest: TaskProvider<EmbedKwasmGuestTask>,
+        aot: TaskProvider<KwasmAotCompile>,
     ) {
         val guestProjectPath = extension.guestProject.orNull ?: return
         val guestProject = hostProject.rootProject.findProject(guestProjectPath)
@@ -139,6 +183,7 @@ public class KwasmPlugin : Plugin<Project> {
         }
 
         embedGuest.configure { it.dependsOn(guestTask) }
+        if (extension.aot.enabled.get()) aot.configure { it.dependsOn(guestTask) }
         if (!extension.guestPath.isPresent) {
             extension.guestPath.set(singleWasmOutput(hostProject, guestTask))
         }

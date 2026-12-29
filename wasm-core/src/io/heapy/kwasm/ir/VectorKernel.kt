@@ -11,9 +11,10 @@ public data class VectorKernelSpec internal constructor(
     public val operation: SimdOperator,
     public val left: Int,
     public val right: Int,
-    public val output: Int,
-) {
-    internal val displacement: Int get() = maxOf(left, right, output)
+    override val output: Int,
+) : VectorLoopSpec() {
+    internal override val traffic: Int get() = 48
+    internal override val displacement: Int get() = maxOf(left, right, output)
 }
 
 /** A trusted, non-suspending leaf. Never retain the current memory or its address. */
@@ -28,20 +29,69 @@ public fun interface VectorCompiler {
     public fun compile(spec: VectorKernelSpec): VectorKernel?
 }
 
-internal class VectorBinding(val spec: VectorKernelSpec, val kernel: VectorKernel)
+internal sealed class VectorBinding(val spec: VectorLoopSpec) {
+    class Operation(spec: VectorKernelSpec, val kernel: VectorKernel) : VectorBinding(spec)
+    class Loop(spec: VectorLoopSpec, val region: VectorLoop, val kernel: VectorLoopKernel) : VectorBinding(spec)
+}
+
+/** i32x4.add, i32x4.sub and i32x4.mul share the same four-lane schedule. */
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun isI32x4Arithmetic(op: Int): Boolean = op == 0xae || op == 0xb1 || op == 0xb5
+
+private fun ScalarGraph.memoryPattern(i: Int): VectorLoopSpec? {
+    val x = rows[i]
+    val access = x.simd as Instr.Simd.Memory
+    if (access.operation.subOpcode == 11) {
+        val value = x.scope.body[1] as? Instr.Simd.Constant ?: return null
+        if (x.rightName != i || x.right != rows[i - 1].destination) return null
+        return VectorFill(value.low, value.high, access.offset.toInt())
+    }
+    if (access.operation.subOpcode != 0) return null
+    val store = rows[i + 1]
+    if (store.opcode != ScalarOp.SIMD_MEMORY || store.simd.operation.subOpcode != 11 ||
+        store.omitted || store.left != x.left || store.leftName != x.leftName ||
+        store.rightName != i + 1 || store.right != x.destination || store.lastReads and 2 == 0
+    ) return null
+    return VectorCopy(access.offset.toInt(), (store.simd as Instr.Simd.Memory).offset.toInt())
+}
 
 /**
- * The only intervening instruction is an elided local.get of the very same address.
- * All vector results die in the group. Guarding all three ranges at the first load
- * permits precise replay on failure without undoing any guest-visible state.
+ * Only single-entry groups with no live vector results qualify. Keep the first
+ * memory effect's recovery map so a failed range proof can replay from that PC.
  */
-internal fun ScalarGraph.scheduleVectorKernels(compiler: VectorCompiler): Array<VectorBinding>? {
+internal fun ScalarGraph.scheduleVectorKernels(
+    compiler: VectorCompiler?, loops: VectorLoopCompiler?,
+): Array<VectorBinding>? {
     var bindings: MutableList<VectorBinding>? = null
+    fun bind(i: Int, count: Int, binding: VectorBinding) {
+        val x = rows[i]
+        val table = bindings ?: mutableListOf<VectorBinding>().also { bindings = it }
+        rows[i] = ScalarRow(
+            x.scope, x.pc, x.height, RegisterOp.VECTOR_KERNEL, table.size, x.left, binding.spec.displacement, null, count,
+        ).also {
+            it.offset = x.offset
+            it.entry = x.entry
+            it.recovery = x.recovery
+        }
+        table += binding
+        for (j in 1 until count) rows[i + j].omitted = true
+    }
     for (i in 0 until rows.size - 4) {
         val x = rows[i]
-        if (x.omitted || x.opcode != ScalarOp.SIMD_MEMORY || x.simd.operation.subOpcode != 0 ||
-            x.left !in 0 until locals || x.destination < locals || x.height < 2
+        if (x.omitted || x.opcode != ScalarOp.SIMD_MEMORY || x.left !in 0 until locals ||
+            x.destination < locals || x.height < 2
         ) continue
+        if (loops != null && i >= 2 && x.pc == 2 && x.scope.body.size in 10..11) {
+            val spec = memoryPattern(i)
+            if (spec != null) {
+                val count = if (spec is VectorCopy) 2 else 1
+                val loop = vectorLoop(i, count) ?: continue
+                val kernel = loops.compile(spec) ?: continue
+                bind(i, count, VectorBinding.Loop(spec, loop, kernel))
+                continue
+            }
+        }
+        if (x.simd.operation.subOpcode != 0) continue
         val get = rows[i + 1]
         val y = rows[i + 2]
         val op = rows[i + 3]
@@ -52,10 +102,7 @@ internal fun ScalarGraph.scheduleVectorKernels(compiler: VectorCompiler): Array<
             op.opcode != ScalarOp.SIMD || store.opcode != ScalarOp.SIMD_MEMORY ||
             store.simd.operation.subOpcode != 11 || y.omitted || op.omitted || store.omitted
         ) continue
-        when (op.simd.operation.subOpcode) {
-            0xae, 0xb1, 0xb5 -> Unit // i32x4.add, sub, mul
-            else -> continue
-        }
+        if (!isI32x4Arithmetic(op.simd.operation.subOpcode)) continue
         if ((0..4).any { d ->
                 val row = rows[i + d]
                 row.scope !== x.scope || row.pc != x.pc + d || row.offset != x.offset + d ||
@@ -72,19 +119,11 @@ internal fun ScalarGraph.scheduleVectorKernels(compiler: VectorCompiler): Array<
             op.simd.operation, (x.simd as Instr.Simd.Memory).offset.toInt(),
             (y.simd as Instr.Simd.Memory).offset.toInt(), (store.simd as Instr.Simd.Memory).offset.toInt(),
         )
-        val kernel = compiler.compile(spec) ?: continue
-        val table = bindings ?: mutableListOf<VectorBinding>().also { bindings = it }
-        rows[i] = ScalarRow(
-            x.scope, x.pc, x.height, RegisterOp.VECTOR_KERNEL, table.size, x.left, spec.displacement, null, 5,
-        ).also {
-            it.offset = x.offset
-            it.entry = x.entry
-            it.recovery = x.recovery
-        }
-        table += VectorBinding(spec, kernel)
-        y.omitted = true
-        op.omitted = true
-        store.omitted = true
+        val loop = if (loops == null) null else vectorLoop(i, 5)
+        val kernel = if (loop != null) loops?.compile(spec) else null
+        val binding = if (kernel != null) VectorBinding.Loop(spec, checkNotNull(loop), kernel)
+        else VectorBinding.Operation(spec, compiler?.compile(spec) ?: continue)
+        bind(i, 5, binding)
     }
     return bindings?.toTypedArray()
 }

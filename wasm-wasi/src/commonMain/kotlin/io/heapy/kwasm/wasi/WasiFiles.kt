@@ -84,6 +84,7 @@ internal fun WasiOperations.registerFiles() {
             when (descriptor) {
                 is FileDescriptor -> descriptor.file.stat()
                 is DirectoryDescriptor -> descriptor.directory.statSelf()
+                is SocketDescriptor,
                 is InputDescriptor,
                 is OutputDescriptor,
                 -> WasiFileStat(size = 0u)
@@ -113,7 +114,7 @@ internal fun WasiOperations.registerFiles() {
             when (descriptor) {
                 is FileDescriptor -> descriptor.file.setTimes(access, modification)
                 is DirectoryDescriptor -> descriptor.directory.setTimesSelf(access, modification)
-                is InputDescriptor, is OutputDescriptor -> fail(WasiErrno.SPIPE)
+                is InputDescriptor, is OutputDescriptor, is SocketDescriptor -> fail(WasiErrno.SPIPE)
             }
         }
         WasiErrno.SUCCESS

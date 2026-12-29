@@ -42,17 +42,11 @@ class StableWitTest {
     }
 
     @Test
-    fun selectedPreview2() {
-        val descriptors = setOf(
-            "filesystem-error-code", "[method]descriptor.get-type", "[method]descriptor.stat",
-            "[method]descriptor.read-via-stream", "[method]descriptor.write-via-stream",
-            "[method]descriptor.append-via-stream",
-        )
-        val expected = wit.filter {
-            !it.startsWith("world ") && "@0.2.12" in it && " wasi:sockets/" !in it &&
-                (!it.startsWith("func wasi:filesystem/types@") || it.substringAfter('#').substringBefore(' ') in descriptors)
-        }
-        assertEquals(102, expected.count { it.startsWith("func ") })
+    fun stablePreview2() {
+        val expected = wit.filter { !it.startsWith("world ") && "@0.2.12" in it }
+        assertEquals(31, expected.count { it.startsWith("interface ") })
+        assertEquals(116, expected.count { it.startsWith("type ") })
+        assertEquals(177, expected.count { it.startsWith("func ") })
         compare(expected, surface(WasiComponents(preview3 = false), "0.2.12"))
     }
 }

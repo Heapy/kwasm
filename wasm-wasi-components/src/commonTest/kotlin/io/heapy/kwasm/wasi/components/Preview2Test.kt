@@ -5,8 +5,14 @@ import io.heapy.kwasm.wasi.*
 import kotlinx.coroutines.*
 import kotlin.test.*
 
-internal fun WasiBindings.member(id: String, function: String, release: String = "0.2.12"): ComponentFunction =
-    interfaces.getValue("wasi:$id@$release").getValue(function).function
+internal fun WasiBindings.member(id: String, function: String, release: String = "0.2.12"): ComponentFunction {
+    val name = "wasi:$id@$release"
+    val provider = interfaces.getValue(name).getValue(function).function
+    return ComponentFunction { args ->
+        println("kwasm WIT host $name#$function")
+        provider.call(args)
+    }
+}
 
 class Preview2Test {
     private val waits = mutableListOf<ULong>()
@@ -21,6 +27,7 @@ class Preview2Test {
             random = WasiRandom { it.fill(10) },
         ),
         sleep = { waits.add(it) },
+        insecureRandom = WasiRandom { it.fill(21) },
     ))
     private val api = WasiBindings().also { host.preview2(it) }
 
@@ -31,12 +38,47 @@ class Preview2Test {
     fun processAndCapabilityDefaults() = runBlocking {
         assertEquals(listOf("foo", "-v"), call("cli/environment", "get-arguments"))
         assertEquals(listOf(listOf("LANG", "fr")), call("cli/environment", "get-environment"))
-        assertEquals(option(null), call("cli/terminal-stdout", "get-terminal-stdout"))
+        assertEquals(option(null), call("cli/environment", "initial-cwd"))
+        for (stream in listOf("stdin", "stdout", "stderr")) {
+            assertEquals(option(null), call("cli/terminal-$stream", "get-terminal-$stream"))
+        }
+        assertEquals(100L, call("clocks/monotonic-clock", "now"))
+        assertEquals(1L, call("clocks/monotonic-clock", "resolution"))
+        assertEquals(time(0uL), call("clocks/wall-clock", "now"))
+        assertEquals(time(1uL), call("clocks/wall-clock", "resolution"))
+        assertEquals(0x0a0a0a0a0a0a0a0aL, call("random/random", "get-random-u64"))
+        val word = 0x1515151515151515L
+        assertEquals(word, call("random/insecure", "get-insecure-random-u64"))
+        assertEquals(listOf(word, word), call("random/insecure-seed", "insecure-seed"))
         assertEquals(emptyList<Any?>(), call("filesystem/preopens", "get-directories"))
         assertContentEquals(ByteArray(5) { 10 }, call("random/random", "get-random-bytes", 5L) as ByteArray)
         assertFailsWith<ComponentTrap> { call("random/random", "get-random-bytes", -1L) }
         val exit = assertFailsWith<WasiProcessExit> { call("cli/exit", "exit", err()) }
         assertEquals(1u, exit.exitCode)
+        assertEquals(255u, assertFailsWith<WasiProcessExit> { call("cli/exit", "exit-with-code", 255) }.exitCode)
+    }
+
+    @Test
+    fun subscribedInputAndZeroWritesUseTheSamePermitsAsByteTransfers(): Unit = runBlocking {
+        val input = call("cli/stdin", "get-stdin") as Input
+        val out = call("cli/stdout", "get-stdout") as Output
+        val event = call("io/streams", "[method]input-stream.subscribe", input) as Pollable
+        try {
+            call("io/poll", "[method]pollable.block", event)
+            val read = call("io/streams", "[method]input-stream.read", input, 2L) as ComponentVariant
+            assertContentEquals("he".encodeToByteArray(), read.value as ByteArray)
+            assertEquals(ok(3L), call("io/streams", "[method]input-stream.blocking-skip", input, 8L))
+            val zeros = "[method]output-stream.write-zeroes"
+            assertFailsWith<ComponentTrap> { call("io/streams", zeros, out, 1L) }
+            assertEquals("ok", out.checkWrite().case)
+            assertEquals(ok(), call("io/streams", zeros, out, 3L))
+            assertEquals(ok(), call("io/streams", "[method]output-stream.blocking-write-zeroes-and-flush", out, 2L))
+            assertContentEquals(ByteArray(5), target.bytes())
+        } finally {
+            event.drop()
+            input.drop()
+            out.drop()
+        }
     }
 
     @Test
@@ -60,6 +102,7 @@ class Preview2Test {
         val failure = broken.write(data, true)
         val cause = (failure.value as ComponentVariant).value
         assertEquals(option("io"), call("filesystem/types", "filesystem-error-code", cause))
+        assertTrue((call("io/error", "[method]error.to-debug-string", cause) as String).isNotBlank())
         assertEquals(closed, broken.checkWrite())
     }
 

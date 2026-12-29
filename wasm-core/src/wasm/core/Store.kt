@@ -1,8 +1,14 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.binary.FrozenInstructions
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.ir.VectorCompiler
+import io.heapy.kwasm.ir.VectorInterrupt
+import io.heapy.kwasm.ir.VectorLoopCompiler
+import io.heapy.kwasm.ir.VectorLoopSpec
+import io.heapy.kwasm.ir.indexedAccess
+import io.heapy.kwasm.ir.scalarRoot
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -12,6 +18,8 @@ import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +44,8 @@ public enum class StoreStatus {
     Running,
     Paused,
     WaitingForFuel,
+    /** A solitary caller can only time out or be cancelled. Groups park in the guest scheduler. */
+    WaitingForAtomic,
     InHostImport,
     Poisoned,
 }
@@ -66,6 +76,8 @@ public class Store(
     internal val meter = ExecutionMeter(config, controller)
     /** Fuel remaining, including the burn of a slice that is still in flight. */
     public val fuel: Long get() = meter.fuel
+    internal var threadGroup: GuestThreads? = null
+    internal var atomicWait: AtomicWait? = null
     private val statusState = MutableStateFlow(StoreStatus.Idle)
     public val poisoned: Boolean get() = statusState.value == StoreStatus.Poisoned
     public val status: StateFlow<StoreStatus> = statusState.asStateFlow()
@@ -102,6 +114,8 @@ public class Store(
     internal var componentGraph = false
     internal var componentResume = false
     internal val code = ExecutionCode()
+    internal var compiled: CompiledBindings? = null
+        private set
     internal var stack = ExecutionStack(config.limits, code)
         private set
 
@@ -121,18 +135,21 @@ public class Store(
         return old
     }
 
-    internal fun executionContext(callerContext: CoroutineContext): CoroutineContext {
+    internal suspend fun <T> executeGated(block: suspend CoroutineScope.() -> T): T {
+        val callerContext = currentCoroutineContext()
         // A blocking bridge can lose the caller's context. Fail before it waits on its own segment.
         requireNotRunning()
         hostCalls.requireAccess(callerContext)
-        return StoreExecutionInterceptor(
-            executionGate,
-            callerContext[ContinuationInterceptor],
-        )
+        val interceptor = StoreExecutionInterceptor(executionGate, callerContext[ContinuationInterceptor])
+        try {
+            return withContext(interceptor, block)
+        } finally {
+            executionGate.awaitRelease()
+        }
     }
 
     internal fun requireNotRunning() {
-        check(!storage.restoring) { "cannot execute during snapshot restoration" }
+        check(!storage.restoring && capturing == null) { "cannot execute during snapshot capture or restore" }
         check(!running) { "store is already executing and is confined to one coroutine at a time" }
     }
 
@@ -186,12 +203,184 @@ public class Store(
     /** Dispatch plans and primitive payload sizes in this store, excluding object headers and maps. */
     public fun codeCacheStats(): CodeCacheStats = inspectParked { code.stats() }
 
-    /** Bind an optional first-party compiler before this store starts planning guest code. */
+    /** A reload with different bytes, ABI or policy invalidates any previous binding for this module. */
     @InternalKwasmApi
-    public fun installVectorCompiler(compiler: VectorCompiler): Unit = inspectParked {
+    public fun installCompiledModule(
+        module: Module,
+        artifact: CompiledModule,
+        expected: CompilationSpec = CompilationSpec(canonicalizeNaNs = config.canonicalizeNaNs),
+    ): Boolean = inspectParked {
+        val valid = expected.canonicalizeNaNs == config.canonicalizeNaNs && expected.relaxedSimd == 0 &&
+            artifact.id == module.compilationId(expected)
+        if (valid && artifact.regions.isNotEmpty()) {
+            val bindings = compiled ?: CompiledBindings(this).also { compiled = it }
+            bindings.install(module, artifact.regions)
+        } else {
+            compiled?.remove(module)
+        }
+        valid
+    }
+
+    /**
+     * Arm one isolated loop. The synchronous callback runs once, after [backedges] paid
+     * transfers to that label. Returning null keeps the VM and drops the request.
+     */
+    @InternalKwasmApi
+    public fun installHotLoop(
+        module: Module,
+        function: Int,
+        path: List<Int>,
+        backedges: Int,
+        expected: CompilationSpec,
+        compile: (body: Int) -> CompiledModule?,
+    ): Boolean = inspectParked {
+        require(path.isNotEmpty() && backedges > 0)
+        if (config.listener != null || meter.costs != null || expected.canonicalizeNaNs != config.canonicalizeNaNs ||
+            expected.relaxedSimd != 0
+        ) return@inspectParked false
+        val body = module.scalarRoot(function, path)?.first as? FrozenInstructions ?: return@inspectParked false
+        val bindings = compiled ?: CompiledBindings(this).also { compiled = it }
+        bindings.arm(module, function, body.id, backedges, module.compilationId(expected), compile)
+    }
+
+    /** Set after installation to inject a pause or cancellation before a compiled branch poll.
+     * The observer belongs to this store and stays out of shared code and snapshots. */
+    @InternalKwasmApi
+    public fun observeCompiledBackedges(beforePoll: (() -> Unit)?): Unit = inspectParked {
+        checkNotNull(compiled) { "install a module or arm a loop first" }.frame.onBackedge = beforePoll
+    }
+
+    /** Inject a request after guards succeed but before the call checkpoint is committed. */
+    @InternalKwasmApi
+    public fun observeCompiledCalls(beforePoll: (() -> Unit)?): Unit = inspectParked {
+        checkNotNull(compiled) { "install a module or arm a loop first" }.frame.onCall = beforePoll
+    }
+
+    @InternalKwasmApi
+    public fun compiledStats(): CompiledStats? = inspectParked { compiled?.frame?.stats() }
+
+    /** Admit numeric loops with unpaid calls only on paths that cannot revisit their header. */
+    @InternalKwasmApi
+    public fun enableTerminalExits(): Unit = inspectParked {
+        check(code.plannedBodies == 0)
+        code.registers.terminalExits = true
+    }
+
+    /** Opt in before planning. Stores additionally require one terminal write after every guard. */
+    @InternalKwasmApi
+    public fun enableIndexedAccess(stores: Boolean = false): Unit = inspectParked {
+        check(code.plannedBodies == 0)
+        code.indexedAccess = { module, index, body -> module.indexedAccess(index, body, stores) }
+    }
+
+    /** Fold high ordinals into the existing power-of-two page table. An identity miss still uses overflow. */
+    @InternalKwasmApi
+    public fun enableFoldedPlanPages(): Unit = inspectParked { code.foldPages() }
+
+    internal var sampler: RegionSampler? = null
+        private set
+
+    /** Unit cost with a step table traces source work. Without a table, trace actual tier transitions. */
+    @InternalKwasmApi
+    public fun enableRegionProfiling(module: Module, maxSites: Int = 16_384, maxTargets: Int = 8): Unit = inspectParked {
+        require(maxSites > 0 && maxTargets > 0 && config.fuelEnabled)
+        check(controller.signals.counters == null)
+        val stepped = meter.costs != null || config.listener === StepInterpreter
+        val rows = RegionCounters(module, stepped, maxSites, maxTargets)
+        controller.signals.counters = ExecutionCounters(false, rows)
+    }
+
+    @InternalKwasmApi
+    public fun regionProfile(): RegionProfile? = inspectParked { controller.signals.counters?.regions?.snapshot() }
+
+    @InternalKwasmApi
+    public fun enableRegionSampling(module: Module, maxSites: Int = 16_384): RegionSampler = inspectParked {
+        require(maxSites > 0)
+        check(sampler == null)
+        RegionSampler(module, maxSites).also { sampler = it }
+    }
+
+    @InternalKwasmApi
+    public fun regionSamples(): RegionSamples? = inspectParked { sampler?.snapshot() }
+
+    /** Enable before the first invocation. Per-access VM diagnostics are optional.
+     * Kernel traffic is counted at region boundaries. Neither enters a snapshot. */
+    @InternalKwasmApi
+    public fun enableProfiling(traceVectorMemory: Boolean = false): Unit = inspectParked {
+        check(code.plannedBodies == 0 && controller.signals.counters == null)
+        controller.signals.counters = ExecutionCounters(traceVectorMemory)
+    }
+
+    @InternalKwasmApi
+    public fun executionProfile(): ExecutionProfile? = inspectParked {
+        controller.signals.counters?.snapshot(code.registers)
+    }
+
+    /** Counts for this module's local function across instances. Overflow contributes only to totals. */
+    @InternalKwasmApi
+    public fun functionProfile(module: Module, index: Int): FunctionProfile? = inspectParked {
+        controller.signals.counters?.function(module, index)
+    }
+
+    /** Sparse host-side counts. The module digest prevents training one guest with another's indices. */
+    @InternalKwasmApi
+    public fun exportCompilationProfile(module: Module): String = inspectParked {
+        val counters = checkNotNull(controller.signals.counters) { "enable profiling before running the guest" }
+        buildString {
+            appendLine("kwasm-profile-1 " + module.encodedSha256().toHexString())
+            for (i in module.functions.indices) {
+                val index = i + module.importedFunctionCount
+                val sample = counters.function(module, index) ?: continue
+                appendLine("$index ${sample.entries} ${sample.backedges}")
+            }
+        }
+    }
+
+    /** Without [estimate] force every eligible site. Otherwise budget successful bindings against [cacheLimitBytes]. */
+    @InternalKwasmApi
+    public fun installVectorCompiler(
+        compiler: VectorCompiler,
+        estimate: TierEstimator? = null,
+        cacheLimitBytes: Int = 0,
+    ): Unit = inspectParked {
         val registers = code.registers
         check(registers.attempts == 0 && registers.vectorCompiler == null)
-        registers.vectorCompiler = compiler
+        registers.vectorCompiler = admit(estimate, cacheLimitBytes, compiler::compile)
+    }
+
+    /** Prefer a whole loop, falling back to an installed expression compiler or the VM.
+     * The estimate and binding budget follow [installVectorCompiler]. Use a separate [interrupt] per store. */
+    @InternalKwasmApi
+    public fun installVectorLoops(
+        compiler: VectorLoopCompiler = kotlinVectorLoops,
+        estimate: TierEstimator? = null,
+        cacheLimitBytes: Int = 0,
+        interrupt: VectorInterrupt? = null,
+    ): Unit = inspectParked {
+        val registers = code.registers
+        check(registers.attempts == 0 && registers.loopCompiler == null)
+        registers.loopCompiler = admit(estimate, cacheLimitBytes, compiler::compile)
+        controller.signals.interrupt = interrupt
+    }
+
+    private fun <S : VectorLoopSpec, K : Any> admit(
+        estimator: TierEstimator?, limit: Int, compile: (S) -> K?,
+    ): (GuestCallFrame, S) -> K? {
+        require(limit >= 0)
+        var available = limit
+        return { frame, spec ->
+            val estimate = estimator?.estimate(frame.instance.module, frame.functionIndex, spec)
+            val reason = estimate?.reject(available)
+            if (reason != null) {
+                controller.signals.counters?.reject(reason)
+                null
+            } else {
+                val kernel = compile(spec)
+                if (kernel == null) controller.signals.counters?.reject(Rejection.Unsupported)
+                else if (estimate != null) available -= estimate.cacheBytes
+                kernel
+            }
+        }
     }
 
     /** Entries after the resource guards, including direct calls, since store creation. */
@@ -231,6 +420,7 @@ public class Store(
             guest.state.pending?.let { trace.values(it.arguments()) }
         }
         guestExecution?.visitReferences(trace)
+        threadGroup?.visitReferences(trace)
         stack.visitReferences(trace)
         currentPendingImport?.let { trace.values(it.arguments()) }
     }
@@ -360,6 +550,7 @@ public class Store(
     }
 
     internal fun beginInvocation(callerJob: Job?, component: Boolean = false) {
+        check(component || threadGroup == null) { "a cooperative scheduler owns this store" }
         if (componentResume && !component) throw SnapshotStateException("resume the restored component first")
         if (poisoned) throw PoisonedStoreException()
         requireNotRunning()
@@ -407,6 +598,7 @@ public class Store(
     private fun endInvocation(status: StoreStatus) {
         meter.publish()
         takePendingImport()
+        atomicWait = null
         stack.clear()
         running = false
         clearInvocationCancellation()
@@ -422,6 +614,18 @@ public class Store(
         pendingImportOwner = null
         currentPendingImport = null
         return pending
+    }
+
+    internal fun beginAtomicWait() {
+        meter.publish()
+        statusState.value = StoreStatus.WaitingForAtomic
+    }
+
+    internal fun finishAtomicWait(result: Int) {
+        ensureInvocationActive()
+        stack.values.addLastI32(result)
+        atomicWait = null
+        statusState.value = StoreStatus.Running
     }
 
     internal fun enterHostImport(instance: Instance, pending: RuntimePendingImportSnapshot) {
@@ -513,6 +717,7 @@ public class Store(
             awaitCheckpoint(beforeInstruction = true, requiredFuel = cost)
         }
         check(controller.tryConsumeFuel(cost)) { "fuel became unavailable during guest execution" }
+        meter.countCustomStep()
     }
 
     internal suspend fun entryCheckpoint() {
@@ -673,8 +878,18 @@ public class Store(
         instance: Instance,
         hooks: HostSnapshotHooks?,
         beforeCopy: () -> Unit,
+        idleImage: Boolean = false,
         encode: (RuntimeStoreSnapshot, List<MemoryInstance>?) -> ByteArray,
-    ): ByteArray = withSnapshotCapture(instance, beforeCopy) {
+    ): ByteArray = withSnapshotCapture(instance, beforeCopy, idleImage) {
+        if (idleImage) {
+            require(hooks == null && !participants.hasState && instance.module.imports.isEmpty() && !config.fuelEnabled)
+            // beginInvocation renews the countdown. Only guest storage survives between static calls.
+            val state = RuntimeStoreSnapshot(
+                instance.captureRuntimeSnapshot(copyMemories = false), emptyList(), emptyList(), null,
+                fuel = fuel, instructionsUntilCheckpoint = config.checkpointInterval,
+            )
+            return@withSnapshotCapture encode(state, instance.memories)
+        }
         val direct = hooks == null && !participants.hasState &&
             instance.module.importedMemoryCount == 0
         val state = copySnapshotState(instance, copyMemories = !direct)
@@ -684,6 +899,7 @@ public class Store(
     private inline fun <T> withSnapshotCapture(
         instance: Instance,
         beforeCopy: () -> Unit,
+        idleImage: Boolean = false,
         capture: () -> T,
     ): T {
         requireOwned(instance)
@@ -693,9 +909,14 @@ public class Store(
             )
         }
         try {
+            if (threadGroup != null) throw SnapshotStateException("capture the entire guest thread group")
             if (componentGraph) throw SnapshotStateException("capture the entire component graph")
             val currentStatus = statusState.value
-            if (!currentStatus.acceptsSnapshotCapture) {
+            if (idleImage) {
+                if (currentStatus != StoreStatus.Idle || running || !job.isActive || storeCancellationPending ||
+                    hostCalls.busy || hasRestoredExecution || currentPendingImport != null || stack.frames.isNotEmpty()
+                ) throw SnapshotStateException("a static image requires an idle store")
+            } else if (!currentStatus.acceptsSnapshotCapture) {
                 throw SnapshotStateException(
                     "store status is $currentStatus; " +
                         "snapshot requires Paused, WaitingForFuel, or a parked host import",
@@ -735,6 +956,29 @@ public class Store(
             capturing = null
         }
     }
+
+    internal fun threadMembers(group: GuestThreads): List<Instance> {
+        check(group === threadGroup)
+        return ownedInstances.toList()
+    }
+
+    @InternalKwasmApi
+    public suspend fun <T> withThreadCapture(group: GuestThreads, capture: (ThreadCapture) -> T): T =
+        executionGate.withParkedExecution {
+            val members = threadMembers(group)
+            if (poisoned || storeCancellationPending || !job.isActive || members.isEmpty() || participants.hasState ||
+                currentPendingImport != null || capturing != null || hasRestoredExecution || hostCalls.busy ||
+                if (running) status.value != StoreStatus.Paused && status.value != StoreStatus.WaitingForFuel
+                else status.value != StoreStatus.Idle
+            ) throw SnapshotStateException("thread group is not at a portable boundary")
+            capturing = members.first()
+            try {
+                meter.publish()
+                capture(group.capture(members))
+            } finally {
+                capturing = null
+            }
+        }
 
     internal fun requireComponentGraph(instances: List<Instance>) {
         if (!componentGraph || instances != ownedInstances || participants.hasState) {
@@ -806,6 +1050,7 @@ public class Store(
         hooks: HostSnapshotHooks?,
         freshInstance: Boolean,
     ): Unit = storage.duringRestore {
+        if (threadGroup != null) throw SnapshotStateException("restore the entire guest thread group")
         if (componentGraph) throw SnapshotStateException("restore the entire component graph")
         requireOwned(instance)
         requireRestoreTarget()

@@ -5,6 +5,30 @@ package io.heapy.kwasm.wasi.components
 
 import io.heapy.kwasm.component.*
 
+internal interface SharedFileBindings {
+    fun descriptorAdvise(call: suspend (ComponentResource, Long, Long, String) -> ComponentVariant)
+    fun descriptorCreateDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant)
+    fun descriptorGetFlags(call: suspend (ComponentResource) -> ComponentVariant)
+    fun descriptorGetType(call: suspend (ComponentResource) -> ComponentVariant)
+    fun descriptorIsSameObject(call: suspend (ComponentResource, ComponentResource) -> Boolean)
+    fun descriptorLinkAt(call: suspend (ComponentResource, Set<String>, String, ComponentResource, String) -> ComponentVariant)
+    fun descriptorMetadataHash(call: suspend (ComponentResource) -> ComponentVariant)
+    fun descriptorMetadataHashAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant)
+    fun descriptorOpenAt(call: suspend (ComponentResource, Set<String>, String, Set<String>, Set<String>) -> ComponentVariant)
+    fun descriptorReadlinkAt(call: suspend (ComponentResource, String) -> ComponentVariant)
+    fun descriptorRemoveDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant)
+    fun descriptorRenameAt(call: suspend (ComponentResource, String, ComponentResource, String) -> ComponentVariant)
+    fun descriptorSetSize(call: suspend (ComponentResource, Long) -> ComponentVariant)
+    fun descriptorSetTimes(call: suspend (ComponentResource, ComponentVariant, ComponentVariant) -> ComponentVariant)
+    fun descriptorSetTimesAt(call: suspend (ComponentResource, Set<String>, String, ComponentVariant, ComponentVariant) -> ComponentVariant)
+    fun descriptorStat(call: suspend (ComponentResource) -> ComponentVariant)
+    fun descriptorStatAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant)
+    fun descriptorSymlinkAt(call: suspend (ComponentResource, String, String) -> ComponentVariant)
+    fun descriptorSync(call: suspend (ComponentResource) -> ComponentVariant)
+    fun descriptorSyncData(call: suspend (ComponentResource) -> ComponentVariant)
+    fun descriptorUnlinkFileAt(call: suspend (ComponentResource, String) -> ComponentVariant)
+}
+
 internal class P2CliEnvironment(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:cli/environment@0.2.12") {
     fun getArguments(call: suspend () -> List<String>) =
         bind("get-arguments", "()->list(string)") {
@@ -117,8 +141,8 @@ internal class P2FilesystemPreopens(bindings: WasiBindings) : InterfaceBindings(
         }
 }
 
-internal class P2FilesystemTypes(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:filesystem/types@0.2.12") {
-    fun descriptorAdvise(call: suspend (ComponentResource, Long, Long, String) -> ComponentVariant) =
+internal class P2FilesystemTypes(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:filesystem/types@0.2.12"), SharedFileBindings {
+    override fun descriptorAdvise(call: suspend (ComponentResource, Long, Long, String) -> ComponentVariant) =
         bind("[method]descriptor.advise", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),offset:u64,length:u64,advice:enum(normal,sequential,random,will-need,dont-need,no-reuse))->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as Long, args[2] as Long, args[3] as String)
         }
@@ -126,35 +150,35 @@ internal class P2FilesystemTypes(bindings: WasiBindings) : InterfaceBindings(bin
         bind("[method]descriptor.append-via-stream", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(own(wasi:io/streams@0.2.12#output-stream),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorCreateDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorCreateDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.create-directory-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),path:string)->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as String)
         }
-    fun descriptorGetFlags(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorGetFlags(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.get-flags", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(flags(read,write,file-integrity-sync,data-integrity-sync,requested-write-sync,mutate-directory),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorGetType(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorGetType(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.get-type", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(enum(unknown,block-device,character-device,directory,fifo,symbolic-link,regular-file,socket),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorIsSameObject(call: suspend (ComponentResource, ComponentResource) -> Boolean) =
+    override fun descriptorIsSameObject(call: suspend (ComponentResource, ComponentResource) -> Boolean) =
         bind("[method]descriptor.is-same-object", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),other:borrow(wasi:filesystem/types@0.2.12#descriptor))->bool") { args ->
             call(args[0] as ComponentResource, args[1] as ComponentResource)
         }
-    fun descriptorLinkAt(call: suspend (ComponentResource, Set<String>, String, ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorLinkAt(call: suspend (ComponentResource, Set<String>, String, ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.link-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),old-path-flags:flags(symlink-follow),old-path:string,new-descriptor:borrow(wasi:filesystem/types@0.2.12#descriptor),new-path:string)->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String, args[3] as ComponentResource, args[4] as String)
         }
-    fun descriptorMetadataHash(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorMetadataHash(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.metadata-hash", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(record(lower:u64,upper:u64),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorMetadataHashAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant) =
+    override fun descriptorMetadataHashAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant) =
         bind("[method]descriptor.metadata-hash-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),path-flags:flags(symlink-follow),path:string)->result(record(lower:u64,upper:u64),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String)
         }
-    fun descriptorOpenAt(call: suspend (ComponentResource, Set<String>, String, Set<String>, Set<String>) -> ComponentVariant) =
+    override fun descriptorOpenAt(call: suspend (ComponentResource, Set<String>, String, Set<String>, Set<String>) -> ComponentVariant) =
         bind("[method]descriptor.open-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),path-flags:flags(symlink-follow),path:string,open-flags:flags(create,directory,exclusive,truncate),flags:flags(read,write,file-integrity-sync,data-integrity-sync,requested-write-sync,mutate-directory))->result(own(wasi:filesystem/types@0.2.12#descriptor),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String, args[3] as Set<String>, args[4] as Set<String>)
         }
@@ -170,51 +194,51 @@ internal class P2FilesystemTypes(bindings: WasiBindings) : InterfaceBindings(bin
         bind("[method]descriptor.read-via-stream", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),offset:u64)->result(own(wasi:io/streams@0.2.12#input-stream),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as Long)
         }
-    fun descriptorReadlinkAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorReadlinkAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.readlink-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),path:string)->result(string,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as String)
         }
-    fun descriptorRemoveDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorRemoveDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.remove-directory-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),path:string)->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as String)
         }
-    fun descriptorRenameAt(call: suspend (ComponentResource, String, ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorRenameAt(call: suspend (ComponentResource, String, ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.rename-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),old-path:string,new-descriptor:borrow(wasi:filesystem/types@0.2.12#descriptor),new-path:string)->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as String, args[2] as ComponentResource, args[3] as String)
         }
-    fun descriptorSetSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+    override fun descriptorSetSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
         bind("[method]descriptor.set-size", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),size:u64)->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as Long)
         }
-    fun descriptorSetTimes(call: suspend (ComponentResource, ComponentVariant, ComponentVariant) -> ComponentVariant) =
+    override fun descriptorSetTimes(call: suspend (ComponentResource, ComponentVariant, ComponentVariant) -> ComponentVariant) =
         bind("[method]descriptor.set-times", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),data-access-timestamp:variant(no-change:_,now:_,timestamp:record(seconds:u64,nanoseconds:u32)),data-modification-timestamp:variant(no-change:_,now:_,timestamp:record(seconds:u64,nanoseconds:u32)))->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as ComponentVariant, args[2] as ComponentVariant)
         }
-    fun descriptorSetTimesAt(call: suspend (ComponentResource, Set<String>, String, ComponentVariant, ComponentVariant) -> ComponentVariant) =
+    override fun descriptorSetTimesAt(call: suspend (ComponentResource, Set<String>, String, ComponentVariant, ComponentVariant) -> ComponentVariant) =
         bind("[method]descriptor.set-times-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),path-flags:flags(symlink-follow),path:string,data-access-timestamp:variant(no-change:_,now:_,timestamp:record(seconds:u64,nanoseconds:u32)),data-modification-timestamp:variant(no-change:_,now:_,timestamp:record(seconds:u64,nanoseconds:u32)))->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String, args[3] as ComponentVariant, args[4] as ComponentVariant)
         }
-    fun descriptorStat(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorStat(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.stat", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(record(type:enum(unknown,block-device,character-device,directory,fifo,symbolic-link,regular-file,socket),link-count:u64,size:u64,data-access-timestamp:option(record(seconds:u64,nanoseconds:u32)),data-modification-timestamp:option(record(seconds:u64,nanoseconds:u32)),status-change-timestamp:option(record(seconds:u64,nanoseconds:u32))),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorStatAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant) =
+    override fun descriptorStatAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant) =
         bind("[method]descriptor.stat-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),path-flags:flags(symlink-follow),path:string)->result(record(type:enum(unknown,block-device,character-device,directory,fifo,symbolic-link,regular-file,socket),link-count:u64,size:u64,data-access-timestamp:option(record(seconds:u64,nanoseconds:u32)),data-modification-timestamp:option(record(seconds:u64,nanoseconds:u32)),status-change-timestamp:option(record(seconds:u64,nanoseconds:u32))),enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String)
         }
-    fun descriptorSymlinkAt(call: suspend (ComponentResource, String, String) -> ComponentVariant) =
+    override fun descriptorSymlinkAt(call: suspend (ComponentResource, String, String) -> ComponentVariant) =
         bind("[method]descriptor.symlink-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),old-path:string,new-path:string)->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as String, args[2] as String)
         }
-    fun descriptorSync(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorSync(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.sync", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorSyncData(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorSyncData(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.sync-data", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor))->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorUnlinkFileAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorUnlinkFileAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.unlink-file-at", "(self:borrow(wasi:filesystem/types@0.2.12#descriptor),path:string)->result(_,enum(access,would-block,already,bad-descriptor,busy,deadlock,quota,exist,file-too-large,illegal-byte-sequence,in-progress,interrupted,invalid,io,is-directory,loop,too-many-links,message-size,name-too-long,no-device,no-entry,no-lock,insufficient-memory,insufficient-space,not-directory,not-empty,not-recoverable,unsupported,no-tty,no-such-device,overflow,not-permitted,pipe,read-only,invalid-seek,text-file-busy,cross-device))") { args ->
             call(args[0] as ComponentResource, args[1] as String)
         }
@@ -571,6 +595,232 @@ internal class P2RandomRandom(bindings: WasiBindings) : InterfaceBindings(bindin
         }
 }
 
+internal class P2SocketsInstanceNetwork(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:sockets/instance-network@0.2.12") {
+    fun instanceNetwork(call: suspend () -> ComponentResource) =
+        bind("instance-network", "()->own(wasi:sockets/network@0.2.12#network)") {
+            call()
+        }
+}
+
+internal class P2SocketsIpNameLookup(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:sockets/ip-name-lookup@0.2.12") {
+    fun resolveAddressStreamResolveNextAddress(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]resolve-address-stream.resolve-next-address", "(self:borrow(wasi:sockets/ip-name-lookup@0.2.12#resolve-address-stream))->result(option(variant(ipv4:tuple(u8,u8,u8,u8),ipv6:tuple(u16,u16,u16,u16,u16,u16,u16,u16))),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun resolveAddressStreamSubscribe(call: suspend (ComponentResource) -> ComponentResource) =
+        bind("[method]resolve-address-stream.subscribe", "(self:borrow(wasi:sockets/ip-name-lookup@0.2.12#resolve-address-stream))->own(wasi:io/poll@0.2.12#pollable)") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun resolveAddresses(call: suspend (ComponentResource, String) -> ComponentVariant) =
+        bind("resolve-addresses", "(network:borrow(wasi:sockets/network@0.2.12#network),name:string)->result(own(wasi:sockets/ip-name-lookup@0.2.12#resolve-address-stream),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as String)
+        }
+}
+
+internal class P2SocketsTcp(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:sockets/tcp@0.2.12") {
+    fun tcpSocketAccept(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.accept", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(tuple(own(wasi:sockets/tcp@0.2.12#tcp-socket),own(wasi:io/streams@0.2.12#input-stream),own(wasi:io/streams@0.2.12#output-stream)),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketAddressFamily(call: suspend (ComponentResource) -> String) =
+        bind("[method]tcp-socket.address-family", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->enum(ipv4,ipv6)") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketFinishBind(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.finish-bind", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketFinishConnect(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.finish-connect", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(tuple(own(wasi:io/streams@0.2.12#input-stream),own(wasi:io/streams@0.2.12#output-stream)),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketFinishListen(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.finish-listen", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketHopLimit(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.hop-limit", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(u8,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketIsListening(call: suspend (ComponentResource) -> Boolean) =
+        bind("[method]tcp-socket.is-listening", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->bool") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketKeepAliveCount(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.keep-alive-count", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(u32,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketKeepAliveEnabled(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.keep-alive-enabled", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(bool,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketKeepAliveIdleTime(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.keep-alive-idle-time", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(u64,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketKeepAliveInterval(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.keep-alive-interval", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(u64,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketLocalAddress(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.local-address", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketReceiveBufferSize(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.receive-buffer-size", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(u64,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketRemoteAddress(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.remote-address", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketSendBufferSize(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.send-buffer-size", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(u64,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketSetHopLimit(call: suspend (ComponentResource, Int) -> ComponentVariant) =
+        bind("[method]tcp-socket.set-hop-limit", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),value:u8)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Int)
+        }
+    fun tcpSocketSetKeepAliveCount(call: suspend (ComponentResource, Int) -> ComponentVariant) =
+        bind("[method]tcp-socket.set-keep-alive-count", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),value:u32)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Int)
+        }
+    fun tcpSocketSetKeepAliveEnabled(call: suspend (ComponentResource, Boolean) -> ComponentVariant) =
+        bind("[method]tcp-socket.set-keep-alive-enabled", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),value:bool)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Boolean)
+        }
+    fun tcpSocketSetKeepAliveIdleTime(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+        bind("[method]tcp-socket.set-keep-alive-idle-time", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),value:u64)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Long)
+        }
+    fun tcpSocketSetKeepAliveInterval(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+        bind("[method]tcp-socket.set-keep-alive-interval", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),value:u64)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Long)
+        }
+    fun tcpSocketSetListenBacklogSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+        bind("[method]tcp-socket.set-listen-backlog-size", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),value:u64)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Long)
+        }
+    fun tcpSocketSetReceiveBufferSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+        bind("[method]tcp-socket.set-receive-buffer-size", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),value:u64)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Long)
+        }
+    fun tcpSocketSetSendBufferSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+        bind("[method]tcp-socket.set-send-buffer-size", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),value:u64)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Long)
+        }
+    fun tcpSocketShutdown(call: suspend (ComponentResource, String) -> ComponentVariant) =
+        bind("[method]tcp-socket.shutdown", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),shutdown-type:enum(receive,send,both))->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as String)
+        }
+    fun tcpSocketStartBind(call: suspend (ComponentResource, ComponentResource, ComponentVariant) -> ComponentVariant) =
+        bind("[method]tcp-socket.start-bind", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),network:borrow(wasi:sockets/network@0.2.12#network),local-address:variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)))->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as ComponentResource, args[2] as ComponentVariant)
+        }
+    fun tcpSocketStartConnect(call: suspend (ComponentResource, ComponentResource, ComponentVariant) -> ComponentVariant) =
+        bind("[method]tcp-socket.start-connect", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket),network:borrow(wasi:sockets/network@0.2.12#network),remote-address:variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)))->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as ComponentResource, args[2] as ComponentVariant)
+        }
+    fun tcpSocketStartListen(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]tcp-socket.start-listen", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun tcpSocketSubscribe(call: suspend (ComponentResource) -> ComponentResource) =
+        bind("[method]tcp-socket.subscribe", "(self:borrow(wasi:sockets/tcp@0.2.12#tcp-socket))->own(wasi:io/poll@0.2.12#pollable)") { args ->
+            call(args[0] as ComponentResource)
+        }
+}
+
+internal class P2SocketsTcpCreateSocket(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:sockets/tcp-create-socket@0.2.12") {
+    fun createTcpSocket(call: suspend (String) -> ComponentVariant) =
+        bind("create-tcp-socket", "(address-family:enum(ipv4,ipv6))->result(own(wasi:sockets/tcp@0.2.12#tcp-socket),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as String)
+        }
+}
+
+internal class P2SocketsUdp(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:sockets/udp@0.2.12") {
+    fun incomingDatagramStreamReceive(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+        bind("[method]incoming-datagram-stream.receive", "(self:borrow(wasi:sockets/udp@0.2.12#incoming-datagram-stream),max-results:u64)->result(list(record(data:list(u8),remote-address:variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)))),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Long)
+        }
+    fun incomingDatagramStreamSubscribe(call: suspend (ComponentResource) -> ComponentResource) =
+        bind("[method]incoming-datagram-stream.subscribe", "(self:borrow(wasi:sockets/udp@0.2.12#incoming-datagram-stream))->own(wasi:io/poll@0.2.12#pollable)") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun outgoingDatagramStreamCheckSend(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]outgoing-datagram-stream.check-send", "(self:borrow(wasi:sockets/udp@0.2.12#outgoing-datagram-stream))->result(u64,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun outgoingDatagramStreamSend(call: suspend (ComponentResource, List<ComponentRecord>) -> ComponentVariant) =
+        bind("[method]outgoing-datagram-stream.send", "(self:borrow(wasi:sockets/udp@0.2.12#outgoing-datagram-stream),datagrams:list(record(data:list(u8),remote-address:option(variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32))))))->result(u64,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as List<ComponentRecord>)
+        }
+    fun outgoingDatagramStreamSubscribe(call: suspend (ComponentResource) -> ComponentResource) =
+        bind("[method]outgoing-datagram-stream.subscribe", "(self:borrow(wasi:sockets/udp@0.2.12#outgoing-datagram-stream))->own(wasi:io/poll@0.2.12#pollable)") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun udpSocketAddressFamily(call: suspend (ComponentResource) -> String) =
+        bind("[method]udp-socket.address-family", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket))->enum(ipv4,ipv6)") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun udpSocketFinishBind(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]udp-socket.finish-bind", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket))->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun udpSocketLocalAddress(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]udp-socket.local-address", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket))->result(variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun udpSocketReceiveBufferSize(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]udp-socket.receive-buffer-size", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket))->result(u64,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun udpSocketRemoteAddress(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]udp-socket.remote-address", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket))->result(variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun udpSocketSendBufferSize(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]udp-socket.send-buffer-size", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket))->result(u64,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun udpSocketSetReceiveBufferSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+        bind("[method]udp-socket.set-receive-buffer-size", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket),value:u64)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Long)
+        }
+    fun udpSocketSetSendBufferSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+        bind("[method]udp-socket.set-send-buffer-size", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket),value:u64)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Long)
+        }
+    fun udpSocketSetUnicastHopLimit(call: suspend (ComponentResource, Int) -> ComponentVariant) =
+        bind("[method]udp-socket.set-unicast-hop-limit", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket),value:u8)->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as Int)
+        }
+    fun udpSocketStartBind(call: suspend (ComponentResource, ComponentResource, ComponentVariant) -> ComponentVariant) =
+        bind("[method]udp-socket.start-bind", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket),network:borrow(wasi:sockets/network@0.2.12#network),local-address:variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)))->result(_,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as ComponentResource, args[2] as ComponentVariant)
+        }
+    fun udpSocketStream(call: suspend (ComponentResource, ComponentVariant) -> ComponentVariant) =
+        bind("[method]udp-socket.stream", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket),remote-address:option(variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32))))->result(tuple(own(wasi:sockets/udp@0.2.12#incoming-datagram-stream),own(wasi:sockets/udp@0.2.12#outgoing-datagram-stream)),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource, args[1] as ComponentVariant)
+        }
+    fun udpSocketSubscribe(call: suspend (ComponentResource) -> ComponentResource) =
+        bind("[method]udp-socket.subscribe", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket))->own(wasi:io/poll@0.2.12#pollable)") { args ->
+            call(args[0] as ComponentResource)
+        }
+    fun udpSocketUnicastHopLimit(call: suspend (ComponentResource) -> ComponentVariant) =
+        bind("[method]udp-socket.unicast-hop-limit", "(self:borrow(wasi:sockets/udp@0.2.12#udp-socket))->result(u8,enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as ComponentResource)
+        }
+}
+
+internal class P2SocketsUdpCreateSocket(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:sockets/udp-create-socket@0.2.12") {
+    fun createUdpSocket(call: suspend (String) -> ComponentVariant) =
+        bind("create-udp-socket", "(address-family:enum(ipv4,ipv6))->result(own(wasi:sockets/udp@0.2.12#udp-socket),enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure))") { args ->
+            call(args[0] as String)
+        }
+}
+
 internal fun WasiBindings.p2Types() {
     type("wasi:cli/stderr@0.2.12", "output-stream", "wasi:io/streams@0.2.12#output-stream")
     type("wasi:cli/stdin@0.2.12", "input-stream", "wasi:io/streams@0.2.12#input-stream")
@@ -645,4 +895,47 @@ internal fun WasiBindings.p2Types() {
     type("wasi:io/streams@0.2.12", "output-stream", "wasi:io/streams@0.2.12#output-stream")
     type("wasi:io/streams@0.2.12", "pollable", "wasi:io/poll@0.2.12#pollable")
     type("wasi:io/streams@0.2.12", "stream-error", "variant(last-operation-failed:own(wasi:io/error@0.2.12#error),closed:_)")
+    type("wasi:sockets/instance-network@0.2.12", "network", "wasi:sockets/network@0.2.12#network")
+    type("wasi:sockets/ip-name-lookup@0.2.12", "error-code", "enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure)")
+    type("wasi:sockets/ip-name-lookup@0.2.12", "ip-address", "variant(ipv4:tuple(u8,u8,u8,u8),ipv6:tuple(u16,u16,u16,u16,u16,u16,u16,u16))")
+    type("wasi:sockets/ip-name-lookup@0.2.12", "network", "wasi:sockets/network@0.2.12#network")
+    type("wasi:sockets/ip-name-lookup@0.2.12", "pollable", "wasi:io/poll@0.2.12#pollable")
+    type("wasi:sockets/ip-name-lookup@0.2.12", "resolve-address-stream", "wasi:sockets/ip-name-lookup@0.2.12#resolve-address-stream")
+    type("wasi:sockets/network@0.2.12", "error-code", "enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure)")
+    type("wasi:sockets/network@0.2.12", "ip-address", "variant(ipv4:tuple(u8,u8,u8,u8),ipv6:tuple(u16,u16,u16,u16,u16,u16,u16,u16))")
+    type("wasi:sockets/network@0.2.12", "ip-address-family", "enum(ipv4,ipv6)")
+    type("wasi:sockets/network@0.2.12", "ip-socket-address", "variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32))")
+    type("wasi:sockets/network@0.2.12", "ipv4-address", "tuple(u8,u8,u8,u8)")
+    type("wasi:sockets/network@0.2.12", "ipv4-socket-address", "record(port:u16,address:tuple(u8,u8,u8,u8))")
+    type("wasi:sockets/network@0.2.12", "ipv6-address", "tuple(u16,u16,u16,u16,u16,u16,u16,u16)")
+    type("wasi:sockets/network@0.2.12", "ipv6-socket-address", "record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)")
+    type("wasi:sockets/network@0.2.12", "network", "wasi:sockets/network@0.2.12#network")
+    type("wasi:sockets/tcp@0.2.12", "duration", "u64")
+    type("wasi:sockets/tcp@0.2.12", "error-code", "enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure)")
+    type("wasi:sockets/tcp@0.2.12", "input-stream", "wasi:io/streams@0.2.12#input-stream")
+    type("wasi:sockets/tcp@0.2.12", "ip-address-family", "enum(ipv4,ipv6)")
+    type("wasi:sockets/tcp@0.2.12", "ip-socket-address", "variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32))")
+    type("wasi:sockets/tcp@0.2.12", "network", "wasi:sockets/network@0.2.12#network")
+    type("wasi:sockets/tcp@0.2.12", "output-stream", "wasi:io/streams@0.2.12#output-stream")
+    type("wasi:sockets/tcp@0.2.12", "pollable", "wasi:io/poll@0.2.12#pollable")
+    type("wasi:sockets/tcp@0.2.12", "shutdown-type", "enum(receive,send,both)")
+    type("wasi:sockets/tcp@0.2.12", "tcp-socket", "wasi:sockets/tcp@0.2.12#tcp-socket")
+    type("wasi:sockets/tcp-create-socket@0.2.12", "error-code", "enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure)")
+    type("wasi:sockets/tcp-create-socket@0.2.12", "ip-address-family", "enum(ipv4,ipv6)")
+    type("wasi:sockets/tcp-create-socket@0.2.12", "network", "wasi:sockets/network@0.2.12#network")
+    type("wasi:sockets/tcp-create-socket@0.2.12", "tcp-socket", "wasi:sockets/tcp@0.2.12#tcp-socket")
+    type("wasi:sockets/udp@0.2.12", "error-code", "enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure)")
+    type("wasi:sockets/udp@0.2.12", "incoming-datagram", "record(data:list(u8),remote-address:variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32)))")
+    type("wasi:sockets/udp@0.2.12", "incoming-datagram-stream", "wasi:sockets/udp@0.2.12#incoming-datagram-stream")
+    type("wasi:sockets/udp@0.2.12", "ip-address-family", "enum(ipv4,ipv6)")
+    type("wasi:sockets/udp@0.2.12", "ip-socket-address", "variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32))")
+    type("wasi:sockets/udp@0.2.12", "network", "wasi:sockets/network@0.2.12#network")
+    type("wasi:sockets/udp@0.2.12", "outgoing-datagram", "record(data:list(u8),remote-address:option(variant(ipv4:record(port:u16,address:tuple(u8,u8,u8,u8)),ipv6:record(port:u16,flow-info:u32,address:tuple(u16,u16,u16,u16,u16,u16,u16,u16),scope-id:u32))))")
+    type("wasi:sockets/udp@0.2.12", "outgoing-datagram-stream", "wasi:sockets/udp@0.2.12#outgoing-datagram-stream")
+    type("wasi:sockets/udp@0.2.12", "pollable", "wasi:io/poll@0.2.12#pollable")
+    type("wasi:sockets/udp@0.2.12", "udp-socket", "wasi:sockets/udp@0.2.12#udp-socket")
+    type("wasi:sockets/udp-create-socket@0.2.12", "error-code", "enum(unknown,access-denied,not-supported,invalid-argument,out-of-memory,timeout,concurrency-conflict,not-in-progress,would-block,invalid-state,new-socket-limit,address-not-bindable,address-in-use,remote-unreachable,connection-refused,connection-reset,connection-aborted,datagram-too-large,name-unresolvable,temporary-resolver-failure,permanent-resolver-failure)")
+    type("wasi:sockets/udp-create-socket@0.2.12", "ip-address-family", "enum(ipv4,ipv6)")
+    type("wasi:sockets/udp-create-socket@0.2.12", "network", "wasi:sockets/network@0.2.12#network")
+    type("wasi:sockets/udp-create-socket@0.2.12", "udp-socket", "wasi:sockets/udp@0.2.12#udp-socket")
 }

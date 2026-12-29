@@ -37,6 +37,10 @@ internal suspend fun checkFilesystem(directory: WasiDirectory) {
     (input[0] as ComponentStream).consume(2) { content.addAll(it) }
     assertEquals("xcdef!", content.bytes().decodeToString())
     assertEquals(ok(), (input[1] as ComponentFuture).await())
+    assertEquals(ok(), perform("symlink-at", d, "data", "ref"))
+    assertEquals(ok("data"), perform("readlink-at", d, "ref"))
+    assertEquals(ok(), perform("unlink-file-at", d, "ref"))
+    assertEquals(err(ComponentVariant("no-entry")), perform("readlink-at", d, "ref"))
     assertEquals(ok(), perform("rename-at", d, "data", d, "renamed"))
     assertEquals(ok(), perform("unlink-file-at", d, "renamed"))
     d.drop()

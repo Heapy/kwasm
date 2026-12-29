@@ -1,0 +1,15 @@
+host,case,policy,iterations,unit,calls,processes,probes,lost,median,minimum,maximum,liveGuestBytes
+jvm,coremark,vm,0,bytes,1,2,10,0,14472.0,14472.0,14472.0,0
+jvm,coremark,folded,0,bytes,1,2,10,0,14472.0,14472.0,14472.0,0
+jvm,coremark,fixed-aot,0,bytes,1,2,10,0,14472.0,14472.0,14472.0,0
+jvm,coremark,fixed-class,0,bytes,1,2,10,0,14472.0,14472.0,14472.0,0
+jvm,kotlin,vm,0,bytes,1,2,10,0,792296.0,792296.0,792296.0,386846
+jvm,kotlin,folded,0,bytes,1,2,10,0,792296.0,792296.0,792296.0,386846
+jvm,kotlin,fixed-aot,0,bytes,1,2,10,0,792296.0,792296.0,792296.0,386846
+jvm,kotlin,fixed-class,0,bytes,1,2,10,0,792296.0,792296.0,792296.0,386846
+native,coremark,vm,0,objects,1,2,10,0,29889.0,29889.0,29889.0,0
+native,coremark,folded,0,objects,1,2,10,0,29889.0,29889.0,29889.0,0
+native,coremark,fixed-aot,0,objects,1,2,10,0,29889.0,29889.0,29889.0,0
+native,kotlin,vm,0,objects,1,2,10,0,100696.0,100696.0,100696.0,386846
+native,kotlin,folded,0,objects,1,2,10,0,100696.0,100696.0,100696.0,386846
+native,kotlin,fixed-aot,0,objects,1,2,10,0,116146.0,116146.0,116146.0,386846

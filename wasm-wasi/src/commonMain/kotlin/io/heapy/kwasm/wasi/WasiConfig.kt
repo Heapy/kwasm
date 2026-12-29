@@ -54,6 +54,8 @@ public data class WasiConfig(
     public val clock: WasiClock = SystemWasiClock(),
     public val random: WasiRandom = SystemWasiRandom,
     public val limits: WasiLimits = WasiLimits(),
+    /** Transferred to this process at fd 3 + preopens.size and up, in order. */
+    public val sockets: List<WasiSocketGrant> = emptyList(),
 ) {
     init {
         arguments.forEach { require('\u0000' !in it) { "arguments must not contain NUL" } }

@@ -53,9 +53,19 @@ The [conformance report](wasm-tck/CORE-3.0.md) maps rules to implementation and 
 | Branch hinting | **MUST (parse & ignore)** | Hints carry no semantics for an interpreter | <https://github.com/WebAssembly/branch-hinting> |
 | Memory64 and Table64 (`i64` address type) | **MUST** | Use the selected index width for validation, imports and execution. Runtime allocation limits apply independently. | Core spec |
 | Relaxed SIMD | **MUST** | All 20 operations use the deterministic profile from entry through restore, with every implementation choice set to zero. | [Core numerics](https://webassembly.github.io/spec/core/exec/numerics.html#relaxed-operations) |
-| Threads / shared memory / atomics | **Deferred** | Interacts with KMP memory model; revisit post-1.0 | <https://github.com/WebAssembly/threads>, <https://github.com/WebAssembly/shared-everything-threads> |
-| Stack switching | **Out of scope** | The Runtime's own suspension mechanism covers the host-side use cases; guest-visible stack switching is not exposed | <https://github.com/WebAssembly/stack-switching> |
+| Threads / shared memory / atomics | **Opt-in extension** | [Single-executor model](README.md#cooperative-core-threads), shared linear memory and the full atomic opcode set. Host-defined thread creation. | <https://github.com/WebAssembly/threads> |
+| Stack switching | **Opt-in extension** | `ModuleFeatures(stackSwitching = true)` enables one-shot guest continuations, handlers, symmetric switch and exception injection. A suspension without a matching prompt escapes as `UnhandledWasmSuspension`. | [Proposal](https://github.com/WebAssembly/stack-switching/blob/f0b43efd4952e6520592e4d601f2c271ea6cd659/proposals/stack-switching/Explainer.md) |
+| Custom descriptors | **Opt-in extension** | `ModuleFeatures(customDescriptors = true)` enables exact reference types and imports, described structs and identity-based casts. Descriptor slots are strong WasmGC edges. No JavaScript prototype operations. | [Proposal](https://github.com/WebAssembly/custom-descriptors/blob/99291ab1628bac3eace36e086744b5ec0c9ebedf/proposals/custom-descriptors/Overview.md) |
 | Custom `name` section | **SHOULD** | Lazy, read-only module, function, local, label, type, table, memory, global, element, data, field and tag names. Malformed payloads are ignored. | [Core appendix](https://webassembly.github.io/spec/core/appendix/custom.html), [extended names](https://github.com/WebAssembly/extended-name-section/blob/main/proposals/extended-name-section/Overview.md) |
+| Compact Import Section | **Opt-in extension** | `ModuleFeatures(compactImports = true)` expands both group encodings in declaration order. `maxImports` counts individual bindings. | [Proposal](https://github.com/WebAssembly/compact-import-section/blob/c968af8596355ad5ba4f78a1d2b291bd136ca249/proposals/compact-import-section/Overview.md) |
+| Custom Page Sizes | **Opt-in extension** | `ModuleFeatures(customPageSizes = true)` accepts 1 and 65,536 bytes per page. Imports require equal page sizes. | [Proposal](https://github.com/WebAssembly/custom-page-sizes/blob/61c873a1860acad2772539164f284cc5110f1b1b/proposals/custom-page-sizes/Overview.md) |
+| Relaxed Dead Code Validation | **Opt-in extension** | `relaxedDeadCodeValidation` changes stack operations after unconditional transfers in the current lexical frame. Structural and immediate checks still apply. | [Proposal](https://github.com/WebAssembly/relaxed-dead-code-validation/blob/829ad94dad4c98d94bc2bb6207739d11973ff373/proposals/relaxed-dead-code-validation/Overview.md) |
+| Numeric WAT data | **Opt-in extension** | `WatComposer.compose(text, numericData = true)` writes little-endian scalar and SIMD values. Only text composition changes. | [Proposal](https://github.com/WebAssembly/wat-numeric-values/blob/6af2f33d2860390345e31580908cb4670730600e/proposals/wat-numeric-values/Overview.md) |
+| Binary16 | **Experimental subset** | `halfPrecision` enables scalar memory conversions and 33 vector operations. [Rounding and omitted conversions](benchmarks/proposals/README.md#binary16). | [Proposal](https://github.com/WebAssembly/fp16/blob/c29bdf39fc848b4f6f3eeb42e4be8c027f7f0d8a/proposals/half-precision/Overview.md) |
+| Rounding variants | **Opt-in extension** | `roundingVariants` selects direction per instruction. No host environment changes. | [Proposal](https://github.com/WebAssembly/rounding-mode-control/blob/b07cb1c1f2d45991b6c8429d814790abad899245/proposals/rounding-mode-control/Overview.md) |
+| Multibyte array access | **Opt-in extension** | `multibyteArrayAccess` enables scalar and SIMD operations at byte offsets into numeric GC arrays. Stores require mutable elements. | [Proposal](https://github.com/WebAssembly/multibyte-array-access/blob/22b0619456da04c53a18620f6d0b4f6e202b0767/proposals/multibyte-array-access/Overview.md) |
+| Acquire-release atomics | **Opt-in extension** | `threads` and `acquireReleaseAtomics` preserve explicit orders. The cooperative executor serializes all memory operations. | [Proposal](https://github.com/WebAssembly/acquire-release-atomics/blob/c232051c97a5fd463698fcfe82fb63ba6eed0eb0/proposals/acquire-release-atomics/Overview.md) |
+| Compilation hints | **Ignored** | Custom sections are retained. Only the [offline generator study](benchmarks/proposals/README.md#compilation-priorities) decodes priorities. | [Proposal](https://github.com/WebAssembly/compilation-hints/blob/89e67030f433ac3faa38b7347721c2e333395ed0/proposals/compilation-hints/Overview.md) |
 | Wide Arithmetic | **Opt-in extension** | Pass `features = ModuleFeatures(wideArithmetic = true)` to `Module.decode` or `ModuleValidator.validate`. Four operations at `0xfc 19–22` return low and high `i64` words in that order. | [Proposal](https://github.com/WebAssembly/wide-arithmetic/blob/main/proposals/wide-arithmetic/Overview.md) |
 | Component Model / WIT | **Experimental** | [Component hosting](wasm-wasi-components/README.md) covers the Canonical ABI and versioned WASI interfaces. See §5.7 for independent Kotlin bindgen. | <https://github.com/WebAssembly/component-model> |
 
@@ -66,7 +76,7 @@ The [conformance report](wasm-tck/CORE-3.0.md) maps rules to implementation and 
 ### 3.3 Non-goals (v1)
 
 - Browser-engine delegation on JS targets (MAY come later as an internal backend, but feature parity — snapshots, fuel — requires the pure interpreter anyway).
-- Parallel Wasm threads, shared memory and Preview 1 socket imports.
+- Parallel Wasm threads and Shared-Everything Threads.
 - Being a general-purpose sandbox for hostile *host* code — the trust model is: host trusted, guest untrusted.
 
 ## 4. Architecture
@@ -104,7 +114,7 @@ Host adapters own external resource lifetimes and replay contracts.
 
 ### 5.1 Decoding `[DEC]`
 
-`[DEC-1]` The decoder MUST accept the full Wasm 3.0 binary grammar, including sections and opcodes of deferred features (atomics), so that unsupported constructs produce precise *validation* diagnostics rather than parse errors.
+`[DEC-1]` The decoder MUST accept the full Wasm 3.0 binary grammar, including the grammars of opt-in extensions, so that unsupported constructs produce precise *validation* diagnostics rather than parse errors.
 
 `[DEC-2]` Malformed-module handling MUST match the spec's `assert_malformed` corpus: every malformed input in the test suite is rejected at decode time with a position-carrying error. Decoding MUST be total — no exceptions other than the documented error type escape, no unbounded allocation driven by declared (unverified) sizes: section size fields are treated as claims, capped against actual input length.
 
@@ -114,7 +124,7 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[VAL-1]` Validation MUST implement the type system of the core spec (including GC subtyping and the `exnref` typing rules) and MUST be a separate, pure phase: a `Module` object existing implies validation succeeded.
 
-`[VAL-2]` Enforce [structural ceilings](wasm-core/src/io/heapy/kwasm/binary/Validator.kt) independently of [store budgets](wasm-core/src/wasm/core/StoreConfig.kt). The Core bounds are 2¹⁶ and 2⁴⁸ memory pages for i32 and i64. Tables admit 2³² − 1 and 2⁶⁴ − 1 elements respectively. A declaration exceeding a Core bound is invalid. A stricter local validation ceiling raises `LimitExceeded`. See [runtime allocation limits](README.md#store-limits-and-lifecycle).
+`[VAL-2]` Enforce [structural ceilings](wasm-core/src/io/heapy/kwasm/binary/Validator.kt) independently of [store budgets](wasm-core/src/wasm/core/StoreConfig.kt). At 64 KiB per page the bounds are 2¹⁶ and 2⁴⁸ pages for i32 and i64. At one byte per page they are 2³² − 1 and 2⁶⁴ − 1. Tables admit 2³² − 1 and 2⁶⁴ − 1 elements respectively. A declaration exceeding a Core bound is invalid. A stricter local validation ceiling raises `LimitExceeded`. See [runtime allocation limits](README.md#store-limits-and-lifecycle).
 
 `[VAL-3]` `assert_invalid` corpus green (see §8.1).
 
@@ -138,9 +148,9 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[EXEC-9]` `StoreConfig.canonicalizeNaNs` selects canonical NaNs for arithmetic operations that permit a choice. It defaults to `false`. The portable snapshot codec requires `true`. Vector arithmetic uses the lane type specified by the opcode. Scalar and vector constants, copies, selections, reinterpretations, sign operations, host transfers and snapshots preserve payload bits.
 
-`[EXEC-10]` A finite `ExecutionLimits.maxGcHeapBytes` MUST bound the reachable guest arrays, structs and exceptions across the store using the [portable charge model](README.md#wasmgc-memory-and-reference-lifetime). Aliases and cycles count once. Allocation beyond this limit traps with `GC_HEAP_EXHAUSTED`. Embedders can inspect live and cumulative allocations while execution is idle or parked.
+`[EXEC-10]` A finite `ExecutionLimits.maxGcHeapBytes` MUST bound the reachable guest arrays, structs, exceptions and continuations across the store using the [portable charge model](README.md#wasmgc-memory-and-reference-lifetime). Aliases and cycles count once. Allocation beyond this limit traps with `GC_HEAP_EXHAUSTED`. Embedders can inspect live and cumulative allocations while execution is idle or parked.
 
-`[EXEC-11]` [Store storage limits](README.md#store-limits-and-lifecycle) apply to the sum of distinct memory pages and live table elements, including imports. A memory or table belongs to at most one store. Refused growth returns `-1` without modifying storage. Restore MUST validate projected usage before committing host state.
+`[EXEC-11]` [Store storage limits](README.md#store-limits-and-lifecycle) apply to logical bytes of distinct memories and live table elements, including imports. A memory or table belongs to at most one store. Refused growth returns `-1` without modifying storage. Restore MUST validate projected usage before committing host state.
 
 `[EXEC-12]` All execution tiers MUST obey the [common IR and state publication contract](wasm-core/EXECUTION.md). Optimizations MUST preserve source PCs, trap ordering, stack limits, fuel and checkpoint semantics. An optional compiler MAY specialize [guarded regions](wasm-core/EXECUTION.md#optional-vector-kernels). Execution and recovery MUST remain available without host code generation.
 
@@ -162,13 +172,15 @@ Host adapters own external resource lifetimes and replay contracts.
 
 `[SNAP-2]` Capture the instance storage, reachable guest heap, frames, value stack, pending import and optional host return protocol. A portable adapter supplies its return state during dispatch and exclusively owns resumption. Reject capture during adapter setup or cleanup. Host objects behind `externref` and open WASI resources require portable keys supplied through snapshot hooks.
 
-`[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 5 records store-wide storage limits and requires identical alias groups for imported memories, tables, globals and tags. It uses little-endian sections, ordered runs of memory pages when the sparse-memory flag is set, and numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
+`[SNAP-3]` The header contains magic, format version, runtime version, feature flags, and the SHA-256 of the exact module bytes. Restore MUST reject mismatched versions, module hash and execution limits. Format 6 records store-wide limits in bytes and table elements and requires identical alias groups for imported memories, tables, globals and tags. It uses little-endian sections, ordered 64 KiB blocks with a shortened raw tail for sparse memory, and numeric array payloads at the width specified by the verified module. A fresh restore installs captured state without rerunning guest initializers.
 
 `[SNAP-4]` For one runtime revision, preserve observable execution across targets with `canonicalizeNaNs=true`, the deterministic Relaxed SIMD profile, matching limits and deterministic imports. The [transfer tests](wasm-tck/README.md#pinned-scheduled-conformance-gate) require identical bytes at corresponding stops and successful continuation on another architecture. Never serialize host addresses, compiled code or register scratch.
 
 `[SNAP-5]` Integrity/confidentiality of snapshot bytes (signing, encryption) is the embedder's responsibility and out of scope; the format MUST however be safe to *decode* against hostile input (fuzzed, §8.4) — restore of malicious bytes may fail but must not corrupt the host.
 
 `[SNAP-6]` Performance target (SHOULD): snapshot encode throughput ≥ 1 GiB/s of linear memory on desktop-class hardware; memory overhead ≤ 1× captured state (streaming encode).
+
+`[SNAP-7]` Capture a stopped cooperative thread group or component as one graph. Preserve aliases across storage, suspended stacks and completed results. Each reachable guest object MUST count once against the graph budget. Resolve type indices in the allocating instance and tags by identity in the restored bindings. A detached continuation MUST preserve the executing instance of each saved function, even if a different graph member bound the arguments. Validate each frame in that module and check results across each call boundary. Reject heap and frame owners outside the graph.
 
 ### 5.6 WASI `[WASI]`
 
@@ -178,7 +190,7 @@ Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capa
 
 `[WASI-1]` MUST implement: `args_get`, `args_sizes_get`, `environ_get`, `environ_sizes_get`, `clock_res_get`, `clock_time_get`, `fd_close`, `fd_fdstat_get`, `fd_prestat_get`, `fd_prestat_dir_name`, `fd_read`, `fd_seek`, `fd_write`, `path_open`, `proc_exit`, `random_get`, `sched_yield` — the set sufficient for Kotlin/Wasm `wasm-wasi`, Rust `wasm32-wasip1`, and TinyGo hello-world class programs.
 
-`[WASI-2]` SHOULD implement the remaining filesystem family (`fd_*`, `path_*`, `fd_readdir`, `poll_oneoff` for clock subscriptions). `sock_*` and `proc_raise` are MAY/never.
+`[WASI-2]` The Preview 1 linker MUST bind all 46 imports, including the remaining filesystem operations, clock and descriptor polling, and `sock_*`. Socket operations require explicitly granted descriptors. `proc_raise` applies guest process actions only. See [Preview 1](wasm-wasi/README.md) for unsupported actions and snapshot limits.
 
 `[WASI-3]` Blocking-capable calls (`fd_read` on host streams, `poll_oneoff`) MUST be implemented as `suspend` host functions — WASI I/O parks coroutines, not threads.
 
@@ -193,6 +205,8 @@ Spec: <https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/docs.md>. Capa
 `[WASI-7]` Preserve the direct Preview 1 path independently of the [component host](wasm-wasi-components/README.md). Check the [pinned manifests](wasm-tck/components/README.md), worlds and executed exports separately on each TCK target. A component snapshot MUST preserve the complete recoverable graph or reject capture.
 
 `[WASI-8]` Cooperative guest threads share one Store executor and fuel budget. The host MUST authorize socket and HTTP operations explicitly. Linking an interface alone grants no network access.
+
+`[WASI-9]` [HTTP service capture](wasm-wasi-components/README.md#transfer-between-requests) MUST reject pending exchanges and unfinished callbacks. Finishing an async guest after it returns its result is an explicit, metered operation. Restore MUST match the handler and the authorized service policy, preserve owned request state and perform no guest call or external write.
 
 ### 5.7 Toolchain: shared-interface bindgen `[BIND]`
 
@@ -280,7 +294,7 @@ Flagship demo (post-M6): a durable Kotlin plugin — starts on a JVM server, is 
 1. Which measured hot regions warrant extending the [register VM](wasm-core/EXECUTION.md#ssa-and-register-execution) or generating host code?
 2. Long-term EH story: drop legacy encoding once the Kotlin toolchain defaults to `exnref`?
 3. GC deep-mapping onto host classes (zero-copy strings, direct `externref` field access) — research track, JVM-first?
-4. Threads: wait for shared-everything-threads to settle, or ship bounded "instance-per-coroutine + message passing" guidance instead?
+4. Which workloads warrant a general parallel memory backend beyond the [fixed-memory experiment](benchmarks/threads/README.md)?
 
 ## 11. References
 

@@ -7,6 +7,8 @@ import io.heapy.kwasm.wasi.*
 import io.heapy.kwasm.wasi.components.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlin.test.*
 
 internal interface ComponentPeer {
@@ -72,23 +74,25 @@ private class Exchange : WasiInput, WasiOutput {
 }
 
 /** These generated WIT templates check every imported interface. Their placeholder exports are never called. */
-private suspend fun linkStableWorlds(read: (String) -> ByteArray) {
+private suspend fun linkStableWorlds(minor: Int, read: (String) -> ByteArray) {
+    val version = if (minor == 2) "0.2.12" else "0.3.3"
     val worlds = read("worlds/manifest.txt").decodeToString(throwOnInvalidSequence = true).trimEnd().lines()
-    assertEquals(8, worlds.toSet().size)
+        .filter { "@$version " in it }
+    assertEquals(if (minor == 2) 9 else 8, worlds.toSet().size)
     fun interfaces(text: String) = text.substringAfter('=').split(',').filter(String::isNotEmpty).toSet()
     val abiNames = listOf("sync", "callback")
     for (world in worlds) {
         val columns = world.split(' ')
         val name = columns[1]
-        val slug = name.removePrefix("wasi:").removeSuffix("@0.3.3").replace('/', '-')
+        val slug = name.removePrefix("wasi:").removeSuffix("@$version").replace('/', '-')
         require(slug.matches(Regex("[a-z]+-[a-z]+")))
         for (abi in abiNames) {
-            val component = Component.decode(read("worlds/$slug-$abi.wasm"))
+            val component = Component.decode(read("worlds/$version-$slug-$abi.wasm"))
             assertEquals(interfaces(columns[2]), component.imports, name)
             assertEquals(interfaces(columns[3]), component.exports, name)
             val store = Store()
             try {
-                WasiComponents(preview2 = false).linker().instantiate(component, store).close()
+                WasiComponents(preview2 = minor == 2, preview3 = minor == 3).linker().instantiate(component, store).close()
             } finally {
                 store.cancel()
             }
@@ -102,15 +106,19 @@ internal suspend fun verifyComponents(
     read: (String) -> ByteArray,
     connect: suspend (Int) -> ComponentPeer,
 ) {
-    if (minor == 3) linkStableWorlds(read)
+    linkStableWorlds(minor, read)
     val cases = componentCases(read("p$minor.json").decodeToString(throwOnInvalidSequence = true), minor)
-    val official = cases.count { it.digest != null }
+    val official = cases.count { it.upstream }
     assertEquals(if (minor == 3) 44 else 0, official)
     val failures = mutableListOf<String>()
     for (case in cases) {
         val stdout = Exchange()
         val stderr = Exchange()
         try {
+            val calls = MutableStateFlow<Set<String>>(emptySet())
+            val observe: (String) -> Unit = { member ->
+                calls.update { if (member in it) it else it + member }
+            }
             withTimeout(60_000L) {
                 val bytes = read(case.name)
                 case.digest?.let { assertEquals(it, sha256(bytes).toHexString(), case.name) }
@@ -121,20 +129,22 @@ internal suspend fun verifyComponents(
                     require(folder == "fs-tests.dir")
                     val fs = InMemoryFileSystem()
                     for (name in listOf("a.txt", "b.txt")) fs.writeFile(name, read("$folder/$name"))
-                    listOf(WasiPreopen(".", fs.root))
+                    listOf(WasiPreopen(case.mount, fs.root))
                 }.orEmpty()
                 val stdin = Exchange()
                 val config = WasiConfig(
                     arguments = listOf(case.name) + case.arguments,
                     environment = case.environment, standardInput = stdin, standardOutput = stdout,
                     standardError = stderr, preopens = preopens,
+                    // Exercise last-operation-failed through an owned error resource.
+                    limits = if (case.name == "errors-p2.wasm") WasiLimits(maxTransferBytes = 0) else WasiLimits(),
                 )
                 val store = Store()
                 try {
                     if (case.world == "wasi:cli/command") {
-                        case.command(component, store, config, stdin, stdout, stderr, connect)
+                        case.command(component, store, config, stdin, stdout, stderr, connect, observe)
                     } else {
-                        case.service(component, store, config)
+                        case.service(component, store, config, observe)
                         stdout.close()
                         stderr.close()
                     }
@@ -144,6 +154,7 @@ internal suspend fun verifyComponents(
                     store.cancel()
                 }
             }
+            println("kwasm WIT calls ${case.name} " + calls.value.sorted().joinToString(" "))
             println("kwasm WASI 0.$minor PASS ${case.name} ${case.entry}")
         } catch (failure: Throwable) {
             currentCoroutineContext().ensureActive()
@@ -164,6 +175,7 @@ private suspend fun ComponentCase.command(
     stdout: Exchange,
     stderr: Exchange,
     connect: suspend (Int) -> ComponentPeer,
+    observe: (String) -> Unit,
 ) = coroutineScope {
     val peers = mutableMapOf<String, ComponentPeer>()
     var writes = operations.count { it is Operation.Write }
@@ -171,7 +183,7 @@ private suspend fun ComponentCase.command(
     val network = if (imports.any { it.startsWith("wasi:sockets/") }) WasiNetwork(timeoutMillis = 15_000) else null
     val job = async {
         try {
-            WasiComponents(config, network = network).run(component, entry, store)
+            WasiComponents(config, network = network).observeCalls(observe).run(component, entry, store)
         } finally {
             stdout.close()
             stderr.close()
@@ -203,7 +215,13 @@ private suspend fun ComponentCase.command(
     }
 }
 
-private suspend fun ComponentCase.service(component: Component, store: Store, config: WasiConfig) {
+private suspend fun ComponentCase.service(
+    component: Component,
+    store: Store,
+    config: WasiConfig,
+    observe: (String) -> Unit,
+) {
+    val loopback = name == "client-p2.wasm"
     val http = if (world == "wasi:http/middleware") WasiHttp(
         next = WasiHttpHandler { request ->
             assertEquals("GET", request.method)
@@ -215,15 +233,28 @@ private suspend fun ComponentCase.service(component: Component, store: Store, co
             assertEquals("POST", request.method)
             WasiHttpResponse(201, body = WasiHttpBody(request.body.readAll()))
         },
+    ) else if (loopback) WasiHttp(
+        client = WasiHttpHandler { request ->
+            assertEquals("POST", request.method)
+            assertEquals("/reply?k=1", request.pathWithQuery)
+            assertEquals("http", request.scheme)
+            assertEquals("127.0.0.1:8000", request.authority)
+            val timeout = 15_000_000_000uL
+            assertEquals(WasiHttpOptions(timeout, timeout, timeout), request.options)
+            assertContentEquals("one".encodeToByteArray(), request.headers.single { it.first == "x-abi" }.second)
+            assertContentEquals("ping".encodeToByteArray(), request.body.readAll())
+            WasiHttpResponse(201, request.headers, WasiHttpBody("pong".encodeToByteArray()))
+        },
     ) else WasiHttp()
-    val service = WasiComponents(config, http = http).httpService(component, entry, store)
+    val service = WasiComponents(config, http = http).observeCalls(observe).httpService(component, entry, store)
     var closed = false
     try {
         assertEquals(entry, service.entry)
         for (op in operations) when (op) {
             is Operation.Request -> {
                 val request = WasiHttpRequest(
-                    op.method, op.path, headers = op.headers.map { it.key to it.value.encodeToByteArray() },
+                    op.method, op.path, authority = if (loopback) "127.0.0.1:8000" else "localhost",
+                    headers = op.headers.map { it.key to it.value.encodeToByteArray() },
                     body = WasiHttpBody(op.body.encodeToByteArray()),
                 )
                 val response = service.handle(request)

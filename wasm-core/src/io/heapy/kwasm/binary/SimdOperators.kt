@@ -31,7 +31,7 @@ internal enum class SimdSignature(val result: ValType?, vararg operands: ValType
 @InternalKwasmApi
 public enum class SimdImmediate { NONE, CONSTANT, SHUFFLE, LANE, MEMORY, MEMORY_LANE }
 
-/** One descriptor per assigned Core 3.0 vector opcode. Shared with the WAT writer. */
+/** One descriptor per supported vector opcode. Shared with the WAT writer. */
 @InternalKwasmApi
 public class SimdOperator internal constructor(
     public val subOpcode: Int,
@@ -50,6 +50,7 @@ public class SimdOperator internal constructor(
     public val alignment: Int get() = if (memoryBytes == 0) 0 else memoryBytes.countTrailingZeroBits()
     public val inputs: List<ValType> = signature.inputs
     public val result: ValType? = signature.result
+    public val halfPrecision: Boolean get() = subOpcode in 0x120..0x14f
     internal val mayTrap: Boolean get() = memoryBytes != 0
     internal val plain = if (immediate == SimdImmediate.NONE) Instr.Simd.Plain(this) else null
 
@@ -61,7 +62,7 @@ public class SimdOperator internal constructor(
     }
 }
 
-private val table = arrayOfNulls<SimdOperator>(0x114).apply {
+private val table = arrayOfNulls<SimdOperator>(0x150).apply {
     fun op(code: Int, name: String, signature: SimdSignature, bytes: Int = 0, lanes: Int = 0) {
         this[code] = SimdOperator(code, name, signature, bytes, lanes)
     }
@@ -322,4 +323,37 @@ private val table = arrayOfNulls<SimdOperator>(0x114).apply {
     op(0x111, "i16x8.relaxed_q15mulr_s", BINARY)
     op(0x112, "i16x8.relaxed_dot_i8x16_i7x16_s", BINARY)
     op(0x113, "i32x4.relaxed_dot_i8x16_i7x16_add_s", TERNARY)
+    op(0x120, "f16x8.splat", F32_TO_V)
+    op(0x121, "f16x8.extract_lane", V_TO_F32, lanes = 8)
+    op(0x122, "f16x8.replace_lane", V_F32_TO_V, lanes = 8)
+    op(0x130, "f16x8.abs", UNARY)
+    op(0x131, "f16x8.neg", UNARY)
+    op(0x132, "f16x8.sqrt", UNARY)
+    op(0x133, "f16x8.ceil", UNARY)
+    op(0x134, "f16x8.floor", UNARY)
+    op(0x135, "f16x8.trunc", UNARY)
+    op(0x136, "f16x8.nearest", UNARY)
+    op(0x137, "f16x8.eq", BINARY)
+    op(0x138, "f16x8.ne", BINARY)
+    op(0x139, "f16x8.lt", BINARY)
+    op(0x13a, "f16x8.gt", BINARY)
+    op(0x13b, "f16x8.le", BINARY)
+    op(0x13c, "f16x8.ge", BINARY)
+    op(0x13d, "f16x8.add", BINARY)
+    op(0x13e, "f16x8.sub", BINARY)
+    op(0x13f, "f16x8.mul", BINARY)
+    op(0x140, "f16x8.div", BINARY)
+    op(0x141, "f16x8.min", BINARY)
+    op(0x142, "f16x8.max", BINARY)
+    op(0x143, "f16x8.pmin", BINARY)
+    op(0x144, "f16x8.pmax", BINARY)
+    op(0x145, "i16x8.trunc_sat_f16x8_s", UNARY)
+    op(0x146, "i16x8.trunc_sat_f16x8_u", UNARY)
+    op(0x147, "f16x8.convert_i16x8_s", UNARY)
+    op(0x148, "f16x8.convert_i16x8_u", UNARY)
+    op(0x149, "f16x8.demote_f32x4_zero", UNARY)
+    op(0x14a, "f16x8.demote_f64x2_zero", UNARY)
+    op(0x14b, "f32x4.promote_low_f16x8", UNARY)
+    op(0x14e, "f16x8.madd", TERNARY)
+    op(0x14f, "f16x8.nmadd", TERNARY)
 }

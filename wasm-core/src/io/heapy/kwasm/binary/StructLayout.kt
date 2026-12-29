@@ -24,6 +24,8 @@ internal class StructLayout(type: StructType) {
     val offsets = IntArray(kinds.size)
     val referenceIndices: IntArray
     val words: Int
+    val referenceCount: Int
+    val hasDescriptor = type.descriptor != null
 
     init {
         var nextWord = 0
@@ -39,5 +41,6 @@ internal class StructLayout(type: StructType) {
             }
         }
         words = nextWord
+        referenceCount = nextRef + if (hasDescriptor) 1 else 0
     }
 }

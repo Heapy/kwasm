@@ -5,7 +5,6 @@ import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.benchmarks.PlatformBinary
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.snapshot.KwasmSnapshot
-import io.heapy.kwasm.snapshot.SnapshotHooks
 import io.heapy.kwasm.wasi.*
 import kotlinx.coroutines.*
 import kotlin.time.measureTime
@@ -68,25 +67,6 @@ private class Preview1(private val module: Module) : Workload {
             restored.cancel()
         }
     }
-}
-
-/** Only an empty stdin and the two pre-entry output buffers can be reattached. */
-private class Streams(private val config: WasiConfig) : SnapshotHooks, WasiSnapshotResourceHooks {
-    override fun externalizeInput(fd: Int, input: WasiInput) = byteArrayOf(0).takeIf { fd == 0 }
-    override fun rehydrateInput(fd: Int, key: ByteArray) =
-        config.standardInput.takeIf { fd == 0 && key.contentEquals(byteArrayOf(0)) }
-    override fun externalizeOutput(fd: Int, output: WasiOutput) = byteArrayOf(fd.toByte()).takeIf { fd in 1..2 }
-    override fun rehydrateOutput(fd: Int, key: ByteArray): WasiOutput? =
-        if (fd in 1..2 && key.contentEquals(byteArrayOf(fd.toByte()))) {
-            if (fd == 1) config.standardOutput else config.standardError
-        } else null
-
-    override fun externalizeExternRef(handle: Int): ByteArray? = null
-    override fun rehydrateExternRef(key: ByteArray): Int? = null
-    override fun externalizeDirectory(fd: Int, directory: WasiDirectory): ByteArray? = null
-    override fun rehydrateDirectory(fd: Int, key: ByteArray): WasiDirectory? = null
-    override fun externalizeFile(fd: Int, file: WasiFileHandle): ByteArray? = null
-    override fun rehydrateFile(fd: Int, key: ByteArray): WasiFileHandle? = null
 }
 
 public fun main(args: Array<String>): Unit = runBlocking {

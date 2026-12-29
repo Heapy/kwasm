@@ -1,0 +1,357 @@
+diff --git a/wasm-core/src/io/heapy/kwasm/ir/InlinePlan.kt b/wasm-core/src/io/heapy/kwasm/ir/InlinePlan.kt
+--- a/wasm-core/src/io/heapy/kwasm/ir/InlinePlan.kt
++++ b/wasm-core/src/io/heapy/kwasm/ir/InlinePlan.kt
+@@ -19,6 +19,8 @@
+         cost: Int,
+         /** Source charge through the second call, or zero for two direct reads. */
+         val throughLastCall: Int = 0,
++        val testGetter: Int = -1,
++        val valueGetter: Int = -1,
+     ) : InlinePlan(cost)
+ }
+ 
+@@ -65,6 +67,7 @@
+     return InlinePlan.FieldIfNull(
+         first.index, second.index, second.signed, size + first.cost + second.cost,
+         throughLastCall = 7 + first.cost,
++        testGetter = test.immediate, valueGetter = value.immediate,
+     )
+ }
+ 
+diff --git a/wasm-core/src/io/heapy/kwasm/ir/RegisterEncoding.kt b/wasm-core/src/io/heapy/kwasm/ir/RegisterEncoding.kt
+--- a/wasm-core/src/io/heapy/kwasm/ir/RegisterEncoding.kt
++++ b/wasm-core/src/io/heapy/kwasm/ir/RegisterEncoding.kt
+@@ -21,6 +21,7 @@
+     canonicalizeNaNs: Boolean = false,
+     vectorFusion: Boolean = true,
+     vectorCompiler: VectorCompiler? = null,
++    loopCompiler: VectorLoopCompiler? = null,
+ ): RegisterPlan? {
+     // Keep the register VM's compilation threshold out of the common IR. Short numeric
+     // helpers can still repay lowering when they contain a chain or a guarded return.
+@@ -32,8 +33,8 @@
+     if (smallHelper && !graph.domain.vectors && graph.instructions < MIN_STRAIGHT_LINE_LENGTH && !graph.hasLoop && !graph.recursive &&
+         graph.rows.none { it.opcode == ScalarOp.RESUME }
+     ) return null
+-    val kernels = if (vectorCompiler != null && graph.domain.vectors && graph.usesMemory) {
+-        graph.scheduleVectorKernels(vectorCompiler)
++    val kernels = if ((vectorCompiler != null || loopCompiler != null) && graph.domain.vectors && graph.usesMemory) {
++        graph.scheduleVectorKernels(vectorCompiler, loopCompiler.takeIf { importedMemoryCount + memories.size == 1 })
+     } else null
+     if (!graph.recursive) graph.joinArithmetic()
+     if (accumulator || superinstructions) graph.scheduleChains(accumulator, superinstructions)
+diff --git a/wasm-core/src/io/heapy/kwasm/ir/RegisterStackMaps.kt b/wasm-core/src/io/heapy/kwasm/ir/RegisterStackMaps.kt
+--- a/wasm-core/src/io/heapy/kwasm/ir/RegisterStackMaps.kt
++++ b/wasm-core/src/io/heapy/kwasm/ir/RegisterStackMaps.kt
+@@ -152,19 +152,42 @@
+     val site = sites[row]
+     val body = scopes[row].body
+     val pointer = code[pos + 1]
+-    check(usesMemory && site.height >= 2 && site.after == site.offset + 5)
++    check(usesMemory && site.height >= 2)
+     check(pointer in 0 until locals && map.locals[pointer] === ValType.I32)
+-    check(operand(site, site.height - 2) == pointer && operand(site, site.height - 1) == pointer)
+-    check((body[site.pc + 1] as Instr.LocalGet).index == pointer)
+-    check((body[site.pc + 3] as Instr.Simd).operation === spec.operation)
++    check(operand(site, site.height - 2) == pointer)
++    if (spec !is VectorFill) check(operand(site, site.height - 1) == pointer)
+     fun checkAccess(delta: Int, op: Int, offset: Int) {
+         val access = body[site.pc + delta] as Instr.Simd.Memory
+         check(access.operation.subOpcode == op && access.memoryIndex == 0 && access.offset == offset.toULong())
+     }
+-    checkAccess(0, 0, spec.left)
+-    checkAccess(2, 0, spec.right)
+-    checkAccess(4, 11, spec.output)
++    when (spec) {
++        is VectorKernelSpec -> {
++            check(site.after == site.offset + 5)
++            check((body[site.pc + 1] as Instr.LocalGet).index == pointer)
++            check((body[site.pc + 3] as Instr.Simd).operation === spec.operation)
++            checkAccess(0, 0, spec.left)
++            checkAccess(2, 0, spec.right)
++            checkAccess(4, 11, spec.output)
++        }
++        is VectorCopy -> {
++            check(site.after == site.offset + 2)
++            checkAccess(0, 0, spec.source)
++            checkAccess(1, 11, spec.output)
++        }
++        is VectorFill -> {
++            check(site.after == site.offset + 1)
++            check(body[site.pc - 1] == Instr.Simd.Constant(spec.low, spec.high))
++            checkAccess(0, 11, spec.output)
++        }
++    }
+     check(code[pos + 2] == spec.displacement)
++    if (binding is VectorBinding.Loop) {
++        val loop = binding.region
++        check(loop.pointer == pointer && loop.prefix + 2 == site.height && site.pc == 2)
++        check(loop.headerOffset + site.pc == site.offset && loop.cost == body.size)
++        check(loop.pointerName < 0 && loop.nextName > 0)
++        check(loop.immediate || loop.limit != pointer && map.locals[loop.limit] === ValType.I32)
++    }
+ }
+ 
+ private fun RegisterPlan.verifyVectorLoad(row: Int, map: InstructionState) {
+diff --git a/wasm-core/src/io/heapy/kwasm/ir/VectorKernel.kt b/wasm-core/src/io/heapy/kwasm/ir/VectorKernel.kt
+--- a/wasm-core/src/io/heapy/kwasm/ir/VectorKernel.kt
++++ b/wasm-core/src/io/heapy/kwasm/ir/VectorKernel.kt
+@@ -11,9 +11,10 @@
+     public val operation: SimdOperator,
+     public val left: Int,
+     public val right: Int,
+-    public val output: Int,
+-) {
+-    internal val displacement: Int get() = maxOf(left, right, output)
++    override val output: Int,
++) : VectorLoopSpec() {
++    internal override val traffic: Int get() = 48
++    internal override val displacement: Int get() = maxOf(left, right, output)
+ }
+ 
+ /** A trusted, non-suspending leaf. Never retain the current memory or its address. */
+@@ -28,20 +29,69 @@
+     public fun compile(spec: VectorKernelSpec): VectorKernel?
+ }
+ 
+-internal class VectorBinding(val spec: VectorKernelSpec, val kernel: VectorKernel)
++internal sealed class VectorBinding(val spec: VectorLoopSpec) {
++    class Operation(spec: VectorKernelSpec, val kernel: VectorKernel) : VectorBinding(spec)
++    class Loop(spec: VectorLoopSpec, val region: VectorLoop, val kernel: VectorLoopKernel) : VectorBinding(spec)
++}
++
++/** i32x4.add, i32x4.sub and i32x4.mul share the same four-lane schedule. */
++@Suppress("NOTHING_TO_INLINE")
++internal inline fun isI32x4Arithmetic(op: Int): Boolean = op == 0xae || op == 0xb1 || op == 0xb5
++
++private fun ScalarGraph.memoryPattern(i: Int): VectorLoopSpec? {
++    val x = rows[i]
++    val access = x.simd as Instr.Simd.Memory
++    if (access.operation.subOpcode == 11) {
++        val value = x.scope.body[1] as? Instr.Simd.Constant ?: return null
++        if (x.rightName != i || x.right != rows[i - 1].destination) return null
++        return VectorFill(value.low, value.high, access.offset.toInt())
++    }
++    if (access.operation.subOpcode != 0) return null
++    val store = rows[i + 1]
++    if (store.opcode != ScalarOp.SIMD_MEMORY || store.simd.operation.subOpcode != 11 ||
++        store.omitted || store.left != x.left || store.leftName != x.leftName ||
++        store.rightName != i + 1 || store.right != x.destination || store.lastReads and 2 == 0
++    ) return null
++    return VectorCopy(access.offset.toInt(), (store.simd as Instr.Simd.Memory).offset.toInt())
++}
+ 
+ /**
+- * The only intervening instruction is an elided local.get of the very same address.
+- * All vector results die in the group. Guarding all three ranges at the first load
+- * permits precise replay on failure without undoing any guest-visible state.
++ * Only single-entry groups with no live vector results qualify. Keep the first
++ * memory effect's recovery map so a failed range proof can replay from that PC.
+  */
+-internal fun ScalarGraph.scheduleVectorKernels(compiler: VectorCompiler): Array<VectorBinding>? {
++internal fun ScalarGraph.scheduleVectorKernels(
++    compiler: VectorCompiler?, loops: VectorLoopCompiler?,
++): Array<VectorBinding>? {
+     var bindings: MutableList<VectorBinding>? = null
++    fun bind(i: Int, count: Int, binding: VectorBinding) {
++        val x = rows[i]
++        val table = bindings ?: mutableListOf<VectorBinding>().also { bindings = it }
++        rows[i] = ScalarRow(
++            x.scope, x.pc, x.height, RegisterOp.VECTOR_KERNEL, table.size, x.left, binding.spec.displacement, null, count,
++        ).also {
++            it.offset = x.offset
++            it.entry = x.entry
++            it.recovery = x.recovery
++        }
++        table += binding
++        for (j in 1 until count) rows[i + j].omitted = true
++    }
+     for (i in 0 until rows.size - 4) {
+         val x = rows[i]
+-        if (x.omitted || x.opcode != ScalarOp.SIMD_MEMORY || x.simd.operation.subOpcode != 0 ||
+-            x.left !in 0 until locals || x.destination < locals || x.height < 2
++        if (x.omitted || x.opcode != ScalarOp.SIMD_MEMORY || x.left !in 0 until locals ||
++            x.destination < locals || x.height < 2
+         ) continue
++        if (loops != null && i >= 2 && x.pc == 2 && x.scope.body.size in 10..11) {
++            val spec = memoryPattern(i)
++            if (spec != null) {
++                val count = if (spec is VectorCopy) 2 else 1
++                val loop = vectorLoop(i, count) ?: continue
++                val kernel = loops.compile(spec) ?: continue
++                bind(i, count, VectorBinding.Loop(spec, loop, kernel))
++                continue
++            }
++        }
++        if (x.simd.operation.subOpcode != 0) continue
+         val get = rows[i + 1]
+         val y = rows[i + 2]
+         val op = rows[i + 3]
+@@ -52,10 +102,7 @@
+             op.opcode != ScalarOp.SIMD || store.opcode != ScalarOp.SIMD_MEMORY ||
+             store.simd.operation.subOpcode != 11 || y.omitted || op.omitted || store.omitted
+         ) continue
+-        when (op.simd.operation.subOpcode) {
+-            0xae, 0xb1, 0xb5 -> Unit // i32x4.add, sub, mul
+-            else -> continue
+-        }
++        if (!isI32x4Arithmetic(op.simd.operation.subOpcode)) continue
+         if ((0..4).any { d ->
+                 val row = rows[i + d]
+                 row.scope !== x.scope || row.pc != x.pc + d || row.offset != x.offset + d ||
+@@ -72,19 +119,11 @@
+             op.simd.operation, (x.simd as Instr.Simd.Memory).offset.toInt(),
+             (y.simd as Instr.Simd.Memory).offset.toInt(), (store.simd as Instr.Simd.Memory).offset.toInt(),
+         )
+-        val kernel = compiler.compile(spec) ?: continue
+-        val table = bindings ?: mutableListOf<VectorBinding>().also { bindings = it }
+-        rows[i] = ScalarRow(
+-            x.scope, x.pc, x.height, RegisterOp.VECTOR_KERNEL, table.size, x.left, spec.displacement, null, 5,
+-        ).also {
+-            it.offset = x.offset
+-            it.entry = x.entry
+-            it.recovery = x.recovery
+-        }
+-        table += VectorBinding(spec, kernel)
+-        y.omitted = true
+-        op.omitted = true
+-        store.omitted = true
++        val loop = if (loops == null) null else vectorLoop(i, 5)
++        val kernel = if (loop != null) loops?.compile(spec) else null
++        val binding = if (kernel != null) VectorBinding.Loop(spec, checkNotNull(loop), kernel)
++        else VectorBinding.Operation(spec, compiler?.compile(spec) ?: continue)
++        bind(i, 5, binding)
+     }
+     return bindings?.toTypedArray()
+ }
+diff --git a/wasm-core/src/io/heapy/kwasm/ir/VectorLoop.kt b/wasm-core/src/io/heapy/kwasm/ir/VectorLoop.kt
+new file mode 100644
+--- /dev/null
++++ b/wasm-core/src/io/heapy/kwasm/ir/VectorLoop.kt
+@@ -0,0 +1,126 @@
++package io.heapy.kwasm.ir
++
++import io.heapy.kwasm.InternalKwasmApi
++import io.heapy.kwasm.binary.ControlKind
++import io.heapy.kwasm.binary.Instr
++
++/** Optional store-local interrupt latch for a foreign loop that cannot call Kotlin cheaply.
++ * request must be thread-safe, non-blocking and must never throw. */
++@InternalKwasmApi
++public fun interface VectorInterrupt {
++    public fun request()
++}
++
++/** Only an unmetered poll may use a foreign interrupt latch. Reset it before sampling pending. */
++@InternalKwasmApi
++public interface VectorSignalPoll : VectorPoll {
++    public val pending: Boolean
++    public val interrupt: VectorInterrupt?
++}
++
++/** Called exactly once between consecutive iterations, never on the fallthrough edge. */
++@InternalKwasmApi
++public fun interface VectorPoll {
++    public fun advance(): Boolean
++}
++
++/**
++ * Trusted leaf. Return the next base after the last store. A false poll stops before
++ * the branch, leaving its checkpoint and the final induction update to the VM.
++ * The exclusive end is rounded up to whole vectors. Never retain memory or poll.
++ */
++@InternalKwasmApi
++public fun interface VectorLoopKernel {
++    public fun run(memory: ByteArray, start: Int, end: Int, poll: VectorPoll?): Int
++}
++
++@InternalKwasmApi
++public sealed class VectorLoopSpec {
++    public abstract val output: Int
++    internal abstract val displacement: Int
++    internal abstract val traffic: Int
++}
++
++@InternalKwasmApi
++@ConsistentCopyVisibility
++public data class VectorCopy internal constructor(public val source: Int, override val output: Int) : VectorLoopSpec() {
++    internal override val displacement: Int get() = maxOf(source, output)
++    internal override val traffic: Int get() = 32
++}
++
++@InternalKwasmApi
++@ConsistentCopyVisibility
++public data class VectorFill internal constructor(
++    public val low: Long, public val high: Long, override val output: Int,
++) : VectorLoopSpec() {
++    internal override val displacement: Int get() = output
++    internal override val traffic: Int get() = 16
++}
++
++@InternalKwasmApi
++public fun interface VectorLoopCompiler {
++    public fun compile(spec: VectorLoopSpec): VectorLoopKernel?
++}
++
++/**
++ * The prefix below the loop and all locals except pointer are invariant. The
++ * expression has no live results. All reads precede the store in each iteration.
++ * The original rows after the store remain the exit map.
++ */
++internal data class VectorLoop(
++    val pointer: Int,
++    val pointerName: Int,
++    val nextName: Int,
++    val limit: Int,
++    val immediate: Boolean,
++    val headerOffset: Int,
++    val cost: Int,
++    val prefix: Int,
++) {
++    /** All arithmetic is widened before rounding or adding the displacement. */
++    fun checkedEnd(start: Int, bound: Int, displacement: Int, size: Long): Int {
++        val first = start.toUInt().toLong()
++        val distance = bound.toUInt().toLong() - first
++        val end = first + maxOf(1L, (distance + 15) / 16) * 16
++        // Contiguous memory fits a signed Int. This also excludes wrapping i32.add.
++        return if (end + displacement <= size && end <= Int.MAX_VALUE) end.toInt() else -1
++    }
++}
++
++/** [i] indexes the first memory effect. The step follows [effects] source rows. */
++internal fun ScalarGraph.vectorLoop(i: Int, effects: Int): VectorLoop? {
++    val access = rows[i]
++    val scope = access.scope
++    val body = scope.body
++    val update = i + effects
++    val pc = 2 + effects
++    if (recursive || scope.kind != ControlKind.Loop || scope.parameters != 0 || scope.results != 0 ||
++        access.pc != 2 || body.size != pc + 7 || i < 2 || update + 2 >= rows.size
++    ) return null
++    val pointer = access.left
++    val header = rows[i - 2]
++    val step = rows[update]
++    val tee = rows[update + 1]
++    val branch = rows[update + 2]
++    if (header.entry?.lastBackedge != update + 2 || branch.target?.address != i - 2 ||
++        header.pc != 0 || header.scope !== scope || header.height != scope.base ||
++        (i - 1..update + 2).any { rows[it].entry != null || rows[it].scope !== scope }
++    ) return null
++    if (body[0] != Instr.LocalGet(pointer) || effects != 1 && body[1] != Instr.LocalGet(pointer) ||
++        body[pc] != Instr.LocalGet(pointer) || body[pc + 1] != Instr.I32Const(16) ||
++        body[pc + 2].opcode != 0x6a || body[pc + 3] != Instr.LocalTee(pointer) ||
++        body[pc + 5].opcode != 0x49 || body[pc + 6] != Instr.BrIf(0)
++    ) return null
++    if (step.operation != (0x6a or ScalarOp.IMMEDIATE) || step.left != pointer || step.right != 16 ||
++        step.leftName != access.leftName || step.destination != pointer || step.omitted ||
++        tee.pc != pc + 3 || !tee.omitted || branch.opcode != 0x49 || branch.operation and ScalarOp.BRANCH == 0 ||
++        branch.left != pointer || branch.leftName != update + 1 || branch.after - header.offset != body.size
++    ) return null
++    val immediate = branch.operation and ScalarOp.IMMEDIATE != 0
++    when (val bound = body[pc + 4]) {
++        is Instr.I32Const -> if (!immediate || branch.right != bound.value) return null
++        is Instr.LocalGet -> if (bound.index == pointer || !immediate && branch.right != bound.index) return null
++        else -> return null
++    }
++    return VectorLoop(pointer, access.leftName, branch.leftName, branch.right, immediate, header.offset, body.size, scope.base)
++}

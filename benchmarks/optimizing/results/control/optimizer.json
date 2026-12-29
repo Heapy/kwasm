@@ -1,0 +1,16 @@
+{
+  "runtime": "a0044728c63ff4ae25cf52d45dffa80002f380a35d5c3ac885167cb2ff419d3a",
+  "driver": "4d495148b5a947aedd30a13c87f1386bc0405a24d580c28bc117ff6ee8f93250",
+  "target": "macosArm64",
+  "command": [
+    "./gradlew",
+    "-Pkotlin.compiler.execution.strategy=in-process",
+    "--max-workers=3",
+    "--no-watch-fs",
+    "-Pkwasm.registerVariant=C",
+    "-Pkwasm.validatedStackChecks=false",
+    ":benchmarks:stageRegisterStudyJvm",
+    ":benchmarks:linkRegisterStudyReleaseExecutableMacosArm64"
+  ],
+  "binary": "e5349d76105748ef93e0b4c339c43e43d6900bdcc07609e6b0d51e7f3ed14aa6"
+}

@@ -12,7 +12,8 @@ internal class GuestBuffer(
 ) {
     var progress = 0
     val remaining get() = length - progress
-    private val stride = type.layout.size
+    private val layout = type.layout(abi.options.pointer)
+    private val stride = layout.size
     private val limit = abi.frame.runtime.limits
     private val maximum = minOf(limit.maxChunkElements, limit.maxElements, limit.maxTransferBytes / maxOf(1, stride))
     val chunk get() = minOf(remaining, maximum)
@@ -21,7 +22,7 @@ internal class GuestBuffer(
         if (length !in 0 until (1 shl 28)) trap("invalid stream length")
         if (length != 0 && maximum == 0) trap("stream element exceeds transfer limit")
         if (type.kind != Kind.UNIT) {
-            if (address % type.layout.alignment != 0L) trap("misaligned stream buffer")
+            if (address % layout.alignment != 0L) trap("misaligned stream buffer")
             abi.storage.memory.checkRange(address, length.toLong() * stride)
         }
     }

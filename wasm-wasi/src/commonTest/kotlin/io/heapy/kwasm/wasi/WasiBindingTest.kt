@@ -141,7 +141,7 @@ class WasiBindingTest {
                 store.registerHostSnapshotParticipant(participant)
             }
         }
-        val limits = ExecutionLimits(maxMemoryPages = 1, maxTableElements = 1, maxGcHeapBytes = 36)
+        val limits = ExecutionLimits(maxMemoryBytes = 65_536, maxTableElements = 1, maxGcHeapBytes = 36)
         store = Store(StoreConfig(limits = limits, listener = listener))
         val wasi = WasiPreview1()
         val guest = allocatingGuest()
@@ -171,7 +171,7 @@ class WasiBindingTest {
                 Instance.instantiate(store, sibling)
             }
         }
-        store = Store(StoreConfig(limits = ExecutionLimits(maxMemoryPages = 1), listener = listener))
+        store = Store(StoreConfig(limits = ExecutionLimits(maxMemoryBytes = 65_536), listener = listener))
         val retry = Store()
         val wasi = WasiPreview1()
         val guest = allocatingGuest()

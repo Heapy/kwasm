@@ -23,6 +23,8 @@ internal class Scheduler(val runtime: ComponentRuntime) {
     private val queued = MutableStateFlow(0)
     var jobs = 0
         private set
+    // Running ancestors are temporarily absent from the queue during a nested lift.
+    private var running = 0
     private var parked = false
     var restored: ComponentTask? = null
     val suspendedRoot: ComponentTask?
@@ -104,12 +106,15 @@ internal class Scheduler(val runtime: ComponentRuntime) {
     suspend fun dispose() {
         lifetime.cancelAndJoin()
         signals.cancel()
-        for (t in threads) t.continuation?.discard()
+        jobs = 0
+        for (t in threads) t.exit()
         threads.clear()
+        preferred = null
+        restored = null
     }
 
     fun add(t: GuestThread): Boolean {
-        if (threads.size >= runtime.limits.maxTasks) return false
+        if (threads.size >= runtime.limits.maxTasks - running) return false
         threads.add(t)
         return true
     }
@@ -127,6 +132,7 @@ internal class Scheduler(val runtime: ComponentRuntime) {
         threads.remove(t)
         if (preferred === t) preferred = null
         t.running = true
+        running++
         try {
             t.step()
         } catch (saved: GuestSuspended) {
@@ -136,6 +142,7 @@ internal class Scheduler(val runtime: ComponentRuntime) {
             t.task.failed(failure)
             throw failure
         } finally {
+            running--
             current = previous
             t.running = false
             if (!t.done) threads.add(t)
@@ -238,6 +245,8 @@ internal class ComponentTask(
 ) {
     val frame = function.frame
     val def = function.def
+    // A stackful lift supplies a separate linear-memory shadow stack for each call.
+    val needsExclusive = def.type.async && (!def.options.async || def.options.callback != null)
     val scope = CallScope(frame)
     var started = false
     var resolved = false
@@ -284,11 +293,11 @@ internal class ComponentTask(
 internal class GuestThread(
     val task: ComponentTask,
     val entry: GuestFunctionAddress? = null,
-    val argument: Int = 0,
+    val argument: Long = 0,
     savedIndex: Int? = null,
 ) {
     val frame = task.frame
-    val context = IntArray(2)
+    val context = LongArray(2)
     val index = savedIndex?.also {
         if (it !in 1..frame.runtime.limits.maxTasks || frame.threads.put(it, this) != null) {
             invalidState("invalid restored thread index")
@@ -314,7 +323,8 @@ internal class GuestThread(
     fun ready(): Boolean = when {
         done || suspended || running -> false
         !implicit -> waitFor()
-        !task.started -> !def.type.async || task.cancelling || frame.pressure == 0 && frame.exclusive == null
+        !task.started -> !def.type.async || task.cancelling ||
+            frame.pressure == 0 && (!task.needsExclusive || frame.exclusive == null)
         callbackSet != null || callbackYield -> frame.exclusive == null &&
             (task.cancelling && !task.delivered || callbackYield || callbackSet?.ready() == true)
         else -> waitFor()
@@ -322,7 +332,7 @@ internal class GuestThread(
 
     fun pause(): Nothing = frame.runtime.execution.suspendCurrent()
 
-    private suspend fun onWake(): List<Value> {
+    private suspend fun onWake(saved: GuestSuspended): List<Value> {
         val handle = waiting
         waiting = null
         return when (handle) {
@@ -332,7 +342,8 @@ internal class GuestThread(
             }
             is Waitable -> {
                 handle.syncWait = false
-                i32(handle.take().payload)
+                val type = saved.owner.imports.functions[saved.pending.functionIndex].type
+                listOf(type.results.single().value(handle.take().payload.address()))
             }
             else -> i32(0)
         }
@@ -342,11 +353,11 @@ internal class GuestThread(
         val saved = continuation
         val results = when {
             saved != null -> {
-                val data = onWake()
+                val data = onWake(saved)
                 continuation = null
                 frame.runtime.execution.resume(saved, data)
             }
-            entry != null -> frame.runtime.execution.call(entry, i32(argument))
+            entry != null -> frame.runtime.execution.call(entry, listOf(entry.type.params.single().value(argument)))
             task.started -> {
                 if (frame.exclusive != null) trap("callback resumed without exclusive access")
                 frame.exclusive = this
@@ -363,7 +374,7 @@ internal class GuestThread(
                     exit()
                     return
                 }
-                if (def.type.async) frame.exclusive = this
+                if (task.needsExclusive) frame.exclusive = this
                 task.started = true
                 val args = task.input()
                 if (def.type.params.size != args.size) trap("wrong component argument count")

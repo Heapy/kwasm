@@ -5,6 +5,7 @@ import io.heapy.kwasm.binary.SlotKind
 import io.heapy.kwasm.binary.StorageType
 import io.heapy.kwasm.binary.StructType
 import io.heapy.kwasm.binary.slotKind
+import io.heapy.kwasm.ir.laneMask
 
 /** Number of raw bytes per numeric array element, or zero for tagged references. */
 @InternalKwasmApi
@@ -76,17 +77,19 @@ public sealed class GcObject(owner: Instance?, public val typeIndex: Int) : Gues
         }
     }
 
+    internal fun integerBits(index: Int, kind: SlotKind, signed: Boolean): Long {
+        val value = bits(index)
+        return when {
+            signed && kind == SlotKind.I8 -> value.toByte().toLong()
+            signed && kind == SlotKind.I16 -> value.toShort().toLong()
+            kind == SlotKind.I32 -> value.toInt().toLong()
+            else -> value
+        }
+    }
+
     internal fun pushTo(index: Int, stack: RuntimeValueStack, signed: Boolean) {
-        when (kind(index)) {
-            SlotKind.I8 -> {
-                val value = bits(index).toInt()
-                stack.addLastI32(if (signed) value.toByte().toInt() else value)
-            }
-            SlotKind.I16 -> {
-                val value = bits(index).toInt()
-                stack.addLastI32(if (signed) value.toShort().toInt() else value)
-            }
-            SlotKind.I32 -> stack.addLastI32(bits(index).toInt())
+        when (val kind = kind(index)) {
+            SlotKind.I8, SlotKind.I16, SlotKind.I32 -> stack.addLastI32(integerBits(index, kind, signed).toInt())
             SlotKind.I64 -> stack.addLastI64(bits(index))
             SlotKind.F32 -> stack.addLastF32(Float.fromBits(bits(index).toInt()))
             SlotKind.F64 -> stack.addLastF64(Double.fromBits(bits(index)))
@@ -104,6 +107,8 @@ public class ArrayObject @InternalKwasmApi constructor(
     @InternalKwasmApi public val storage: StorageType,
     override val size: Int,
 ) : GcObject(owner, typeIndex) {
+    internal fun containsIndex(index: Int): Boolean = index.toUInt() < size.toUInt()
+
     internal val kind = storage.slotKind()
     private val data: Any = when (kind) {
         SlotKind.I8 -> ByteArray(size)
@@ -188,6 +193,67 @@ public class ArrayObject @InternalKwasmApi constructor(
         }
     }
 
+    // The caller checks the full byte range, including both halves of a
+    // vector, before touching any element. Keep arithmetic wide up to indexing.
+    internal fun loadBits(address: Long, bytes: Int): Long {
+        if (data is ByteArray) {
+            val p = address.toInt()
+            return when (bytes) {
+                1 -> data[p].toLong() and 255L
+                2 -> data.readHalfWord(p).toLong()
+                4 -> data.readWord(p).toLong() and 0xffff_ffffL
+                8 -> data.readDoubleWord(p)
+                else -> error("invalid access size")
+            }
+        }
+        val width = kind.width
+        var index = (address / width).toInt()
+        var start = address.toInt() and (width - 1)
+        if (start == 0 && width == bytes) return bits(index) and laneMask(bytes * 8)
+        var read = 0
+        var result = 0L
+        while (read < bytes) {
+            val length = minOf(width - start, bytes - read)
+            val chunk = (bits(index++) ushr (start * 8)) and laneMask(length * 8)
+            result = result or (chunk shl (read * 8))
+            read += length
+            start = 0
+        }
+        return result
+    }
+
+    internal fun storeBits(address: Long, bytes: Int, value: Long) {
+        if (data is ByteArray) {
+            val p = address.toInt()
+            when (bytes) {
+                1 -> data[p] = value.toByte()
+                2 -> data.writeHalfWord(p, value.toInt())
+                4 -> data.writeWord(p, value.toInt())
+                8 -> data.writeDoubleWord(p, value)
+                else -> error("invalid access size")
+            }
+            return
+        }
+        val width = kind.width
+        var index = (address / width).toInt()
+        var start = address.toInt() and (width - 1)
+        var written = 0
+        while (written < bytes) {
+            val length = minOf(width - start, bytes - written)
+            val chunk = value ushr (written * 8)
+            if (length == width) {
+                putBits(index, chunk)
+            } else {
+                val shift = start * 8
+                val mask = laneMask(length * 8) shl shift
+                putBits(index, (bits(index) and mask.inv()) or ((chunk shl shift) and mask))
+            }
+            written += length
+            index++
+            start = 0
+        }
+    }
+
     /** Guest data and snapshots both contain raw bits. */
     @InternalKwasmApi
     public fun readBytes(bytes: ByteArray, offset: Int, start: Int, count: Int) {
@@ -259,7 +325,23 @@ public class StructObject @InternalKwasmApi constructor(
 ) : GcObject(owner, typeIndex) {
     internal val layout = type.layout
     private val words = if (layout.words == 0) null else LongArray(layout.words)
-    private val refs = if (layout.referenceIndices.isEmpty()) null else arrayOfNulls<Value.Ref>(layout.referenceIndices.size)
+    private val refs = if (layout.referenceCount == 0) null else arrayOfNulls<Value.Ref>(layout.referenceCount)
+
+    /** The optional descriptor occupies the last physical reference slot, outside the field namespace. */
+    @InternalKwasmApi
+    public val descriptor: Value.Ref.Gc? get() =
+        if (layout.hasDescriptor) refs!!.last() as Value.Ref.Gc? else null
+
+    @InternalKwasmApi
+    public val hasDescriptor: Boolean get() = layout.hasDescriptor
+
+    @InternalKwasmApi
+    public fun initializeDescriptor(reference: Value.Ref.Gc) {
+        val storage = checkNotNull(refs)
+        check(layout.hasDescriptor && storage.last() == null && reference.value is StructObject)
+        storage[storage.lastIndex] = reference
+    }
+
     override val size: Int get() = layout.kinds.size
 
     @InternalKwasmApi

@@ -5,6 +5,71 @@ import kotlinx.coroutines.*
 import kotlin.test.*
 
 class ChannelTest {
+    private fun channels(block: suspend ComponentInstance.() -> Unit) = runBlocking {
+        withTimeout(5_000) {
+            val instance = ComponentLinker().instantiate(Component.decode(fixture("channels")))
+            try {
+                instance.block()
+                assertEquals(0, instance.runtime.scheduler.jobs)
+                assertTrue(instance.runtime.owners.isEmpty())
+            } finally {
+                instance.close()
+                instance.store.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun syncCopiesCanParkOnHostDataAboveFourGiB() = channels {
+        var drops = 0
+        val stream = object : ComponentStream {
+            override suspend fun read(maxElements: Int): List<Any?> {
+                assertEquals(4, maxElements)
+                yield()
+                return listOf(128, 255)
+            }
+            override suspend fun drop() { drops++ }
+        }
+        val value = object : ComponentFuture {
+            override suspend fun await(): Int { yield(); return 255 }
+            override suspend fun drop() { drops++ }
+        }
+        assertEquals((32L shl 32) or 0xff80L, call("read", arguments = listOf(stream)))
+        assertEquals(255, call("get", arguments = listOf(value)))
+        assertEquals(2, drops)
+    }
+
+    @Test
+    fun partialWriteAndClosePreserveProgressAndACompletedFuture() = channels {
+        assertEquals(0x5678, call("pair"))
+        assertEquals(42, call("send"))
+    }
+
+    @Test
+    fun asynchronousCancelKeepsBuffersUntilHostCleanup() = channels {
+        var drops = 0
+        var exits = 0
+        suspend fun blocked(): Nothing = try {
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable) {
+                delay(5)
+                exits++
+            }
+        }
+        val stream = object : ComponentStream {
+            override suspend fun read(maxElements: Int): List<Any?>? = blocked()
+            override suspend fun drop() { assertEquals(1, exits); drops++ }
+        }
+        val value = object : ComponentFuture {
+            override suspend fun await(): Any? = blocked()
+            override suspend fun drop() { assertEquals(2, exits); drops++ }
+        }
+        assertEquals(2, call("cancel", arguments = listOf(stream)))
+        assertEquals(2, call("cancel-future", arguments = listOf(value)))
+        assertEquals(2, drops)
+    }
+
     private val byte = Wire(Kind.U8)
     private val stream = Wire(Kind.STREAM, listOf(byte))
     private val future = Wire(Kind.FUTURE, listOf(byte))

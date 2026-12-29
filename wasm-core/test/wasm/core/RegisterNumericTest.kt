@@ -22,6 +22,7 @@ import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ModuleFeatures
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.numericOperator
 import io.heapy.kwasm.binary.scalarAccess
@@ -40,10 +41,11 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class RegisterNumericTest {
+    private val scalarOpcodes = (0x45..0xc4) + ((0..7) + (0x80..0xbb)).map { (it shl 8) or 0xfc }
     private val scalar = StoreConfig(fuelEnabled = true, initialFuel = 10_000, instructionCosts = InstructionCostTable { 1L })
 
     private fun program(params: List<ValType>, result: ValType, instructions: List<Instr>, memory: Boolean = false): Module =
-        validatedModule {
+        validatedModule(ModuleFeatures(roundingVariants = true)) {
             types += FuncType(params, listOf(result))
             if (memory) memories += Memory(MemoryType(Limits(1u, 2u)))
             functions += Function(0, emptyList(), listOf(Loop(BlockType.Single(result), instructions)))
@@ -67,7 +69,7 @@ class RegisterNumericTest {
 
     @Test
     fun allScalarSignaturesMatchSingleSteppingOnBitsAndTraps(): Unit = runBlocking {
-        for (opcode in (0x45..0xc4) + List(8) { (it shl 8) or 0xfc }) {
+        for (opcode in scalarOpcodes) {
             val op = checkNotNull(numericOperator(opcode))
             val params = List(op.arity) { op.input }
             val module = program(params, op.result, List(op.arity) { LocalGet(it) } + op)
@@ -95,12 +97,38 @@ class RegisterNumericTest {
                 assertEquals(expected.bits(), actual.bits(), "$context args=$args")
             }
             assertEquals(1, guest.store.codeCacheStats().registerPrograms, context)
+            if (opcode >= 0x80fc) assertEquals(inputs.size.toLong(), guest.store.registerEntries, context)
+        }
+    }
+
+    @Test
+    fun aDirectedOperationAfterLoadKeepsItsEntireSubopcode(): Unit = runBlocking {
+        val module = program(
+            listOf(ValType.F64, ValType.I32), ValType.F64,
+            listOf(LocalGet(0), LocalGet(1), Instr.Load(0x2b, 3, 0u), Numeric(0x86fc)), memory = true,
+        )
+        val plan = assertNotNull(module.planRegisterBody(0, module.functions.single().body, ControlKind.Function, null, false))
+        plan.verifyStackMaps(module, 0)
+        val guest = instance(module, scalar.copy(instructionCosts = null))
+        val reference = instance(module, scalar)
+        try {
+            for (target in listOf(guest, reference)) {
+                target.memories.single().storeI64(0, Double.MIN_VALUE.toRawBits())
+                val result = target.invokeFunction(0, listOf(Value.F64(1.0), Value.I32(0)))
+                assertEquals(1.0.toRawBits() + 1, result.single().bits())
+            }
+            assertEquals(0L, reference.store.registerEntries)
+            assertEquals(1L, guest.store.registerEntries)
+            assertEquals(reference.store.fuel, guest.store.fuel)
+        } finally {
+            guest.store.cancel()
+            reference.store.cancel()
         }
     }
 
     @Test
     fun constantArgumentsFoldOnlyWhenTheOperationCannotTrap(): Unit = runBlocking {
-        for (opcode in (0x45..0xc4) + List(8) { (it shl 8) or 0xfc }) {
+        for (opcode in scalarOpcodes) {
             val op = checkNotNull(numericOperator(opcode))
             val values = List(op.arity) { index ->
                 val n = if (index == 0) 9 else 3
@@ -171,6 +199,7 @@ class RegisterNumericTest {
         assertTrue(ScalarOp.LOAD in ops && ScalarOp.CHECKED in ops && ScalarOp.NUMERIC !in ops)
         val guest = instance(effects, scalar.copy(instructionCosts = null))
         val reference = instance(effects, scalar)
+        guest.store.enableProfiling()
         for (address in listOf(-1, 0)) {
             val args = listOf(Value.I32(address), Value.I64(0))
             val expected = assertFailsWith<ExecutionTrap> { reference.invokeFunction(0, args) }
@@ -179,6 +208,10 @@ class RegisterNumericTest {
             assertEquals(expected.guestStack, actual.guestStack)
             assertEquals(reference.store.fuel, guest.store.fuel)
         }
+        val profile = checkNotNull(guest.store.executionProfile())
+        assertEquals(1L, profile.rejections[Rejection.Range])
+        assertEquals(1L, profile.rejections[Rejection.Arithmetic])
+        assertEquals(2L, profile.interpreterExits)
         reference.store.cancel()
         guest.store.cancel()
     }
@@ -517,6 +550,19 @@ class RegisterNumericTest {
             if (mode == CheckpointMode.Enabled) {
                 assertEquals(ordinary.store.meter.remaining, guest.store.meter.remaining)
             }
+        }
+
+        val stepped = instance(module, scalar)
+        val metered = instance(module, scalar.copy(instructionCosts = null))
+        metered.store.enableProfiling()
+        try {
+            assertEquals(stepped.invokeFunction(0, args), metered.invokeFunction(0, args))
+            assertEquals(stepped.store.fuel, metered.store.fuel)
+            assertEquals(FunctionProfile(6, 0), metered.store.functionProfile(module, 0))
+            assertEquals(1L, metered.store.executionProfile()?.registerEntries)
+        } finally {
+            metered.store.cancel()
+            stepped.store.cancel()
         }
 
         val guest = instance(module, StoreConfig(limits = ExecutionLimits(maxFrames = 3)))

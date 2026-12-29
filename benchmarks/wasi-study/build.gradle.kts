@@ -6,6 +6,8 @@ plugins {
 }
 
 val withComponents = findProject(":wasi-components") != null
+val serviceStudy = providers.gradleProperty("kwasm.wasiServiceStudy").orNull.toBoolean()
+require(!serviceStudy || withComponents)
 
 kotlin {
     jvmToolchain(17)
@@ -30,7 +32,11 @@ kotlin {
             }
         }
         commonMain {
-            kotlin.srcDir(if (withComponents) "src/components/kotlin" else "src/baseline/kotlin")
+            kotlin.srcDir(when {
+                serviceStudy -> "src/services/kotlin"
+                withComponents -> "src/components/kotlin"
+                else -> "src/baseline/kotlin"
+            })
             dependencies {
                 implementation(project(":core"))
                 implementation(project(":wasi"))

@@ -90,10 +90,25 @@ private suspend fun captureRelaxed(source: Instance, stop: Stop): ByteArray = co
 internal suspend fun verifySnapshotTransfers(
     input: (String) -> ByteArray?,
     output: (String, ByteArray) -> Unit,
+    components: ((String) -> ByteArray)? = null,
+) {
+    if (components != null) verifyHttpServiceTransfers(components, input, output)
+    verifyLocalTransfers(input, output)
+}
+
+private suspend fun verifyLocalTransfers(
+    input: (String) -> ByteArray?,
+    output: (String, ByteArray) -> Unit,
 ) = withTimeout(60_000L) {
     verifyComponentTransfers(input, output)
     output("vector.bin", verifyVectorSnapshot(input("vector.bin")))
     output("memory64.bin", verifyMemoryTransfer(input("memory64.bin")))
+    output("continuation.bin", verifyContinuationTransfer(input("continuation.bin")))
+    output("handoff.bin", verifyHandoffTransfer(input("handoff.bin")))
+    output("segment.bin", verifySegmentTransfer(input("segment.bin")))
+    output("descriptor.bin", verifyDescriptorTransfer(input("descriptor.bin")))
+    output("threads.bin", verifyThreadTransfer(input("threads.bin")))
+    output("numeric.bin", verifyNumericTransfer(input("numeric.bin")))
     val module = Module.decode(WatComposer.compose(relaxed))
     val baseline = Store(relaxedConfig(9))
     try {

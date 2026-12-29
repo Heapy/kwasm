@@ -169,12 +169,16 @@ def combine(reference, mode, cold, warm):
     }
 
 
-def interval(log_ratios):
+def mean_interval(samples):
     # Approximate paired 95% interval across processes, never across iterations of one JVM.
-    critical = {4: 3.182446, 8: 2.364624, 12: 2.200985, 16: 2.131450}[len(log_ratios)]
-    mean = statistics.mean(log_ratios)
-    margin = critical * statistics.stdev(log_ratios) / math.sqrt(len(log_ratios))
-    return [100 * math.expm1(t) for t in (mean, mean - margin, mean + margin)]
+    critical = {2: 12.706205, 4: 3.182446, 6: 2.570582, 8: 2.364624, 12: 2.200985, 16: 2.131450}[len(samples)]
+    mean = statistics.mean(samples)
+    margin = critical * statistics.stdev(samples) / math.sqrt(len(samples))
+    return mean, mean - margin, mean + margin
+
+
+def interval(log_ratios):
+    return [100 * math.expm1(t) for t in mean_interval(log_ratios)]
 
 
 def schedule(settings):

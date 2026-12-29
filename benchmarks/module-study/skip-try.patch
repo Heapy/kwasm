@@ -1,0 +1,9 @@
+--- a/wasm-compiler/src/commonMain/kotlin/io/heapy/kwasm/compiler/LoopSites.kt
++++ b/wasm-compiler/src/commonMain/kotlin/io/heapy/kwasm/compiler/LoopSites.kt
+@@ -46,5 +46,5 @@
+                 }
+                 is Instr.ExceptionBlock -> {
+-                    pending.add(Body(op.body, parent.path?.child(pc)))
++                    pending.add(Body(op.body, if (op is Instr.TryTable) null else parent.path?.child(pc)))
+                     if (op is Instr.LegacyTry) {
+                         for (clause in op.catches) pending.add(Body(clause.body, null))

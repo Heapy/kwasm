@@ -7,7 +7,6 @@ import io.heapy.kwasm.wasi.components.SocketOption.*
 private val ComponentResource.socket get() = this as Sockets.Socket
 
 internal fun Host.preview3Sockets(b: WasiBindings) {
-    val sockets = Sockets(this)
     P3SocketsIpNameLookup(b).resolveAddresses { name -> networkOp { sockets.policy.resolve(name) } }
     P3SocketsTypes(b).apply {
         tcpSocketConnect { s, address -> networkOp { s.socket.connect(WasiAddress.from(address)) } }

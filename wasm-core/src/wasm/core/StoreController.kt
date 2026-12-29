@@ -1,5 +1,8 @@
 package io.heapy.kwasm
 
+import io.heapy.kwasm.ir.VectorInterrupt
+import io.heapy.kwasm.ir.VectorSignalPoll
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.minusAssign
@@ -16,12 +19,16 @@ import kotlinx.coroutines.flow.update
  * In particular, resuming a pause must never erase a concurrent cancellation.
  */
 @OptIn(ExperimentalAtomicApi::class)
-internal class CheckpointSignals {
+internal class CheckpointSignals : VectorSignalPoll {
+    @Volatile override var interrupt: VectorInterrupt? = null
+    @Volatile var compiledInterrupt: VectorInterrupt? = null
+    override fun advance(): Boolean = !pending
+    var counters: ExecutionCounters? = null
     // The low two bits are independent cancellation flags. Count unresolved
     // pauses above them so one resume cannot clear a concurrent request.
     private val bits = AtomicLong(0L)
 
-    val pending: Boolean get() = bits.load() != 0L
+    override val pending: Boolean get() = bits.load() != 0L
     val pause: Boolean get() = bits.load() ushr 2 != 0L
     var invocationCancelled: Boolean
         get() = bits.load() and INVOCATION != 0L
@@ -32,6 +39,8 @@ internal class CheckpointSignals {
 
     fun requestPause() {
         bits += PAUSE
+        interrupt?.request()
+        compiledInterrupt?.request()
     }
 
     fun releasePauses(count: Long) {
@@ -42,7 +51,13 @@ internal class CheckpointSignals {
         while (true) {
             val current = bits.load()
             val next = if (value) current or mask else current and mask.inv()
-            if (next == current || bits.compareAndSet(current, next)) return
+            if (next == current || bits.compareAndSet(current, next)) {
+                if (value) {
+                    interrupt?.request()
+                    compiledInterrupt?.request()
+                }
+                return
+            }
         }
     }
 

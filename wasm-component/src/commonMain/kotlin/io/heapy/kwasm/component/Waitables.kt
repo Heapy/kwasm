@@ -62,7 +62,7 @@ internal suspend fun Activation.waitable(op: Builtin, args: List<Value>): List<V
         handles.remove(id)
         return emptyList()
     }
-    val ptr = args[1].i32().address()
+    val ptr = args[1].bits()
     val poll = WaitPoll(this, op, set, ptr)
     runtime.scheduler.collect()
     if (op.op == 0x21 || set.ready()) return poll.take()
@@ -122,7 +122,7 @@ internal class Subtask(
             if (!cancelling) trap("unexpected subtask cancellation")
             state = if (state == 0) 3 else 4
         } else {
-            val ptr = if (signature.result.layout.flat.isEmpty()) null else values.last().i32().address()
+            val ptr = if (signature.result.layout(def.options.pointer).flat.isEmpty()) null else values.last().bits()
             abi.frame.guarded { abi.lower(signature.result, value, 0, ptr) }
             abi.scope.transfer()
             state = 2
@@ -189,7 +189,10 @@ internal suspend fun Activation.subtask(op: Builtin, index: Int): List<Value> {
         } finally {
             sub.syncWait = false
         }
-        if (sub.state < 2) sub.block(runtime.scheduler.thread)
+        if (sub.state < 2) {
+            if (op.options.async) return i32(BLOCKED)
+            sub.block(runtime.scheduler.thread)
+        }
     }
     return i32(sub.take().payload)
 }

@@ -26,7 +26,7 @@ fun main(args: Array<String>): Unit = runBlocking {
         standardError = output(System.err),
     ))
     val store = Store(StoreConfig(limits = ExecutionLimits(
-        maxGcHeapBytes = 64L * 1024 * 1024, maxMemoryPages = 1024, maxTableElements = 1_000_000,
+        maxGcHeapBytes = 64L * 1024 * 1024, maxMemoryBytes = 64L * 1024 * 1024, maxTableElements = 1_000_000,
     )))
     try {
         val guest = wasi.instantiate(store, module)

@@ -2,10 +2,11 @@ package io.heapy.kwasm.snapshot
 
 import io.heapy.kwasm.*
 
-/** Object ids persist across a member's storage and all of its suspended Core stacks. */
-internal class ComponentHeap(val instances: List<Instance>, val owners: Map<Instance, Int>) {
+/** Storage, guest stacks and completed tasks share one encounter order. */
+internal class ComponentHeap(val instances: List<Instance>) {
+    val owners = SnapshotOwners(instances)
     val encoded = mutableMapOf<GuestHeapNode, Int>()
-    val decoded = mutableListOf<GuestHeapNode>()
+    val nodes = mutableListOf<GuestHeapNode>()
 }
 
 /** One bounded session per component graph. The ordinary Core format keeps its single-owner checks. */
@@ -15,8 +16,8 @@ public class ComponentCodec(
     store: Store,
     limits: SnapshotLimits,
 ) {
-    private val owners = instances.withIndex().associate { it.value to it.index }
-    private val heaps = instances.map { ComponentHeap(instances, owners) }
+    private val heap = ComponentHeap(instances)
+    public val owners: SnapshotOwners get() = heap.owners
     private var remaining = limits
 
     init {
@@ -24,25 +25,23 @@ public class ComponentCodec(
     }
 
     /** Check the large sections before the store copies any linear memory. */
-    public fun checkStorage(index: Int) {
-        SnapshotBinary.checkInstanceLimits(instances[index], remaining, local = true)
+    public fun checkStorage(index: Int, storage: GraphStorage? = null) {
+        SnapshotBinary.checkInstanceLimits(instances[index], remaining, local = true, storage = storage)
     }
 
     public fun encode(index: Int, state: RuntimeStoreSnapshot): ByteArray {
         val instance = instances[index]
-        val heap = heaps[index]
-        val first = heap.encoded.size
+        val first = heap.nodes.size
         val bytes = SnapshotBinary.encode(
             instance, instance.store, state, null, remaining, preCapturedHostStates = emptyList(), component = heap,
         )
-        account(state, heap.encoded.size - first, heap.encoded.keys.asSequence().drop(first))
+        account(state, first)
         return bytes
     }
 
     public fun decode(index: Int, bytes: ByteArray): RuntimeStoreSnapshot {
         val instance = instances[index]
-        val heap = heaps[index]
-        val first = heap.decoded.size
+        val first = heap.nodes.size
         val state = SnapshotBinary.decode(
             SnapshotSource(bytes), null, remaining, module = instance.module, aliases = instance.imports.aliases,
             storage = instance.store.snapshotStorageAllowance(instance), component = heap,
@@ -50,11 +49,12 @@ public class ComponentCodec(
             if (hosts != 0) throw SnapshotFormatException("unexpected host state inside component member")
             KwasmSnapshot.verifyCompatibility(header, config, instance.module, instance.store)
         }.state
-        account(state, heap.decoded.size - first, heap.decoded.asSequence().drop(first))
+        account(state, first)
         return state
     }
 
-    private fun account(state: RuntimeStoreSnapshot, objects: Int, nodes: Sequence<GuestHeapNode>) {
+    private fun account(state: RuntimeStoreSnapshot, first: Int) {
+        val nodes = heap.nodes.subList(first, heap.nodes.size)
         val storage = state.instance
         remaining = with(remaining) {
             copy(
@@ -64,9 +64,9 @@ public class ComponentCodec(
                 maxTableElements = maxTableElements - storage.tables.sumOf { it.size },
                 maxGlobals = maxGlobals - storage.globals().size,
                 maxValues = maxValues - state.valueStack().size,
-                maxFrames = maxFrames - state.frames.size,
-                maxHeapObjects = maxHeapObjects - objects,
-                maxHeapValues = maxHeapValues - nodes.sumOf { it.size },
+                maxFrames = maxFrames - state.frames.size - nodes.sumOf { (it as? GuestContinuation)?.suspendedFrameCount ?: 0 },
+                maxHeapObjects = maxHeapObjects - nodes.size,
+                maxHeapValues = maxHeapValues - nodes.sumOf { it.size + if (it is StructObject && it.hasDescriptor) 1 else 0 },
             )
         }
     }

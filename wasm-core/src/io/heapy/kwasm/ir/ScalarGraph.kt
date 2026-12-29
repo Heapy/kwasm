@@ -3,6 +3,7 @@ package io.heapy.kwasm.ir
 import io.heapy.kwasm.binary.ControlKind
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Instr
+import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
 import kotlin.jvm.JvmInline
 
@@ -35,7 +36,7 @@ internal enum class ScalarDomain(val vectors: Boolean = false, val floating: Boo
         ValType.I64 -> if (this == I32) INTEGERS else this
         ValType.F32, ValType.F64 -> if (vectors) VECTOR_FLOAT else FLOATING
         ValType.V128 -> if (floating) VECTOR_FLOAT else VECTOR
-        else -> error("non-numeric type $type")
+        is RefType -> this // separate managed slots in a reference-capable flow
     }
 }
 
@@ -179,6 +180,9 @@ internal object ScalarOp {
     const val NUMERIC = 17
     const val CHECKED = 18
     const val RESUME = 20 // planning only, encoded as an END that publishes its own source site
+    // Compiler boundary. The dispatcher performs the call and supplies its results on reentry.
+    const val INVOKE = 38
+    const val REFERENCE = 39 // inputs consumed in left, descriptor at the original PC
 
     // A SIMD row retains the immutable literal, mask or memory descriptor at the original PC.
     const val SIMD = 30

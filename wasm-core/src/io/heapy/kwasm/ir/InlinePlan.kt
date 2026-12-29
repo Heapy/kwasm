@@ -5,7 +5,7 @@ import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.RefType
 
-/** A complete call path with a peak of one operand and no observable writes. */
+/** A complete call path with no observable writes. Indexed reads check their own operand peak. */
 internal sealed class InlinePlan(val cost: Int, val results: Int = 1) {
     class Argument(val index: Int, cost: Int) : InlinePlan(cost)
     class Field(val index: Int, val signed: Boolean, val cast: RefType?, cost: Int) : InlinePlan(cost)
@@ -19,6 +19,8 @@ internal sealed class InlinePlan(val cost: Int, val results: Int = 1) {
         cost: Int,
         /** Source charge through the second call, or zero for two direct reads. */
         val throughLastCall: Int = 0,
+        val testGetter: Int = -1,
+        val valueGetter: Int = -1,
     ) : InlinePlan(cost)
 }
 
@@ -42,7 +44,7 @@ internal fun ExecutableBody.inlinePlan(source: List<Instr>, module: Module?): In
         2, 3 -> {
             // A tee after the cast writes a local that dies on return.
             if (last == 3 && this[2].opcode != 0x22) return null
-            (source[1] as? Instr.RefCast)?.targetType ?: return null
+            (source[1] as? Instr.RefCast)?.takeUnless { it.descriptor }?.targetType ?: return null
         }
         else -> return null
     }
@@ -65,6 +67,7 @@ private fun ExecutableBody.guardedRead(source: List<Instr>, module: Module?): In
     return InlinePlan.FieldIfNull(
         first.index, second.index, second.signed, size + first.cost + second.cost,
         throughLastCall = 7 + first.cost,
+        testGetter = test.immediate, valueGetter = value.immediate,
     )
 }
 

@@ -1,6 +1,7 @@
 package io.heapy.kwasm.gradle
 
 import io.heapy.kwasm.ExperimentalKwasmApi
+import org.gradle.api.Action
 import org.gradle.api.Project
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
@@ -23,6 +24,12 @@ public open class KwasmExtension @Inject constructor(
     objects: ObjectFactory,
     layout: ProjectLayout,
 ) {
+    @ExperimentalKwasmApi
+    public val aot: AotOptions = objects.newInstance(AotOptions::class.java)
+
+    @ExperimentalKwasmApi
+    public fun aot(configure: Action<in AotOptions>): Unit = configure.execute(aot)
+
     /**
      * Gradle path of the Kotlin/Wasm guest project, for example `:guest`.
      */

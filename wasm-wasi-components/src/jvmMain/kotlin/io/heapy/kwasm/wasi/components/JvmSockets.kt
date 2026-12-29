@@ -61,10 +61,11 @@ internal actual fun openSocket(tcp: Boolean, ipv6: Boolean): SocketIO = nio {
     ))
 }
 
-private class JvmSocket(private var channel: NetworkChannel) : SocketIO {
+internal class JvmSocket(private var channel: NetworkChannel) : SocketIO {
     private val tcp get() = channel as SocketChannel
     private val udp get() = channel as DatagramChannel
     private var buffer: ByteBuffer? = null
+    private var selector: Selector? = null
 
     init {
         try {
@@ -120,6 +121,20 @@ private class JvmSocket(private var channel: NetworkChannel) : SocketIO {
     override fun connect(address: WasiAddress): Boolean = nio { tcp.connect(address.nio()) }
     override fun finishConnect(): Boolean = nio { tcp.finishConnect() }
 
+    override fun ready(write: Boolean): Boolean = nio {
+        val events = when (channel) {
+            is ServerSocketChannel -> SelectionKey.OP_ACCEPT
+            is SocketChannel -> SelectionKey.OP_CONNECT
+            else -> if (write) SelectionKey.OP_WRITE else SelectionKey.OP_READ
+        }
+        val poll = selector ?: Selector.open().also { selector = it }
+        val source = channel as SelectableChannel
+        val key = source.keyFor(poll)?.interestOps(events) ?: source.register(poll, events)
+        poll.selectedKeys().clear()
+        poll.selectNow()
+        key in poll.selectedKeys() && key.readyOps() and events != 0
+    }
+
     private fun input(size: Int): ByteBuffer {
         val b = buffer?.takeIf { it.capacity() >= size } ?: ByteBuffer.allocate(size).also { buffer = it }
         b.clear()
@@ -155,6 +170,14 @@ private class JvmSocket(private var channel: NetworkChannel) : SocketIO {
         b.array().copyOf(b.position()) to sender.wasi()
     }
 
+    // Android and small JDK images may omit the extended options module.
+    private fun tcpSetting(name: String, n: Int) {
+        val supported = channel.supportedOptions().firstOrNull { it.name() == name && it.type() == Int::class.javaObjectType }
+            ?: return
+        @Suppress("UNCHECKED_CAST")
+        channel.setOption(supported as java.net.SocketOption<Int>, n)
+    }
+
     override fun option(key: SocketOption, value: Long) {
         nio {
             when (key) {
@@ -165,12 +188,17 @@ private class JvmSocket(private var channel: NetworkChannel) : SocketIO {
                 SocketOption.Send -> if (channel !is ServerSocketChannel) {
                     channel.setOption(StandardSocketOptions.SO_SNDBUF, value.toInt())
                 }
-                else -> Unit
+                SocketOption.Idle -> tcpSetting("TCP_KEEPIDLE", (value / 1_000_000_000L).toInt())
+                SocketOption.Interval -> tcpSetting("TCP_KEEPINTERVAL", (value / 1_000_000_000L).toInt())
+                SocketOption.Count -> tcpSetting("TCP_KEEPCOUNT", value.toInt())
+                SocketOption.Backlog -> netFail("not-supported")
+                SocketOption.Hop -> Unit // NIO has no unicast hop-limit option.
             }
         }
     }
 
     override fun close() {
+        try { selector?.close() } catch (_: IOException) {}
         try { channel.close() } catch (_: IOException) {}
     }
 }

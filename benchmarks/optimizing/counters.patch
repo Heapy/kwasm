@@ -1,0 +1,97 @@
+--- a/wasm-core/src/wasm/core/CompiledFrame.kt
++++ b/wasm-core/src/wasm/core/CompiledFrame.kt
+@@ -51,5 +51,5 @@
+             store.stack.values.size != base + operands || layout.locals != call.localCount
+         ) {
+-            refused++
++            if (signals.counters != null) refused++
+             return CompiledCode.UNAVAILABLE
+         }
+@@ -72,7 +72,9 @@
+         try {
+             val result = region.code.run(this, block)
+-            if (result == CompiledCode.UNAVAILABLE) refused++ else {
+-                entries++
+-                if (result == 0) completions++
++            if (signals.counters != null) {
++                if (result == CompiledCode.UNAVAILABLE) refused++ else {
++                    entries++
++                    if (result == 0) completions++
++                }
+             }
+             return result
+@@ -89,6 +91,8 @@
+         if (checked) onBackedge?.invoke()
+         if (!checkpoint(cost)) return false
+-        backedges++
+-        owner?.let { it.backedges++ }
++        if (signals.counters != null) {
++            backedges++
++            owner?.let { it.backedges++ }
++        }
+         return true
+     }
+@@ -169,5 +173,5 @@
+                 meter.renew()
+             }
+-            instructions += through
++            if (signals.counters != null) instructions += through
+         }
+         return true
+@@ -181,5 +185,5 @@
+             } else meter.remaining = interval
+         }
+-        instructions += cost
++        if (signals.counters != null) instructions += cost
+         return true
+     }
+@@ -187,5 +191,5 @@
+     public fun leave(cost: Int, exit: Int = 0): Int {
+         if (checked) meter.remaining -= cost
+-        instructions += cost
++        if (signals.counters != null) instructions += cost
+         return exit
+     }
+@@ -213,7 +217,9 @@
+             val charge = cost.toLong() * paid
+             if (checked) meter.commitLoop(charge, bound)
+-            instructions += charge
+-            backedges += paid
+-            owner?.let { it.backedges += paid }
++            if (signals.counters != null) {
++                instructions += charge
++                backedges += paid
++                owner?.let { it.backedges += paid }
++            }
+         }
+         if (checked && interrupted) onBackedge?.invoke()
+--- a/wasm-core/src/wasm/core/RegisterExecution.kt
++++ b/wasm-core/src/wasm/core/RegisterExecution.kt
+@@ -75,5 +75,5 @@
+     // Self-calls and isolated loops charge the same enclosing function until publication.
+     val owner = signals.counters?.owner(frame)
+-    workspace.entries++
++    if (signals.counters != null) workspace.entries++
+     // Metered leaves specialize on slot width. In the unmetered i32 loop a constant
+     // null owner removes the counter check from every backedge and self-call.
+@@ -98,5 +98,5 @@
+     if (globalCount != 0) writeGlobals(slots, frame.instance)
+     if (exit.pc >= 0) {
+-        workspace.exits++
++        if (signals.counters != null) workspace.exits++
+         publish(store, frame, exit.depth, exit.pc)
+         return false
+@@ -128,5 +128,5 @@
+     if (globalCount != 0 && !readGlobals(slots, instance)) return false
+     readLocals(slots, values, base, parameters)
+-    workspace.entries++
++    if (signals.counters != null) workspace.entries++
+     val exit = if (mixed) {
+         for (i in parameters until locals) slots.setWide(i, stride, 0)
+@@ -137,5 +137,5 @@
+     }
+     if (exit.pc >= 0) {
+-        workspace.exits++
++        if (signals.counters != null) workspace.exits++
+         return false
+     }

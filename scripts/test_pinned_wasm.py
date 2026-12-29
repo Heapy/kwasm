@@ -1,6 +1,7 @@
 """Regression checks for staging and per-target conformance evidence."""
 
 from pathlib import Path
+import csv
 import json
 import subprocess
 import sys
@@ -21,13 +22,19 @@ converter-excluded scripts (not executed): 0
 """
 RESULT = "TCK: 258 manifest(s), 65199 command(s), 65199 passed, 0 failed, 0 excluded, 0 manifest error(s)"
 WASI = "kwasm official WASI Preview 1: 72 fixture(s), 72 passed, 0 failed, 0 excluded"
+# Replay the checked-in call inventory, then invalidate one observation at a time.
+with (VERIFY.parents[1] / "wasm-tck/components/calls-jvm.csv").open(newline="") as stream:
+    MEMBERS = list(csv.DictReader(stream))
 for minor, upstream in ((2, 0), (3, 44)):
     cases = json.loads((VERIFY.parents[1] / f"wasm-tck/components/p{minor}.json").read_text())
     for case in cases:
         WASI += f'\nkwasm WASI 0.{minor} PASS {case["name"]} {case["entry"]}'
+        WASI += f'\nkwasm WIT calls {case["name"]}'
+        WASI += "".join(" " + row["member"] for row in MEMBERS
+                        if case["name"] in row["guestImportsCalled"].split())
     WASI += f"\nkwasm WASI 0.{minor} corpus: {len(cases)}/{len(cases)} passed, {upstream} upstream, 0 skipped"
 for line in (VERIFY.parents[1] / "wasm-tck/components/stable.wit.txt").read_text().splitlines():
-    if line.startswith("world ") and "@0.3.3 " in line:
+    if line.startswith("world "):
         for abi in ("sync", "callback"):
             WASI += f"\nkwasm WIT link {line.split()[1]} {abi}"
 for enabled in ("false", "true"):
@@ -133,6 +140,9 @@ class PinnedWasmTest(unittest.TestCase):
                 [sys.executable, str(TRANSFER), *args], cwd=self.root, capture_output=True, text=True,
             )
             self.assertEqual(valid, result.returncode == 0, result.stdout + result.stderr)
+            if valid:
+                count = 16 if "--http" in args else 14
+                self.assertIn(f"{count} portable snapshots", result.stdout)
 
         line = "kwasm portable snapshot hex: 12ab"
         for target in ("a", "b"):
@@ -140,6 +150,12 @@ class PinnedWasmTest(unittest.TestCase):
             directory.mkdir(parents=True)
             (directory / "vector.bin").write_bytes(bytes(65887))
             (directory / "memory64.bin").write_bytes(bytes(65999))
+            (directory / "continuation.bin").write_bytes(bytes(529))
+            (directory / "handoff.bin").write_bytes(bytes(398))
+            (directory / "segment.bin").write_bytes(bytes(1212))
+            (directory / "descriptor.bin").write_bytes(bytes(303))
+            (directory / "threads.bin").write_bytes(bytes(134140))
+            (directory / "numeric.bin").write_bytes(bytes(408))
             for stop in ("pause", "fuel", "import", "timer", "write"):
                 (directory / f"{stop}.bin").write_bytes(stop.encode())
         report("a", line)
@@ -155,16 +171,62 @@ class PinnedWasmTest(unittest.TestCase):
         verify("--received", "snapshot", "b", valid=False)
         report("b", "kwasm portable snapshot: restored external bytes\n"
                     "kwasm vector snapshot: restored external bytes\n"
-                    "kwasm memory64 snapshot: restored external bytes\n" +
+                    "kwasm memory64 snapshot: restored external bytes\n"
+                    "kwasm continuation snapshot: restored external bytes\n"
+                    "kwasm handoff snapshot: restored external bytes\n"
+                    "kwasm segment snapshot: restored external bytes\n"
+                    "kwasm descriptor snapshot: restored external bytes\n"
+                    "kwasm threads snapshot: restored external bytes\n"
+                    "kwasm numeric snapshot: restored external bytes\n" +
                     "".join(f"kwasm {stop}.bin snapshot: restored external bytes\n"
                             for stop in ("pause", "fuel", "import", "timer", "write")) + line)
+        verify("--http", "--received", "snapshot", "b", valid=False)
+        http = "".join(
+            f"kwasm http-p{m}.bin transfer: {guest} sha256={'a' * 64} fuel=100,75 "
+            f"calls=2/{'b' * 64} final={'c' * 64}\n"
+            f"kwasm http-p{m}.bin snapshot: restored external bytes\n"
+            for m, guest in ((2, "kotlin-proxy.wasm"), (3, "http-service-echo.wasm"))
+        )
+        for m in (2, 3):
+            for folder in (self.root, self.tck / "transfer/a", self.tck / "transfer/b"):
+                (folder / f"http-p{m}.bin").write_bytes(bytes([m]) * 16384)
+        xml = self.tck / "test-results/b/TEST-GeneratedSpecCorpusTest.xml"
+        prior = xml.read_text()
+        xml.write_text(prior.replace(line, http + line))
+        report("a", http + "\n" + line)
+        verify("--http", "--write", "snapshot", "a", "b", valid=True)
+        for bad in (http.replace("100,75", "100,100"), http.replace("p2.bin snapshot", "pX.bin snapshot"),
+                    http.replace("100,75", "100,76"), http.replace("calls=2/", "calls=3/"),
+                    http.replace("final=c", "final=d"), http.replace("b" * 64, "e" * 64), http * 2):
+            xml.write_text(prior.replace(line, bad + line))
+            verify("--http", "--received", "snapshot", "b", valid=False)
+        xml.write_text(prior.replace(line, http + line))
+        verify("--http", "--received", "snapshot", "--reply-dir", "http-return", "b", valid=True)
+        proof = self.root / "http-requests.json"
+        reply = self.root / "http-return/http-requests.json"
+        self.assertEqual(proof.read_bytes(), reply.read_bytes())
+        for bad in ("null", "[]", "{}", "{"):
+            proof.write_text(bad)
+            verify("--http", "--received", "snapshot", "b", valid=False)
+        proof.write_bytes(reply.read_bytes())
+        (self.root / "http-p3.bin").write_bytes(b"other")
+        verify("--http", "--received", "snapshot", "b", valid=False)
+        xml.write_text(prior)
+        handoff = self.tck / "transfer/b/handoff.bin"
+        handoff.write_bytes(bytes(398) + b"x")
+        verify("--received", "snapshot", "b", valid=False)
+        handoff.write_bytes(bytes(398))
+        segment = self.tck / "transfer/b/segment.bin"
+        segment.write_bytes(bytes(1213))
+        verify("--received", "snapshot", "b", valid=False)
+        segment.write_bytes(bytes(1212))
         vector = self.tck / "transfer/b/vector.bin"
         vector.write_bytes(bytes(65886) + b"x")
         verify("--received", "snapshot", "b", valid=False)
         vector.write_bytes(bytes(65887))
         verify("--received", "snapshot", "b", valid=True)
         verify("--received", "snapshot", "--reply-dir", "return", "b", valid=True)
-        for name in ("portable.bin", "vector.bin", "memory64.bin", "pause.bin", "import.bin", "fuel.bin", "timer.bin", "write.bin"):
+        for name in ("portable.bin", "vector.bin", "memory64.bin", "continuation.bin", "handoff.bin", "segment.bin", "descriptor.bin", "threads.bin", "numeric.bin", "pause.bin", "import.bin", "fuel.bin", "timer.bin", "write.bin"):
             expected = self.root / ("snapshot" if name == "portable.bin" else name)
             self.assertEqual(expected.read_bytes(), (self.root / "return" / name).read_bytes())
         memory = self.tck / "transfer/b/memory64.bin"
@@ -177,7 +239,7 @@ class PinnedWasmTest(unittest.TestCase):
         (self.root / "snapshot").write_bytes(b"changed")
         verify("--received", "snapshot", "b", valid=False)
 
-    def test_jvm_needs_both_replays_and_cannot_supply_another_targets_evidence(self):
+    def test_jvm_needs_all_replays_and_cannot_supply_another_targets_evidence(self):
         self.populate(self.generated, "json")
         (self.generated / "_conversion-summary.txt").write_text(SUMMARY)
         directory = self.tck / "test-results/jvmTest"
@@ -192,20 +254,71 @@ class PinnedWasmTest(unittest.TestCase):
         report("SimdDifferential", "kwasm Wasmtime SIMD: 236 opcodes, 10450 cases passed")
         report("RelaxedSimd", EXTRA)
         runtime = (f"{STEPPED}\nkwasm generated {RESULT}\nkwasm stepped {RESULT}\nkwasm deterministic {RESULT}\n"
+                   f"kwasm JVM bytecode {RESULT}\nkwasm JVM bytecode installed 23 functions with 51 entries\n"
                    "kwasm alternatives: 32 either command(s)\nkwasm SIMD malformed text: 509 command(s)")
+        jit = (f"kwasm JVM JIT {RESULT}\n"
+               "kwasm JVM JIT armed 8 loops, loaded 2 classes, 7 entries, 49 refusals checked")
+        report("LoopAdmissionCorpus", jit)
         for incomplete in (runtime, COMPOSER, f"{runtime}\n{runtime}\n{COMPOSER}"):
             report("GeneratedSpecCorpus", incomplete)
             self.verify(":tck:jvmTest", valid=False)
-        for broken in ("stepped", "deterministic", "32 either", "509 command", "113fd"):
+        for broken in ("stepped", "deterministic", "JVM bytecode TCK", "32 either", "509 command", "113fd"):
             report("GeneratedSpecCorpus", f"{runtime}\n{COMPOSER}".replace(broken, "incomplete"))
             self.verify(":tck:jvmTest", valid=False)
+        for missing in ("23 functions", "51 entries"):
+            report("GeneratedSpecCorpus", f"{runtime}\n{COMPOSER}".replace(missing, "0 " + missing.split()[1]))
+            self.verify(":tck:jvmTest", valid=False)
         report("GeneratedSpecCorpus", f"{runtime}\n{COMPOSER}")
+        for token in ("65199 passed", "8 loops", "2 classes", "7 entries", "49 refusals"):
+            report("LoopAdmissionCorpus", jit.replace(token, "0 " + token.split()[1]))
+            self.verify(":tck:jvmTest", valid=False)
+        report("LoopAdmissionCorpus", f"{jit}\n{jit}")
+        self.verify(":tck:jvmTest", valid=False)
+        report("LoopAdmissionCorpus", jit)
         self.verify(":tck:jvmTest", valid=True)
+        self.verify("--kotlin-aot", ":tck:jvmTest", valid=False)
+        kotlin = (f"kwasm Kotlin AOT {RESULT}\nkwasm Kotlin AOT installed 23 functions with 51 entries\n"
+                  "kwasm Kotlin AOT managed 3 entries")
+        for bad in ("23 functions", "51 entries", "65199 passed", "3 entries"):
+            report("KotlinAotCorpus", kotlin.replace(bad, "0 " + bad.split()[1]))
+            self.verify("--kotlin-aot", ":tck:jvmTest", valid=False)
+        report("KotlinAotCorpus", kotlin)
+        self.verify("--kotlin-aot", ":tck:jvmTest", valid=True)
+        register = kotlin.replace("Kotlin AOT", "Managed register")
+        report("ManagedRegisterCorpus", register.replace("3 entries", "52 entries"))
+        self.verify("--managed-register", ":tck:jvmTest", valid=False)
+        report("ManagedRegisterCorpus", register)
+        self.verify("--reports", "reports", "--kotlin-aot", "--managed-register", ":tck:jvmTest", valid=True)
+        core = json.loads((self.root / "reports/jvmTest/core.json").read_bytes())["results"]
+        self.assertEqual((258, 65199), (core["manifests"], core["commands"]))
+        saved = core["compiled"]
+        self.assertEqual(dict(armed=8, loaded=2, entries=7, refusals=49), saved["JVM JIT"])
+        self.assertEqual(dict(functions=23, entries=51), saved["JVM bytecode"])
+        self.assertEqual(dict(functions=23, entries=51, managed=3), saved["Kotlin AOT"])
+        self.assertEqual(saved["Kotlin AOT"], saved["Managed register"])
         for broken in (
             WASI.replace("cli-env.wasm wasi:cli/run@0.3.0", "cli-env.wasm wasi:cli/run@0.2.0"),
             WASI.replace("reverse=true", "reverse=false"),
             WASI.replace("wasi:http/middleware@0.3.3 callback", "wasi:http/middleware@0.3.3 sync"),
-            WASI.replace("3/3 passed", "2/3 passed"),
+            WASI.replace("11/11 passed", "10/11 passed"),
+            WASI.replace(" wasi:io/error@0.2.12#[method]error.to-debug-string", ""),
+            WASI.replace(" wasi:http/types@0.2.12#[method]future-trailers.get", ""),
+            WASI.replace(" wasi:io/streams@0.2.12#[method]output-stream.blocking-splice", ""),
+            WASI.replace(" wasi:random/insecure-seed@0.2.12#insecure-seed", ""),
+            WASI.replace("50/50 passed", "49/50 passed"),
+            WASI.replace(" wasi:cli/exit@0.3.3#exit-with-code", ""),
+            WASI.replace(" wasi:http/types@0.3.3#[static]response.consume-body", ""),
+            WASI.replace(" wasi:filesystem/types@0.3.3#[method]descriptor.readlink-at", ""),
+            WASI.replace(" wasi:sockets/tcp@0.2.12#[method]tcp-socket.accept", ""),
+            WASI.replace(" wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-keep-alive-idle-time", ""),
+            WASI.replace(" wasi:sockets/udp@0.2.12#[method]udp-socket.remote-address", ""),
+            WASI.replace(" wasi:sockets/types@0.3.3#[method]tcp-socket.get-remote-address", ""),
+            WASI.replace(" wasi:sockets/types@0.3.3#[method]udp-socket.send", ""),
+            WASI.replace(" wasi:io/poll@0.2.12#[method]pollable.block", ""),
+            WASI.replace(" wasi:http/types@0.2.12#[static]response-outparam.set", ""),
+            WASI.replace(" wasi:http/client@0.3.3#send", ""),
+            WASI.replace(" wasi:filesystem/types@0.2.12#[method]descriptor.write", ""),
+            WASI.replace("kwasm WIT calls sum-p2.wasm", "kwasm WIT calls sum-p2.wasm wasi:sockets/types@0.3.3#[method]udp-socket.send"),
             WASI + "\nkwasm WASI 0.2 PASS sum-p2.wasm wasi:cli/run@0.2.12",
             WASI.split("\n")[0],
         ):

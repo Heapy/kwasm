@@ -1,13 +1,27 @@
 package io.heapy.kwasm.study
 
+import io.heapy.kwasm.Store
 import io.heapy.kwasm.ir.VectorCompiler
+import io.heapy.kwasm.ir.VectorInterrupt
 import io.heapy.kwasm.ir.VectorKernel
 import io.heapy.kwasm.ir.VectorKernelSpec
+import io.heapy.kwasm.ir.VectorLoopCompiler
+import io.heapy.kwasm.ir.VectorLoopKernel
+import io.heapy.kwasm.ir.VectorLoopSpec
+import io.heapy.kwasm.kotlinVectorLoops
 import kotlin.time.measureTime
 
+internal class Pins {
+    var foreignCalls = 0
+    var guest = 0
+    var flag = 0
+}
+
 /** One bounded, thread-confined cache per study process. Close after all stores stop. */
-internal abstract class Backend(val name: String) : VectorCompiler, AutoCloseable {
-    private val cache = mutableMapOf<VectorKernelSpec, VectorKernel>()
+internal abstract class CachedBackend<S : VectorLoopSpec, K : Any>(val name: String) : AutoCloseable {
+    private val cache = mutableMapOf<S, K>()
+    var pins: Pins? = null
+    val single: K get() = cache.values.single()
     val compiled: Int get() = cache.size
     var hits = 0
         private set
@@ -16,25 +30,44 @@ internal abstract class Backend(val name: String) : VectorCompiler, AutoCloseabl
     var bytes = 0L
         protected set
 
-    final override fun compile(spec: VectorKernelSpec): VectorKernel? {
+    fun compile(spec: S): K? {
         cache[spec]?.let {
             hits++
             return it
         }
         if (cache.size == 32) return null
-        val kernel: VectorKernel?
+        val kernel: K?
         nanos += measureTime { kernel = emit(spec) }.inWholeNanoseconds
         if (kernel != null) cache[spec] = kernel
         return kernel
     }
 
-    protected abstract fun emit(spec: VectorKernelSpec): VectorKernel?
+    protected abstract fun emit(spec: S): K?
+    abstract fun install(store: Store)
 
     override fun close() {
         cache.clear()
     }
 }
 
+internal abstract class Backend(name: String) : CachedBackend<VectorKernelSpec, VectorKernel>(name), VectorCompiler {
+    override fun install(store: Store) = store.installVectorCompiler(this)
+}
+
+internal abstract class LoopBackend(name: String) :
+    CachedBackend<VectorLoopSpec, VectorLoopKernel>(name), VectorLoopCompiler {
+    open fun interrupt(): VectorInterrupt? = null
+    override fun install(store: Store) = store.installVectorLoops(this, interrupt = interrupt())
+}
+
+internal fun loopModes(): List<String> = listOf("loop-kotlin") + platformLoops()
+
+internal fun loopBackend(name: String): LoopBackend = if (name == "loop-kotlin") object : LoopBackend(name) {
+    override fun emit(spec: VectorLoopSpec): VectorLoopKernel? = kotlinVectorLoops.compile(spec)
+} else platformLoop(name)
+
+internal expect fun platformLoops(): List<String>
+internal expect fun platformLoop(name: String): LoopBackend
 internal expect fun platformBackends(): List<String>
 internal expect fun platformBackend(name: String): Backend
 internal expect fun allocatedBytes(body: () -> Unit): Long

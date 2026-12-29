@@ -1,0 +1,57 @@
+--- a/wasm-core/src/wasm/core/Memory.kt
++++ b/wasm-core/src/wasm/core/Memory.kt
+@@ -6,5 +6,5 @@
+ /** Little-endian linear memory. Bounds are in bytes, growth counts guest pages. */
+ @io.heapy.kwasm.ExperimentalKwasmApi
+-public class MemoryInstance(initial: MemoryType) {
++public class MemoryInstance(initial: MemoryType, internal val segment: SharedSegment? = null) {
+     internal var budget: StorageBudget? = null
+     private val minimumPages: ULong = initial.limits.min
+@@ -38,5 +38,5 @@
+             bytes = EMPTY
+         } else {
+-            bytes = allocate(byteSize.toInt())
++            bytes = segment?.attach(initial) ?: allocate(byteSize.toInt())
+                 ?: throw InstantiationFailure("memory minimum $minimumPages pages cannot be allocated by this backend")
+         }
+--- a/wasm-core/src/wasm/core/AtomicInstructions.kt
++++ b/wasm-core/src/wasm/core/AtomicInstructions.kt
+@@ -5,5 +5,7 @@
+ import io.heapy.kwasm.binary.ValType
+ 
+-internal class AtomicWait(val memory: MemoryInstance, val address: Long, val timeoutNanos: Long, val width: Int)
++internal class AtomicWait(val memory: MemoryInstance, val address: Long, val timeoutNanos: Long, val width: Int) {
++    var signal: kotlinx.coroutines.CompletableDeferred<Unit>? = null
++}
+ 
+ /**
+@@ -12,4 +14,10 @@
+  */
+ internal fun executeAtomic(instance: Instance, instruction: Atomic): AtomicWait? {
++    val segment = instance.memories.singleOrNull()?.segment
++    if (segment == null) return performAtomic(instance, instruction)
++    return segment.atomic { performAtomic(instance, instruction) }
++}
++
++private fun performAtomic(instance: Instance, instruction: Atomic): AtomicWait? {
+     val op = instruction.operation
+     // Each owner runs one instruction to completion. The resulting total
+@@ -46,5 +54,5 @@
+     when (op.kind) {
+         NOTIFY -> {
+-            stack.addLastI32(store.threadGroup?.notify(memory, addr, value) ?: 0)
++            stack.addLastI32(memory.segment?.wake(addr, value) ?: store.threadGroup?.notify(memory, addr, value) ?: 0)
+             return null
+         }
+--- a/wasm-core/src/wasm/core/GuestThreads.kt
++++ b/wasm-core/src/wasm/core/GuestThreads.kt
+@@ -311,4 +311,9 @@
+     val wait = checkNotNull(atomicWait)
+     beginAtomicWait()
++    wait.signal?.let {
++        it.await()
++        finishAtomicWait(0)
++        return
++    }
+     if (wait.timeoutNanos < 0) awaitCancellation()
+     delay(wait.timeoutNanos.nanoseconds)

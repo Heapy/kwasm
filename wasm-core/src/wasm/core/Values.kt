@@ -55,6 +55,7 @@ public sealed class Value {
         }
         /** A nullable reference to a guest struct or array object. */
         public data class Gc(public val value: GcObject?) : Ref()
+        public data class Cont(public val value: GuestContinuation?) : Ref()
         /** A nullable standardized exception reference. */
         public data class Exn(public val value: GuestException?) : Ref()
         /**
@@ -77,6 +78,7 @@ public sealed class Value {
         public val NULL_FUNC: Ref.Func = Ref.Func(-1)
         public val NULL_EXTERN: Ref.Extern = Ref.Extern(-1)
         public val NULL_GC: Ref.Gc = Ref.Gc(null)
+        public val NULL_CONT: Ref.Cont = Ref.Cont(null)
         public val NULL_EXN: Ref.Exn = Ref.Exn(null)
     }
 }
@@ -105,6 +107,7 @@ public sealed class GuestHeapNode {
 internal fun Value?.heapNode(): GuestHeapNode? = when (this) {
     is Value.Ref.Gc -> value
     is Value.Ref.Exn -> value
+    is Value.Ref.Cont -> value
     is Value.Ref.Host -> (externalizedGuestOrNull() as? Value.Ref.Gc)?.value
     else -> null
 }
@@ -164,6 +167,7 @@ public fun Value.isNullRef(): Boolean =
         is Value.Ref.Host -> value == null
         is Value.Ref.Gc -> value == null
         is Value.Ref.Exn -> value == null
+        is Value.Ref.Cont -> value == null
         is Value.Ref.I31 -> false
         is Value.Ref.AnyExtern -> false
         else -> false
@@ -215,6 +219,7 @@ internal tailrec fun sameReference(left: Value.Ref, right: Value.Ref): Boolean =
     left is Value.Ref.Extern && right is Value.Ref.Extern -> left.handle == right.handle
     left is Value.Ref.Host && right is Value.Ref.Host -> left.value === right.value
     left is Value.Ref.Gc && right is Value.Ref.Gc -> left.value === right.value
+    left is Value.Ref.Cont && right is Value.Ref.Cont -> left.value === right.value
     left is Value.Ref.Exn && right is Value.Ref.Exn -> left.value === right.value
     left is Value.Ref.AnyExtern && right is Value.Ref.AnyExtern ->
         sameReference(left.external, right.external)

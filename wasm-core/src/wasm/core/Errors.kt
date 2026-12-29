@@ -25,6 +25,14 @@ public class LinkException(
 public class InstantiationFailure(message: String, cause: Throwable? = null) :
     WasmInstantiationException("instantiation failed: $message", cause)
 
+/** No enclosing resume handled this suspension. */
+@io.heapy.kwasm.ExperimentalKwasmApi
+public class UnhandledWasmSuspension(
+    public val tag: TagInstance,
+    public val arguments: List<Value>,
+    public val guestStack: List<GuestStackFrame>,
+) : KwasmException("unhandled WebAssembly suspension")
+
 /** A guest exception that escaped every guest handler. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 public class UncaughtWasmException(public val exception: GuestException) :
@@ -52,13 +60,20 @@ public enum class TrapKind(public val specMessage: String) {
     INTEGER_OVERFLOW("integer overflow"),
     INVALID_CONVERSION_TO_INTEGER("invalid conversion to integer"),
     OUT_OF_BOUNDS_MEMORY_ACCESS("out of bounds memory access"),
+    UNALIGNED_ATOMIC("unaligned atomic"),
+    EXPECTED_SHARED_MEMORY("expected shared memory"),
     UNDEFINED_ELEMENT("undefined element"),
     UNINITIALIZED_ELEMENT("uninitialized element"),
     INDIRECT_CALL_TYPE_MISMATCH("indirect call type mismatch"),
     INDIRECT_CALL_NULL("uninitialized element"),
     NULL_FUNCTION_REFERENCE("null function reference"),
     NULL_REFERENCE("null reference"),
+    NULL_CONTINUATION("null continuation reference"),
+    NULL_EXCEPTION("null exception reference"),
+    CONTINUATION_CONSUMED("continuation already consumed"),
     CAST_FAILURE("cast failure"),
+    NULL_DESCRIPTOR("null descriptor reference"),
+    DESCRIPTOR_CAST_FAILURE("descriptor cast failure"),
     ARRAY_OUT_OF_BOUNDS("array out of bounds"),
     TABLE_OUT_OF_BOUNDS("table out of bounds"),
     STACK_EXHAUSTED("value stack exhausted"),

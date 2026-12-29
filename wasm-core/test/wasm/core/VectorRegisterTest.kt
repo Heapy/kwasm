@@ -20,6 +20,7 @@ import io.heapy.kwasm.binary.Limits
 import io.heapy.kwasm.binary.Memory
 import io.heapy.kwasm.binary.MemoryType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ModuleFeatures
 import io.heapy.kwasm.binary.Mutability
 import io.heapy.kwasm.binary.SimdImmediate
 import io.heapy.kwasm.binary.SimdOperator
@@ -66,8 +67,8 @@ class VectorRegisterTest {
     }
 
     @Test
-    fun eachOfThe256OpcodesRunsInTheRegisterLoopAndMatchesStepping(): Unit = runBlocking {
-        val program = validatedModule {
+    fun everyVectorOpcodeRunsInTheRegisterLoopAndMatchesStepping(): Unit = runBlocking {
+        val program = validatedModule(ModuleFeatures(halfPrecision = true)) {
             memories += Memory(MemoryType(Limits(1u, null)))
             for (op in SimdOperator.entries) {
                 val params = if (op.memoryBytes == 0) op.inputs else listOf(i) + op.inputs
@@ -97,7 +98,7 @@ class VectorRegisterTest {
                 assertContentEquals(slow.memories[0].load(0, data.size), fast.memories[0].load(0, data.size), label)
             }
         }
-        assertEquals(256L, fast.store.registerEntries)
+        assertEquals(SimdOperator.entries.size.toLong(), fast.store.registerEntries)
         assertEquals(0L, fast.store.registerExits)
         assertEquals(0L, slow.store.registerEntries)
         fast.store.cancel()

@@ -21,6 +21,12 @@ internal class GuestMemory(
 
     fun read(address: Long, length: Int): ByteArray = access { load(address, length) }
 
+    fun gather(vector: GuestIovec, target: ByteArray, offset: Int) =
+        access { loadInto(vector.address, target, offset, vector.length) }
+
+    fun scatter(vector: GuestIovec, source: ByteArray, offset: Int, length: Int) =
+        access { store(vector.address, source, offset, length) }
+
     fun readUtf8(address: Long, length: Int): String {
         return access {
             try {

@@ -6,6 +6,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
@@ -28,6 +29,11 @@ internal class StoreExecutionGate {
      */
     suspend fun <T> withParkedExecution(block: () -> T): T =
         mutex.withLock { block() }
+
+    /** withContext may resume its caller before the last resumeLocked finally runs. */
+    suspend fun awaitRelease() {
+        if (mutex.isLocked) withContext(NonCancellable) { mutex.withLock {} }
+    }
 
     fun <T> resumeSegment(
         continuation: Continuation<T>,

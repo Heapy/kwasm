@@ -4,7 +4,6 @@ import io.heapy.kwasm.binary.FuncType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.withContext
 
 internal suspend fun Instance.invokeFunction(
     functionIndex: Int,
@@ -16,7 +15,7 @@ internal suspend fun Instance.resumeExecution(): List<Value> = execute(null, emp
 /** All public entry points share this boundary. A null index continues installed frames. */
 private suspend fun Instance.execute(index: Int?, arguments: List<Value>): List<Value> {
     try {
-        return withContext(store.executionContext(currentCoroutineContext())) {
+        return store.executeGated {
             executeConfined(index, arguments, currentCoroutineContext()[Job])
         }
     } catch (failure: HostImportFailure) {

@@ -77,7 +77,7 @@ hard CPU, memory, or multi-tenant boundary:
 - checkpoints occur at defined VM safe points, not at every host CPU cycle;
 - allocations for module/runtime state consume the containing process;
 - set [store limits](README.md#store-limits-and-lifecycle) for live WasmGC
-  data, linear memory pages and table slots. All three default to unlimited.
+  data, logical linear memory bytes and table slots. All three default to unlimited.
   Host-only references, native buffers, spare capacity, temporary copies and
   host garbage collection still consume resources.
 - a trusted host import can block a thread, ignore cancellation, or allocate

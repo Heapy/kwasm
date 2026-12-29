@@ -7,10 +7,11 @@ import io.heapy.kwasm.binary.ImportDesc
 import io.heapy.kwasm.binary.IndexType
 import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.scalarAccess
 
-private const val MAX_INSTRUCTIONS = 1024
+internal const val MAX_INSTRUCTIONS = 1024
 private const val MAX_NESTING = 32
 internal const val MAX_REGISTERS = 128
 
@@ -22,7 +23,12 @@ internal fun Module.lowerScalarBody(
     code: ExecutableBody?,
     foldExtraction: Boolean,
     loopType: BlockType = BlockType.Empty,
+    dispatchCalls: Boolean = false,
+    cursor: LoweringCursor? = null,
+    references: Boolean = false,
+    terminalExits: Boolean = false,
 ): ScalarGraph? {
+    require(!references || dispatchCalls)
     if (body.size > MAX_INSTRUCTIONS) return null
     val loop = kind == ControlKind.Loop
     if (!loop && kind != ControlKind.Function) return null
@@ -31,14 +37,13 @@ internal fun Module.lowerScalarBody(
     val type = localFunctions.type(index)
     val localCount = type.params.size + function.locals.size
     if (localCount > MAX_REGISTERS) return null
-    val signature = if (loop) scalarSignature(loopType) ?: return null else type
+    val signature = if (loop) scalarSignature(loopType, references) ?: return null else type
     val root = ScalarScope(body, null, 0, kind, 0, signature)
     if (maxOf(root.parameters, root.results) > MAX_REGISTERS - localCount) return null
-    // Block signatures are numeric by construction. A function may retain opaque locals,
-    // but every result handed to another control must still have a numeric representation.
+    // A numeric register program may leave opaque locals in the original guest frame.
     var domain = ScalarDomain.I32
     for (result in signature.results) {
-        if (result.registerTag == Scalar.NONE) return null
+        if (!result.representable(references)) return null
         domain = domain.include(result)
     }
     if (loop) for (param in signature.params) domain = domain.include(param)
@@ -46,7 +51,7 @@ internal fun Module.lowerScalarBody(
     fun inspectLocals(types: List<ValType>, localBase: Int) {
         for ((i, t) in types.withIndex()) {
             if (t == ValType.I32) continue
-            if (t.registerTag != Scalar.NONE) domain = domain.include(t)
+            if (t.representable(references)) domain = domain.include(t)
             else {
                 val mask = retained ?: RetainedLocals().also { retained = it }
                 mask.add(localBase + i)
@@ -55,17 +60,20 @@ internal fun Module.lowerScalarBody(
     }
     inspectLocals(type.params, 0)
     inspectLocals(function.locals, type.params.size)
-    return ScalarLowering(this, functionIndex, localCount, retained, root, code, foldExtraction, domain).build()
+    return ScalarLowering(this, functionIndex, localCount, retained, root, code, foldExtraction, dispatchCalls, domain,
+        cursor, references, terminalExits && loop).build()
 }
 
 private val emptySignature = FuncType(emptyList(), emptyList())
 
-private fun Module.scalarSignature(type: BlockType): FuncType? = when (type) {
+private fun ValType.representable(references: Boolean): Boolean = registerTag != Scalar.NONE || references && this is RefType
+
+private fun Module.scalarSignature(type: BlockType, references: Boolean): FuncType? = when (type) {
     BlockType.Empty -> emptySignature
-    is BlockType.Single -> if (type.type.registerTag == Scalar.NONE) null else FuncType(emptyList(), listOf(type.type))
+    is BlockType.Single -> if (!type.type.representable(references)) null else FuncType(emptyList(), listOf(type.type))
     is BlockType.TypeIndex -> functionTypeByTypeIndex(type.index).takeIf { signature ->
         signature.params.size <= MAX_REGISTERS && signature.results.size <= MAX_REGISTERS &&
-            signature.params.all { it.registerTag != Scalar.NONE } && signature.results.all { it.registerTag != Scalar.NONE }
+            signature.params.all { it.representable(references) } && signature.results.all { it.representable(references) }
     }
 }
 
@@ -88,12 +96,16 @@ private class ScalarLowering(
     private val root: ScalarScope,
     private val rootCode: ExecutableBody?,
     private val foldExtraction: Boolean,
+    private val dispatchCalls: Boolean,
     private var domain: ScalarDomain,
+    private val cursor: LoweringCursor?,
+    private val references: Boolean,
+    private val terminalExits: Boolean,
 ) {
     private val loopRoot = root.kind == ControlKind.Loop
     private val parameters = root.signature.params.size
     // A scratch caller cannot own references. Only the original guest frame may retain them.
-    private val canRecurse = !loopRoot && root.results == 1 && retained == null
+    private val canRecurse = !dispatchCalls && !loopRoot && root.results == 1 && retained == null
 
     // Lookahead must not cache speculative children or charge the store for a rejected plan.
     private operator fun ScalarScope.get(pc: Int): IrInstruction {
@@ -124,19 +136,24 @@ private class ScalarLowering(
     private var recursive = false
     private var loop = loopRoot
     private var earlyReturn = false
+    private var project = false
     private var usesMemory = false
     private val tables = mutableListOf<List<ScalarLabel>>()
     private var targets = 0
 
     fun build(): ScalarGraph? {
         if (!body(root)) return null
+        cursor?.at(root, root.body.size)
         if (usesMemory && !module.firstMemoryIs32Bit()) return null
-        if (height != root.results || peak < 1 || locals + peak > MAX_REGISTERS) return null
+        if (height != root.results || peak < 1 && !dispatchCalls || locals + peak > MAX_REGISTERS) return null
         if (!loopRoot && root.results == 1) emit(root, root.body.size, ScalarOp.RETURN, left = locals, cost = 0)
         else emit(root, root.body.size, ScalarOp.END, cost = 0)
-        return ScalarGraph(
+        val graph = ScalarGraph(
             rows, tables, targets, outer, root, locals, retained, peak, instructions, usesMemory, recursive, domain, loop,
-        ).also { it.buildSsa() }
+        )
+        val result = if (project) graph.terminalProjection() ?: return null else graph
+        result.buildSsa()
+        return result
     }
 
     // Consume a shift only if the two operators are adjacent in the
@@ -173,6 +190,7 @@ private class ScalarLowering(
 
     private fun body(scope: ScalarScope): Boolean {
         val body = scope.body
+        cursor?.at(scope, -1)
         if (labels.size >= MAX_NESTING || body.size > MAX_INSTRUCTIONS - instructions) return false
         instructions += body.size
         val isLoop = scope.kind == ControlKind.Loop
@@ -180,10 +198,40 @@ private class ScalarLowering(
         labels.addLast(label)
         var pc = 0
         while (pc < body.size) {
-            val first = scope[pc]
-            if (first.needsRuntime || height > MAX_REGISTERS - locals) return false
+            cursor?.at(scope, pc)
+            if (height > MAX_REGISTERS - locals) return false
             val top = locals + height
             val available = height - scope.base
+            if ((terminalExits || references && loopRoot) && body[pc] === Instr.Return && pc == body.lastIndex) {
+                // A region cannot return the enclosing frame. Publish the entire unpaid tuple.
+                if (terminalExits && !dispatchCalls) project = true
+                resume(scope, pc)
+                break
+            }
+            if (references) {
+                val op = body[pc]
+                val arity = when (op) {
+                    is Instr.RefNull -> 0
+                    is Instr.RefCast -> if (op.descriptor) -1 else 1
+                    Instr.RefIsNull, is Instr.RefTest, is Instr.StructGet, Instr.ArrayLen -> 1
+                    is Instr.ArrayGet -> 2
+                    else -> -1
+                }
+                if (arity >= 0) {
+                    if (available < arity) return false
+                    emit(scope, pc, ScalarOp.REFERENCE, top - arity, arity)
+                    height += 1 - arity
+                } else if (op is Instr.CallRef) {
+                    if (op.tail || !invoke(scope, pc, module.functionTypeByTypeIndex(op.typeIndex), 1)) return false
+                }
+                if (arity >= 0 || op is Instr.CallRef) {
+                    peak = maxOf(peak, height)
+                    pc++
+                    continue
+                }
+            }
+            val first = scope[pc]
+            if (first.needsRuntime) return false
             val inputLocal = if (first.opcode == 0x20 && first.isProducer()) first.immediate else null
             val operation = if (inputLocal == null) first else scope[pc + 1]
             if (inputLocal != null && operation.opcode == 0x21) {
@@ -288,22 +336,36 @@ private class ScalarLowering(
                     tables += choices
                     height = scope.base + scope.results
                 }
-                0x10 -> {
-                    if (first.immediate != function && scope === root && earlyReturn) {
+                0x10, 0x11 -> {
+                    if (dispatchCalls || terminalExits) {
+                        if (terminalExits && !dispatchCalls) project = true
+                        val indirect = first.opcode == 0x11
+                        val type = if (indirect) module.functionTypeByTypeIndex(first.immediate)
+                        else module.functionType(first.immediate)
+                        if (!invoke(scope, pc, type, if (indirect) 1 else 0)) return false
+                    } else if (first.opcode == 0x11) return false
+                    else if (first.immediate != function && scope === root && earlyReturn) {
                         // The prefix can complete the function. Keep the remaining path in the
                         // interpreter, including the checkpoint and charge for this call.
                         emit(scope, pc, ScalarOp.RESUME, cost = 0)
                         instructions -= body.size - pc
                         height = root.results
                         break
+                    } else {
+                        if (!canRecurse || first.immediate != function || available < parameters) return false
+                        recursive = true
+                        emit(scope, pc, ScalarOp.CALL, top - parameters)
+                        height += 1 - parameters
                     }
-                    if (!canRecurse || first.immediate != function || available < parameters) return false
-                    recursive = true
-                    emit(scope, pc, ScalarOp.CALL, top - parameters)
-                    height += 1 - parameters
                 }
                 0x0C, 0x0D -> {
                     val conditional = first.opcode == 0x0D
+                    if (!conditional && terminalExits && first.immediate >= labels.size && pc == body.lastIndex) {
+                        // Only the dispatcher knows the arity and base of the outer label.
+                        if (!dispatchCalls) project = true
+                        resume(scope, pc)
+                        break
+                    }
                     val target = branchTarget(first.immediate, conditional) ?: return false
                     if (!conditional && pc != body.lastIndex) return false
                     val argsTop = if (conditional) height - 1 else height
@@ -353,6 +415,18 @@ private class ScalarLowering(
         return height == scope.base + scope.results
     }
 
+    private fun invoke(scope: ScalarScope, pc: Int, type: FuncType, selector: Int): Boolean {
+        val consumed = type.params.size + selector
+        if (height - scope.base < consumed) return false
+        for (types in listOf(type.params, type.results)) for (t in types) {
+            if (!t.representable(references)) return false
+            domain = domain.include(t)
+        }
+        emit(scope, pc, ScalarOp.INVOKE, locals + height - consumed, consumed, type.results.size)
+        height += type.results.size - consumed
+        return true
+    }
+
     private fun control(parent: ScalarScope, pc: Int, instruction: Instr): Boolean {
         val type = when (instruction) {
             is Instr.Block -> instruction.blockType
@@ -360,7 +434,7 @@ private class ScalarLowering(
             is Instr.If -> instruction.blockType
             else -> return false
         }
-        val signature = module.scalarSignature(type) ?: return false
+        val signature = module.scalarSignature(type, references) ?: return false
         val params = signature.params.size
         val base = height - params - if (instruction is Instr.If) 1 else 0
         if (base < parent.base || locals + base + signature.results.size > MAX_REGISTERS) return false
@@ -396,9 +470,16 @@ private class ScalarLowering(
     // consumed its condition, but no instruction in the selected arm has been charged.
     private fun arm(scope: ScalarScope, slow: Boolean): Boolean {
         if (!slow) return body(scope)
-        emit(scope, 0, ScalarOp.RESUME, cost = 0)
-        height = scope.base + scope.results
+        resume(scope, 0)
         return true
+    }
+
+    private fun resume(scope: ScalarScope, pc: Int) {
+        emit(scope, pc, ScalarOp.RESUME, cost = 0)
+        // The synthetic end still describes the declared tuple, even if an
+        // unconditional exit never pushed its results on the concrete stack.
+        height = scope.base + scope.results
+        peak = maxOf(peak, height)
     }
 
     /**

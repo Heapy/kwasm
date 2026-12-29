@@ -1,0 +1,65 @@
+--- a/benchmarks/module-study/src/jit/kotlin/io/heapy/kwasm/study/Jit.kt
++++ b/benchmarks/module-study/src/jit/kotlin/io/heapy/kwasm/study/Jit.kt
+@@ -3,4 +3,6 @@
+ import io.heapy.kwasm.Store
+ import io.heapy.kwasm.binary.Module
++import io.heapy.kwasm.compiler.JvmGenerator
++import io.heapy.kwasm.compiler.RetryTrial
+ import io.heapy.kwasm.compiler.SharedCodeCache
+ import io.heapy.kwasm.compiler.installJvmLoop
+@@ -17,8 +19,10 @@
+ 
+ internal fun installJit(module: Module, store: Store, closed: Boolean = false): Boolean {
+-    var armed = false
+-    module.visitLoops { function, path ->
+-        if (path != null && store.installJvmLoop(module, function, path, HOT_AFTER, cache, closed)) armed = true
++    val filter = if (RetryTrial.filterFrames) JvmGenerator(store.config.canonicalizeNaNs, closed) else null
++    var armed = 0
++    module.visitLoops(filter) { function, path ->
++        if (path != null && store.installJvmLoop(module, function, path, HOT_AFTER, cache, closed)) armed++
+     }
+-    return armed
++    RetryTrial.armed(armed)
++    return armed != 0 || filter != null
+ }
+--- a/benchmarks/module-study/src/nativeJit/kotlin/io/heapy/kwasm/study/NativeJit.kt
++++ b/benchmarks/module-study/src/nativeJit/kotlin/io/heapy/kwasm/study/NativeJit.kt
+@@ -22,6 +22,7 @@
+     val backend = if (policy == "patch") NativeBackend.Patch else NativeBackend.Clang
+     val generator = NativeGenerator(backend, target, store.config.canonicalizeNaNs)
+-    var armed = false
+-    module.visitLoops { function, path ->
++    val filter = if (RetryTrial.filterFrames) generator else null
++    var armed = 0
++    module.visitLoops(filter) { function, path ->
+         if (path == null) return@visitLoops
+         if (store.installJitLoop(module, function, path, HOT_AFTER, cache, generator) { region, _ ->
+@@ -30,6 +31,7 @@
+             if (code == null) return@installJitLoop null
+             GeneratedCode(region.bind(ForeignKernel(code)), kw_code_bytes(code)) { kw_release(code) }
+-        }) armed = true
++        }) armed++
+     }
+-    return armed
++    RetryTrial.armed(armed)
++    return armed != 0 || filter != null
+ }
+--- a/wasm-compiler/src/commonMain/kotlin/io/heapy/kwasm/compiler/LoopCompiler.kt
++++ b/wasm-compiler/src/commonMain/kotlin/io/heapy/kwasm/compiler/LoopCompiler.kt
+@@ -59,7 +59,15 @@
+     private var rejected: LinkedHashSet<CodeKey>? = null
+ 
++    public var filterFrames: Boolean = false
++        private set
++
++    public fun armed(count: Int) {
++        if (proof) println("ARMED loops=$count")
++    }
++
+     public fun configure(policy: String, diagnostic: Boolean) {
+         proof = diagnostic
+-        active = policy != "stock"
++        filterFrames = policy == "frames"
++        active = !filterFrames && policy != "stock"
+         early = policy == "precheck"
+         rejected = if (early || policy == "bounded") linkedSetOf() else null

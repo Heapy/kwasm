@@ -2,6 +2,7 @@
 
 package io.heapy.kwasm.wat
 
+import io.heapy.kwasm.binary.AtomicOperator
 import io.heapy.kwasm.binary.Instr.WideArithmetic
 import io.heapy.kwasm.binary.SimdImmediate
 import io.heapy.kwasm.binary.SimdOperator
@@ -94,6 +95,15 @@ internal class InstrWriter(
                 requiredIndex()
                 requiredIndex()
             }
+            MatchKind.CONT_BIND, MatchKind.SWITCH -> {
+                requiredIndex()
+                requiredIndex()
+            }
+            MatchKind.RESUME -> {
+                requiredIndex()
+                if (match.opcode == 0xe4) requiredIndex()
+                while (next().head == "on") pos++
+            }
             MatchKind.REF_CAST -> requiredReference()
             MatchKind.BR_CAST -> {
                 requiredIndex()
@@ -101,7 +111,9 @@ internal class InstrWriter(
                 requiredReference()
             }
             MatchKind.I32_CONST, MatchKind.I64_CONST, MatchKind.F32_CONST, MatchKind.F64_CONST, MatchKind.REF_NULL -> {
-                if (next() !is Sym) throw WatException("expected immediate for ${match.text}")
+                if (next() !is Sym && !(match.kind == MatchKind.REF_NULL && next().head == "exact")) {
+                    throw WatException("expected immediate for ${match.text}")
+                }
                 pos++
             }
             MatchKind.BR_TABLE -> {
@@ -139,7 +151,8 @@ internal class InstrWriter(
                     val lane = match.opcode in 0x54..0x5b
                     // A single index on a lane access is the lane, not the memory.
                     val second = items.getOrNull(pos + 1)
-                    if (!lane || second.isIndex() || second.symbol?.startsWith("offset=") == true ||
+                    if (next().head == "type") pos++
+                    else if (!lane || second.isIndex() || second.symbol?.startsWith("offset=") == true ||
                         second.symbol?.startsWith("align=") == true
                     ) optionalIndex()
                     if (next().symbol?.startsWith("offset=") == true) pos++
@@ -148,8 +161,13 @@ internal class InstrWriter(
                 }
                 SimdImmediate.NONE -> Unit
             }
-            MatchKind.LOAD_STORE -> {
-                optionalIndex()
+            MatchKind.LOAD_STORE, MatchKind.ATOMIC -> {
+                val atomic = if (match.kind == MatchKind.ATOMIC) AtomicOperator.fromCode(match.opcode) else null
+                if (atomic?.hasMemory != false) {
+                    if (next().head == "type" && match.opcode <= 0xff) pos++ else optionalIndex()
+                }
+                if (atomic?.acceptsOrder == true && (next().symbol == "acqrel" || next().symbol == "seqcst")) pos++
+                if (atomic?.hasMemory == false) return pos
                 if (next().symbol?.startsWith("offset=") == true) pos++
                 if (next().symbol?.startsWith("align=") == true) pos++
             }
@@ -268,6 +286,12 @@ internal class InstrWriter(
         when (m.kind) {
             MatchKind.PLAIN, MatchKind.REF_IS_NULL -> out.writeByte(m.opcode)
             MatchKind.PLAIN_FC -> prefixed(m.opcode)
+            MatchKind.ATOMIC -> {
+                val op = checkNotNull(AtomicOperator.fromCode(m.opcode))
+                out.writeByte(0xfe).writeU32Int(op.subOpcode)
+                if (op.hasMemory) writeMemArg(op.alignment, args, op)
+                else if (op.acceptsOrder) out.writeByte(if (args.firstOrNull().symbol == "acqrel") 1 else 0)
+            }
             MatchKind.SIMD -> writeSimd(checkNotNull(SimdOperator.fromCode(m.opcode)), args)
             MatchKind.GC -> out.writeByte(0xfb).writeU32Int(m.opcode)
             MatchKind.GC_TYPE -> out.writeByte(0xfb).writeU32Int(m.opcode).writeU32Int(index(composer.typeIndices))
@@ -290,14 +314,15 @@ internal class InstrWriter(
             MatchKind.REF_CAST -> {
                 val target = composer.referenceType(args.single())
                 val subopcode = if (target.nullable) m.opcode + 1 else m.opcode
-                out.writeByte(0xfb).writeU32Int(subopcode).writeS64(target.heapCode)
+                out.writeByte(0xfb).writeU32Int(subopcode).writeHeapType(target)
             }
             MatchKind.BR_CAST -> {
                 val source = composer.referenceType(args[1])
                 val target = composer.referenceType(args[2])
                 val flags = (if (source.nullable) 1 else 0) or (if (target.nullable) 2 else 0)
                 out.writeByte(0xfb).writeU32Int(m.opcode).writeByte(flags).writeU32Int(resolveLabel(args.first()))
-                out.writeS64(source.heapCode).writeS64(target.heapCode)
+                out.writeHeapType(source)
+                out.writeHeapType(target)
             }
             MatchKind.I32_CONST -> out.writeByte(0x41).writeS32(integerBits(args[0].expectSymbol(), 32).toInt())
             MatchKind.I64_CONST -> out.writeByte(0x42).writeS64(integerBits(args[0].expectSymbol(), 64))
@@ -311,6 +336,25 @@ internal class InstrWriter(
                 out.writeByte(m.opcode).writeU32Int(index(composer.functions))
             MatchKind.THROW -> out.writeByte(m.opcode).writeU32Int(index(composer.tags))
             MatchKind.CALL_REF -> out.writeByte(m.opcode).writeU32Int(index(composer.typeIndices))
+            MatchKind.CONT_BIND, MatchKind.SWITCH -> {
+                val second = if (m.kind == MatchKind.SWITCH) composer.tags else composer.typeIndices
+                out.writeByte(m.opcode).writeU32Int(index(composer.typeIndices)).writeU32Int(second.resolve(args[1]))
+            }
+            MatchKind.RESUME -> {
+                out.writeByte(m.opcode).writeU32Int(index(composer.typeIndices))
+                val start = if (m.opcode == 0xe4) {
+                    out.writeU32Int(composer.tags.resolve(args[1]))
+                    2
+                } else 1
+                out.writeU32Int(args.size - start)
+                for (i in start until args.size) {
+                    val clause = args[i].expectNode().items
+                    if (clause.size != 3) throw WatException("expected tag and handler in on clause")
+                    val switch = clause[2].symbol == "switch"
+                    out.writeByte(if (switch) 1 else 0).writeU32Int(composer.tags.resolve(clause[1]))
+                    if (!switch) out.writeU32Int(resolveLabel(clause[2]))
+                }
+            }
             MatchKind.BR, MatchKind.BR_IF ->
                 out.writeByte(m.opcode).writeU32Int(resolveLabel(args.first()))
             MatchKind.BR_TABLE -> {
@@ -329,7 +373,10 @@ internal class InstrWriter(
                 out.writeByte(0x1c).writeU32Int(types.size)
                 for (type in types) out.writeValType(composer.valType(type))
             }
-            MatchKind.REF_NULL -> out.writeByte(0xd0).writeS64(composer.heapType(args.first()))
+            MatchKind.REF_NULL -> {
+                val heap = args.first()
+                out.writeByte(0xd0).writeHeapType(WatType(0x63, composer.heapType(heap), heap.head == "exact"))
+            }
             MatchKind.MEMORY_SIZE, MatchKind.MEMORY_GROW ->
                 out.writeByte(m.opcode).writeU32Int(index(composer.memories))
             MatchKind.TABLE_GET, MatchKind.TABLE_SET ->
@@ -364,14 +411,6 @@ internal class InstrWriter(
         }
     }
 
-    private fun vectorWidth(shape: String): Int = when (shape) {
-        "i8x16" -> 8
-        "i16x8" -> 16
-        "i32x4", "f32x4" -> 32
-        "i64x2", "f64x2" -> 64
-        else -> throw WatException("invalid v128.const shape $shape")
-    }
-
     private fun writeSimd(op: SimdOperator, args: List<Sexpr>) {
         fun lane(arg: Sexpr) {
             val index = parseNat(arg.expectSymbol())
@@ -381,15 +420,7 @@ internal class InstrWriter(
         out.writeByte(0xfd).writeU32Int(op.subOpcode)
         when (op.immediate) {
             SimdImmediate.NONE -> Unit
-            SimdImmediate.CONSTANT -> {
-                val shape = args.first().expectSymbol()
-                val width = vectorWidth(shape)
-                for (i in 1 until args.size) {
-                    val text = args[i].expectSymbol()
-                    val bits = if (shape[0] == 'f') floatBits(text, width) else integerBits(text, width)
-                    repeat(width / 8) { out.writeByte((bits ushr (8 * it)).toInt()) }
-                }
-            }
+            SimdImmediate.CONSTANT -> out.writeVector(args, 0)
             SimdImmediate.SHUFFLE, SimdImmediate.LANE -> args.forEach { lane(it) }
             SimdImmediate.MEMORY -> writeMemArg(op.alignment, args)
             SimdImmediate.MEMORY_LANE -> {
@@ -403,20 +434,29 @@ internal class InstrWriter(
         val natural = when (opcode) {
             0x29, 0x2b, 0x37, 0x39 -> 3
             0x28, 0x2a, 0x34, 0x35, 0x36, 0x38, 0x3e -> 2
-            0x2e, 0x2f, 0x32, 0x33, 0x3b, 0x3d -> 1
+            0x2e, 0x2f, 0x32, 0x33, 0x3b, 0x3d, 0x30fc, 0x31fc -> 1
             else -> 0
         }
         out.writeByte(opcode)
+        if (opcode > 0xff) out.writeU32Int(opcode ushr 8)
         writeMemArg(natural, args)
     }
 
-    private fun writeMemArg(natural: Int, args: List<Sexpr>) {
+    private fun writeMemArg(natural: Int, args: List<Sexpr>, atomic: AtomicOperator? = null) {
+        var ordering: Int? = null
         var memory = 0
+        var array: Int? = null
         var offset = 0uL
         var alignment = natural
         for (arg in args) {
+            if (arg.head == "type") {
+                array = composer.typeIndices.resolve(arg.expectNode().argument())
+                continue
+            }
             val text = arg.expectSymbol()
             when {
+                text == "acqrel" -> ordering = checkNotNull(atomic).acquireReleaseByte
+                text == "seqcst" -> ordering = 0
                 text.startsWith("offset=") -> offset = parseNat(text.substringAfter('='))
                 text.startsWith("align=") -> {
                     val bytes = parseNat(text.substringAfter('='))
@@ -426,8 +466,16 @@ internal class InstrWriter(
                 else -> memory = composer.memories.resolve(arg)
             }
         }
-        out.writeU32Int(if (memory == 0) alignment else alignment or 0x40)
-        if (memory != 0) out.writeU32Int(memory)
+        if (array != null && offset > UInt.MAX_VALUE.toULong()) throw WatException("array offset out of range")
+        if ((ordering != null || array != null) && alignment >= 16) throw WatException("alignment out of range")
+        val target = when {
+            array != null -> 0x20
+            memory != 0 -> 0x40
+            else -> 0
+        }
+        out.writeU32Int(alignment or target or (if (ordering != null) 0x10 else 0))
+        if (target != 0) out.writeU32Int(array ?: memory)
+        if (ordering != null) out.writeByte(ordering)
         out.writeU64(offset)
     }
 }
@@ -438,16 +486,17 @@ internal enum class MatchKind {
     PLAIN, PLAIN_FC, SIMD, SELECT, I32_CONST, I64_CONST, F32_CONST, F64_CONST,
     LOCAL_GET, LOCAL_SET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET,
     BR, BR_IF, BR_TABLE, CALL, CALL_INDIRECT, RETURN_CALL, RETURN_CALL_INDIRECT,
-    REF_NULL, REF_FUNC, REF_IS_NULL, CALL_REF, THROW,
+    REF_NULL, REF_FUNC, REF_IS_NULL, CALL_REF, THROW, CONT_BIND, RESUME, SWITCH,
     GC, GC_TYPE, STRUCT_FIELD, ARRAY_FIXED, ARRAY_COPY, ARRAY_DATA, ARRAY_ELEM, REF_CAST, BR_CAST,
     MEMORY_SIZE, MEMORY_GROW, MEMORY_COPY, MEMORY_FILL, MEMORY_INIT, DATA_DROP,
     TABLE_GET, TABLE_SET, TABLE_SIZE, TABLE_GROW, TABLE_FILL, TABLE_COPY, TABLE_INIT, ELEM_DROP,
-    LOAD_STORE,
+    LOAD_STORE, ATOMIC,
 }
 
 
 private fun buildMnemonicTable(): Map<String, Match> {
     val t = mutableMapOf<String, Match>()
+    for (op in AtomicOperator.entries) t[op.mnemonic] = Match(op.mnemonic, MatchKind.ATOMIC, op.subOpcode)
     for (op in SimdOperator.entries) t[op.mnemonic] = Match(op.mnemonic, MatchKind.SIMD, op.subOpcode)
     fun plain(name: String, op: Int) { t[name] = Match(name, MatchKind.PLAIN, op) }
     // control
@@ -455,6 +504,13 @@ private fun buildMnemonicTable(): Map<String, Match> {
     plain("return", 0x0F)
     t["throw"] = Match("throw", MatchKind.THROW, 0x08)
     plain("throw_ref", 0x0a)
+    t["cont.new"] = Match("cont.new", MatchKind.CALL_REF, 0xe0)
+    t["cont.bind"] = Match("cont.bind", MatchKind.CONT_BIND, 0xe1)
+    t["suspend"] = Match("suspend", MatchKind.THROW, 0xe2)
+    t["resume"] = Match("resume", MatchKind.RESUME, 0xe3)
+    t["resume_throw"] = Match("resume_throw", MatchKind.RESUME, 0xe4)
+    t["resume_throw_ref"] = Match("resume_throw_ref", MatchKind.RESUME, 0xe5)
+    t["switch"] = Match("switch", MatchKind.SWITCH, 0xe6)
     plain("i32.clz", 0x67); plain("i32.ctz", 0x68); plain("i32.popcnt", 0x69)
     plain("i64.clz", 0x79); plain("i64.ctz", 0x7A); plain("i64.popcnt", 0x7B)
     // comparisons / arithmetic - i32
@@ -565,6 +621,12 @@ private fun buildMnemonicTable(): Map<String, Match> {
     gc("ref.i31", 28)
     gc("i31.get_s", 29)
     gc("i31.get_u", 30)
+    gc("struct.new_desc", 32, MatchKind.GC_TYPE)
+    gc("struct.new_default_desc", 33, MatchKind.GC_TYPE)
+    gc("ref.get_desc", 34, MatchKind.GC_TYPE)
+    gc("ref.cast_desc_eq", 35, MatchKind.REF_CAST)
+    gc("br_on_cast_desc_eq", 37, MatchKind.BR_CAST)
+    gc("br_on_cast_desc_eq_fail", 38, MatchKind.BR_CAST)
     plain("ref.eq", 0xd3)
     plain("ref.as_non_null", 0xd4)
     t["br_on_null"] = Match("br_on_null", MatchKind.BR_IF, 0xd5)
@@ -589,12 +651,24 @@ private fun buildMnemonicTable(): Map<String, Match> {
     for ((name, op) in MEM_OPS) t[name] = Match(name, MatchKind.LOAD_STORE, op)
     for (op in WideArithmetic.entries) t[op.mnemonic] = Match(op.mnemonic, MatchKind.PLAIN_FC, op.subOpcode)
     for ((name, op) in SAT_OPS) t[name] = Match(name, MatchKind.PLAIN_FC, op)
+    var code = 0x80
+    for (mode in listOf("ceil", "floor", "trunc")) {
+        fun variant(name: String) { t[name] = Match(name, MatchKind.PLAIN_FC, code++) }
+        for (type in listOf("f32", "f64")) {
+            for (op in listOf("sqrt", "add", "sub", "mul", "div")) variant("$type.${op}_$mode")
+        }
+        for (type in listOf("f32", "f64")) {
+            for (src in listOf("i32_s", "i32_u", "i64_s", "i64_u")) variant("$type.convert_${mode}_$src")
+            variant(if (type == "f32") "f32.demote_${mode}_f64" else "f64.promote_${mode}_f32")
+        }
+    }
     return t
 }
 
 internal fun matchMnemonic(text: String): Match? = MNEMONIC_TABLE[text]
 
 private val MEM_OPS: Map<String, Int> = mapOf(
+    "f32.load_f16" to 0x30fc, "f32.store_f16" to 0x31fc,
     "i32.load" to 0x28, "i64.load" to 0x29, "f32.load" to 0x2A, "f64.load" to 0x2B,
     "i32.load8_s" to 0x2C, "i32.load8_u" to 0x2D, "i32.load16_s" to 0x2E, "i32.load16_u" to 0x2F,
     "i64.load8_s" to 0x30, "i64.load8_u" to 0x31, "i64.load16_s" to 0x32, "i64.load16_u" to 0x33,

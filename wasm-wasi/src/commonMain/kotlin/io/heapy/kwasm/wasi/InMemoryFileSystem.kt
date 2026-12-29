@@ -24,6 +24,7 @@ public class InMemoryFileSystem private constructor(private val maxFileBytes: In
         }
     }
 
+    internal val inodeNamespace: Any = Any()
     private var nextInode: ULong = 1u
     private var nextTimestampNanos: ULong = 1_700_000_000_000_000_000uL
     private val rootNode: DirectoryNode = newDirectoryNode()
@@ -152,6 +153,8 @@ public class InMemoryDirectory internal constructor(
     internal val fileSystem: InMemoryFileSystem,
     internal val node: DirectoryNode,
 ) : WasiDirectory {
+    override val inodeNamespace: Any get() = fileSystem.inodeNamespace
+
     override suspend fun open(
         path: String,
         options: WasiPathOpenOptions,
@@ -616,6 +619,8 @@ private class InMemoryFileHandle(
     private val fileSystem: InMemoryFileSystem,
     private val node: FileNode,
 ) : WasiFileHandle {
+    override val inodeNamespace: Any get() = fileSystem.inodeNamespace
+
     override suspend fun size(): Long = node.contents.size.toLong()
 
     override suspend fun stat(): WasiFileStat =

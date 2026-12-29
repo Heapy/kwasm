@@ -144,7 +144,7 @@ public class RuntimeHostSnapshot(
 /** [start] and the entire [expected] range were checked by the reader. */
 internal expect fun snapshotRangeMatches(input: ByteArray, start: Int, expected: ByteArray): Boolean
 
-/** A uniform nonzero range or one raw 64 KiB page. Empty regions are implicit. */
+/** A uniform nonzero run of full blocks or a raw block, shortened at the logical end. */
 @io.heapy.kwasm.ExperimentalKwasmApi
 @io.heapy.kwasm.InternalKwasmApi
 public class RuntimeMemoryRun(
@@ -156,7 +156,7 @@ public class RuntimeMemoryRun(
     init {
         require(first >= 0 && count > 0)
         if (data == null) require(fill != 0.toByte())
-        else require(fill == 0.toByte() && count == 1L && data.runs == null && data.size == MemoryInstance.PAGE_SIZE)
+        else require(fill == 0.toByte() && count == 1L && data.runs == null && data.size in 1..MemoryInstance.STORAGE_BLOCK_BYTES)
     }
 }
 
@@ -202,16 +202,22 @@ public class RuntimeMemorySnapshot private constructor(
     }
 
     public companion object {
-        internal fun frozenPage(data: ByteArray): RuntimeMemorySnapshot =
-            RuntimeMemorySnapshot(data, null, 0, data.size.toLong())
+        internal fun frozenBlock(data: ByteArray, length: Int): RuntimeMemorySnapshot =
+            RuntimeMemorySnapshot(data, null, 0, length.toLong())
 
-        /** Require sorted, nonoverlapping runs, each covering complete guest pages. */
+        /** Reject overlaps and hidden bytes beyond the current memory. */
         public fun segmented(byteSize: Long, runs: List<RuntimeMemoryRun>): RuntimeMemorySnapshot {
-            require(byteSize > MemoryInstance.MAX_CONTIGUOUS_BYTES && byteSize % MemoryInstance.PAGE_SIZE == 0L)
-            val pages = byteSize / MemoryInstance.PAGE_SIZE
+            require(byteSize > MemoryInstance.MAX_CONTIGUOUS_BYTES)
+            val full = byteSize / MemoryInstance.STORAGE_BLOCK_BYTES
+            val tail = (byteSize % MemoryInstance.STORAGE_BLOCK_BYTES).toInt()
             var end = 0L
             for (run in runs) {
-                require(run.first >= end && run.count in 1..(pages - run.first))
+                require(run.first >= end)
+                if (run.first == full) require(tail > 0 && run.data?.size == tail)
+                else {
+                    require(run.count <= full - run.first)
+                    require(run.data == null || run.data.size == MemoryInstance.STORAGE_BLOCK_BYTES)
+                }
                 end = run.first + run.count
             }
             return RuntimeMemorySnapshot(null, null, 0, byteSize, runs.frozen())

@@ -6,8 +6,9 @@ import io.heapy.kwasm.wasi.WasiOutput
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 
-internal class Incoming(val message: HttpMessage) : HttpParent() {
-    private var consumed = false
+internal class Incoming(val message: HttpMessage, consumed: Boolean = false) : HttpParent() {
+    var consumed = consumed
+        private set
 
     fun consume(): ComponentVariant {
         if (consumed) return err()

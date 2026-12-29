@@ -22,6 +22,20 @@ internal class Scope(
     val instanceType: Boolean = false,
 ) {
     val names = VisibleTypes()
+    private val values = mutableSetOf<Ref>()
+    private val aliases = mutableSetOf<Pair<Ref, String>>()
+
+    fun consume(ref: Ref) {
+        valid(values.remove(ref)) { "component value used more than once" }
+    }
+
+    fun claimField(instance: Ref, name: String) {
+        valid(aliases.add(instance to name)) { "component value '$name' aliased twice" }
+    }
+
+    fun finish() {
+        valid(values.isEmpty()) { "unused component value" }
+    }
     val plan = Plan()
     val depth: Int = (parent?.depth ?: 0) + 1
     val space = Array(Sort.entries.size) { mutableListOf<Ref>() }
@@ -36,6 +50,7 @@ internal class Scope(
         space[sort.ordinal].getOrNull(index) ?: invalid("unknown $sort index $index")
 
     fun add(ref: Ref, def: Definition? = null) {
+        if (ref.sort == Sort.VALUE && !typeOnly && def !is Definition.Forward) values.add(ref)
         space[ref.sort.ordinal].add(ref)
         if (!typeOnly && def != null) plan.steps.add(ref to def)
     }
@@ -52,7 +67,9 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
     }
     fun malformed(message: String): Nothing = throw WasmDecodeException(message, r.absolutePosition)
     fun index(): Int = r.readSize("index")
-    fun read(sort: Sort): Ref = scope.get(sort, index())
+    fun read(sort: Sort): Ref = scope.get(sort, index()).also {
+        if (sort == Sort.VALUE) scope.consume(it)
+    }
     fun string(): String = r.readName(limits.maxStringBytes)
     fun count(): Int = r.readSize("vector length", r.remaining).also { scope.budget.charge(it) }
 
@@ -82,7 +99,8 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
                     val nested = Decoder(section, Scope(scope.budget, scope)).component()
                     scope.add(Ref(Port(Sort.COMPONENT, nested.type())), Definition.Nested(nested))
                 }
-                2, 3, 5, 6, 7, 8, 10, 11 -> repeat(parser.count()) {
+                9 -> parser.start()
+                2, 3, 5, 6, 7, 8, 10, 11, 12 -> repeat(parser.count()) {
                     when (id) {
                         2 -> parser.instance(core = true)
                         3 -> parser.coreType()
@@ -92,13 +110,41 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
                         8 -> parser.canonical()
                         10 -> parser.declaration(import = true)
                         11 -> parser.export()
+                        12 -> parser.literal()
                     }
                 }
                 else -> malformed("unsupported component section $id")
             }
             if (!section.isEof()) parser.malformed("trailing bytes in section $id")
         }
+        scope.finish()
         return plan
+    }
+
+    private fun start() {
+        val function = read(Sort.FUNCTION)
+        val type = function.shape as Signature
+        val arity = count()
+        valid(arity == type.params.size) { "wrong start argument count" }
+        val args = List(arity) { i ->
+            read(Sort.VALUE).also {
+                valid(type.params[i].equivalent(it.shape as Wire)) { "wrong start argument type at $i" }
+            }
+        }
+        val result = type.result
+        val expected = if (result.kind == Kind.UNIT) 0 else 1
+        valid(index() == expected) { "wrong start result count" }
+        val def = Definition.Start(function, args)
+        val ref = Ref(Port(Sort.VALUE, result))
+        if (expected == 0) plan.steps.add(ref to def) else scope.add(ref, def)
+    }
+
+    private fun literal() {
+        val type = value()
+        valid(!type.containsHandle) { "literal component value contains handles" }
+        val bytes = r.readBytes(r.readSize("component value length", limits.maxTransferBytes))
+        readLiteral(type, bytes, limits)
+        scope.add(Ref(Port(Sort.VALUE, type)), Definition.Literal(bytes))
     }
 
     fun sort(core: Boolean = false): Sort {
@@ -118,6 +164,7 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
         }
         return when (byte()) {
             1 -> Sort.FUNCTION
+            2 -> Sort.VALUE
             3 -> Sort.TYPE
             4 -> Sort.COMPONENT
             5 -> Sort.INSTANCE
@@ -136,6 +183,7 @@ internal class Decoder(val r: ByteReader, val scope: Scope) {
                 val field = string()
                 val port = (source.shape as Interface).fields[field] ?: invalid("unknown export $field")
                 valid(port.sort == sort) { "wrong export kind for $field" }
+                if (sort == Sort.VALUE) scope.claimField(source, field)
                 scope.add(Ref(port), Definition.Alias(source, field))
             }
             2 -> {

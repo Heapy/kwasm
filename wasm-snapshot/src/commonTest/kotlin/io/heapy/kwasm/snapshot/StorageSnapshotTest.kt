@@ -44,7 +44,7 @@ class StorageSnapshotTest {
 
     private fun store(pages: Long = 3, elements: Long = 3) = Store(StoreConfig(
         canonicalizeNaNs = true,
-        limits = ExecutionLimits(maxMemoryPages = pages, maxTableElements = elements),
+        limits = ExecutionLimits(maxMemoryBytes = pages * 65_536, maxTableElements = elements),
     ))
 
     private fun imports(park: Boolean = false) = ResolvedImports(
@@ -85,16 +85,16 @@ class StorageSnapshotTest {
             val detached = source.store.captureSnapshotState(source)
             assertEquals(memory.byteSize, detached.instance.memories.single().byteSize)
             KwasmSnapshot.capture(source).also {
-                assertEquals(6L, source.store.storageStats().memoryCapacityPages)
+                assertEquals(6L * 65_536, source.store.storageStats().memoryCapacityBytes)
             }
         } finally {
             running.cancelAndJoin()
         }
         val target = Instance(store(pages = 9), module, imports())
         target.memories.single().apply { grow(3); grow(1) }
-        assertEquals(6L, target.store.storageStats().memoryCapacityPages)
+        assertEquals(6L * 65_536, target.store.storageStats().memoryCapacityBytes)
         KwasmSnapshot.restore(bytes, target)
-        assertEquals(5L, target.store.storageStats().memoryCapacityPages)
+        assertEquals(5L * 65_536, target.store.storageStats().memoryCapacityBytes)
         assertEquals(77, target.memories.single().loadByte(last))
         assertEquals(listOf(Value.I32(5), Value.I32(1)), target.resume())
     }
@@ -107,7 +107,7 @@ class StorageSnapshotTest {
             val bytes = parked(pages, slots) { KwasmSnapshot.capture(it) }
             val restored = KwasmSnapshot.restore(bytes, target)
             assertEquals(
-                StorageStats(2, 1L + pages, 2, 1L + slots, 1L + slots),
+                StorageStats(2, (1L + pages) * 65_536, 2, 1L + slots, 1L + slots),
                 target.store.storageStats(),
             )
             assertEquals(listOf(Value.I32(pages), Value.I32(slots)), restored.resume())
@@ -138,7 +138,7 @@ class StorageSnapshotTest {
             assertEquals(StoreStatus.Idle, owner.status.value)
             val fresh = KwasmSnapshot.restore(bytes, module, store(), imports())
             assertEquals(listOf(Value.I32(pages), Value.I32(slots)), fresh.resume())
-            assertEquals(pages.toLong(), fresh.store.storageStats().memoryPages)
+            assertEquals(pages * 65_536L, fresh.store.storageStats().memoryBytes)
             assertEquals(slots.toLong(), fresh.store.storageStats().tableElements)
         }
     }
@@ -169,7 +169,7 @@ class StorageSnapshotTest {
         assertEquals(StorageStats(0, 0, 0, 0, 0), target.storageStats())
         val guest = target.instantiateAndRestoreSnapshot(module, imports(), state)
         assertEquals(listOf(Value.I32(2), Value.I32(2)), guest.resume())
-        assertEquals(StorageStats(1, 2, 1, 2, 2), target.storageStats())
+        assertEquals(StorageStats(1, 2L * 65_536, 1, 2, 2), target.storageStats())
     }
 
     @Test

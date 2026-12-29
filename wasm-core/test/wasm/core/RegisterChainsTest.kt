@@ -120,6 +120,7 @@ class RegisterChainsTest {
         val config = StoreConfig(fuelEnabled = true, initialFuel = 1000)
         val ordinary = instance(program, config.copy(listener = I32Fixtures.observed.listener))
         val fast = instance(program, config)
+        fast.store.enableProfiling()
         for (vm in listOf(ordinary, fast)) {
             val memory = vm.memories.single()
             memory.store(5, byteArrayOf(32, 0, 0, 0))
@@ -138,6 +139,7 @@ class RegisterChainsTest {
             assertEquals(expected.message, actual.message)
             assertEquals(ordinary.store.fuel, fast.store.fuel)
         }
+        assertEquals(4L, fast.store.executionProfile()?.rejections?.get(Rejection.Range))
         for (vm in listOf(ordinary, fast)) {
             assertEquals(1, vm.memories.single().grow(1))
             assertEquals(listOf(Value.I32(49)), vm.invokeI32(17))
@@ -184,6 +186,7 @@ class RegisterChainsTest {
             val config = StoreConfig(fuelEnabled = true, initialFuel = 1000)
             val reference = instance(program, config.copy(instructionCosts = InstructionCostTable { 1L }))
             val fast = instance(program, config)
+            fast.store.enableProfiling()
             for (guest in listOf(reference, fast)) {
                 guest.memories.single().store(65_528, byteArrayOf(5, 6, 7, 8, 1, 2, 3, 4))
             }
@@ -200,6 +203,7 @@ class RegisterChainsTest {
                 }
                 assertEquals(reference.store.fuel, fast.store.fuel)
             }
+            assertEquals(3L, fast.store.executionProfile()?.rejections?.get(Rejection.Range))
             reference.store.cancel()
             fast.store.cancel()
         }

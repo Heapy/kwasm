@@ -5,10 +5,12 @@ import io.heapy.kwasm.Store
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.benchmarks.study.AUDIO_BYTES
 import io.heapy.kwasm.benchmarks.study.audioModule
+import io.heapy.kwasm.benchmarks.study.audioResult
 import io.heapy.kwasm.benchmarks.study.sample
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.ir.VectorCompiler
 import io.heapy.kwasm.ir.VectorKernel
+import io.heapy.kwasm.ir.VectorLoopKernel
+import io.heapy.kwasm.ir.VectorSignalPoll
 import io.heapy.kwasm.wat.WatComposer
 import kotlin.time.measureTime
 import kotlin.time.measureTimedValue
@@ -22,91 +24,131 @@ private fun Instance.initialize() {
     }
 }
 
-private fun Instance.verify() {
+private fun Instance.verify(operation: String) {
     val memory = memories.single()
     for (p in 0 until AUDIO_BYTES step 4) {
-        check(memory.loadI32(2L * AUDIO_BYTES + p) == sample(p, 0) + sample(p, 1))
+        check(memory.loadI32(2L * AUDIO_BYTES + p) == audioResult(p, operation))
     }
 }
 
-private suspend fun Instance.mix() {
-    val p = AUDIO_BYTES - 4
-    check((invoke("mix").single() as Value.I32).v == sample(p, 0) + sample(p, 1))
+private suspend fun Instance.mix(expected: Int) {
+    check((invoke("mix").single() as Value.I32).v == expected)
 }
 
 /** Keep counters and allocation diagnostics off the timed path. */
-private suspend fun probe(module: Module, compiler: Backend) {
+private suspend fun probe(module: Module, name: String, operation: String, compiler: CachedBackend<*, *>?) {
+    val expected = audioResult(AUDIO_BYTES - 4, operation)
     val store = Store()
-    var invocations = 0
-    lateinit var leaf: VectorKernel
-    store.installVectorCompiler(VectorCompiler { spec ->
-        leaf = checkNotNull(compiler.compile(spec))
-        VectorKernel { bytes, p ->
-            invocations++
-            leaf.run(bytes, p)
-        }
-    })
+    store.enableProfiling(traceVectorMemory = true)
+    val pins = Pins()
+    compiler?.pins = pins
+    compiler?.install(store)
     val guest = Instance.instantiate(store, module)
     try {
         guest.initialize()
-        guest.mix()
-        check(invocations == AUDIO_BYTES / 16 && compiler.compiled == 1)
-        check(store.registerEntries == 1L && store.registerExits == 0L)
-        guest.verify()
+        guest.mix(expected)
+        guest.verify(operation)
+        compiler?.pins = null
+        val stats = checkNotNull(store.executionProfile())
+        check(stats.functions == 1L && stats.backedges == AUDIO_BYTES / 16L - 1)
+        val accesses = when (operation) {
+            "copy" -> 2
+            "fill" -> 1
+            else -> 3
+        }
+        check(stats.vectorBytes == accesses.toLong() * AUDIO_BYTES)
+        check(stats.registerEntries == 1L && stats.interpreterExits == 0L)
+        val details = "probe=$name operation=$operation hash=${module.encodedSha256().toHexString()} " +
+            "invocations=${stats.operations + stats.loops} entries=${stats.registerEntries} " +
+            "exits=${stats.interpreterExits} checks=${stats.rangeChecks} pins=${pins.guest} flags=${pins.flag} foreign=${pins.foreignCalls} " +
+            "backedges=${stats.backedges} processed=${stats.vectorBytes} iterations=${stats.iterations}"
+        if (compiler == null) {
+            println(details)
+            return
+        }
+        check(compiler.compiled == 1)
         val memory = guest.memories.single().borrowBytes()
+        val leaf = compiler.single
+        val poll = object : VectorSignalPoll {
+            override val pending = false
+            override val interrupt = (compiler as? LoopBackend)?.interrupt()
+            override fun advance() = true
+        }
         fun run(count: Int) {
-            for (i in 0 until count) leaf.run(memory, i * 16 and (AUDIO_BYTES - 1))
+            if (compiler is Backend) {
+                val single = leaf as VectorKernel
+                for (i in 0 until count) single.run(memory, i * 16 and (AUDIO_BYTES - 1))
+            } else {
+                val loop = leaf as VectorLoopKernel
+                var remaining = count
+                while (remaining > 0) {
+                    val n = minOf(remaining, AUDIO_BYTES / 16)
+                    check(loop.run(memory, 0, n * 16, poll) == n * 16)
+                    remaining -= n
+                }
+            }
         }
         run(500_000)
-        // Confirm that the counter sees a known escaping allocation before trusting a zero.
         lateinit var control: ByteArray
         val calibration = allocatedBytes { control = ByteArray(65_536) }
         check(calibration >= control.size) { "allocation counter missed a 64 KiB array" }
         val counts = listOf(0, 100_000, 1_000_000)
         val bytes = counts.map { count -> List(3) { allocatedBytes { run(count) } }.min() }
-        guest.verify()
-        println("probe=${compiler.name} invocations=$invocations entries=${store.registerEntries} " +
-            "exits=${store.registerExits} calibration=$calibration calls=${counts.joinToString(",")} bytes=${bytes.joinToString(",")}")
+        guest.verify(operation)
+        println("$details calibration=$calibration calls=${counts.joinToString(",")} bytes=${bytes.joinToString(",")}")
     } finally {
         store.cancel()
     }
 }
 
 private suspend fun runTrial(
-    module: Module, compiler: Backend?, count: Int, warmups: Int, samples: Int, decodeNs: Long,
+    module: Module, name: String, operation: String, compiler: CachedBackend<*, *>?,
+    count: Int, warmups: Int, samples: Int, decodeNs: Long, createNs: Long,
 ) {
+    val expected = audioResult(AUDIO_BYTES - 4, operation)
     val store = Store()
-    if (compiler != null) store.installVectorCompiler(compiler)
     try {
+        val install = measureTime {
+            if (name == "profile") store.enableProfiling()
+            compiler?.install(store)
+        }
         val (guest, link) = measureTimedValue { Instance.instantiate(store, module) }
         guest.initialize()
-        val cold = measureTime { guest.mix() }
-        guest.verify()
+        val cold = measureTime { guest.mix(expected) }
+        guest.verify(operation)
         val times = LongArray(samples)
         for (i in -warmups until samples) {
-            val ns = measureTime { repeat(count) { guest.mix() } }.inWholeNanoseconds
+            val ns = measureTime { repeat(count) { guest.mix(expected) } }.inWholeNanoseconds
             if (i >= 0) times[i] = ns
-            guest.verify()
+            guest.verify(operation)
         }
         val stats = store.codeCacheStats()
-        check(store.registerEntries == 1L + (warmups + samples).toLong() * count && store.registerExits == 0L)
-        if (compiler != null) {
-            val other = Store()
-            try {
-                other.installVectorCompiler(compiler)
-                val second = Instance.instantiate(other, module)
-                second.initialize()
-                second.mix()
-                second.verify()
-                check(compiler.compiled == 1 && compiler.hits == 1)
-            } finally {
-                other.cancel()
-            }
+        val calls = 1L + (warmups + samples).toLong() * count
+        check(store.registerEntries == calls && store.registerExits == 0L)
+        if (name == "profile") {
+            val counters = checkNotNull(store.executionProfile())
+            check(counters.functions == calls && counters.backedges == calls * (AUDIO_BYTES / 16 - 1))
+            check(counters.rangeChecks == 0L && counters.vectorBytes == 0L)
         }
-        println("mode=${compiler?.name ?: "vm"} count=$count decode=$decodeNs link=${link.inWholeNanoseconds} " +
+        val other = Store()
+        val reuse = try {
+            if (name == "profile") other.enableProfiling()
+            compiler?.install(other)
+            val second = Instance.instantiate(other, module)
+            second.initialize()
+            val first = measureTime { second.mix(expected) }
+            second.verify(operation)
+            if (compiler != null) check(compiler.compiled == 1 && compiler.hits == 1)
+            first
+        } finally {
+            other.cancel()
+        }
+        println("mode=$name operation=$operation hash=${module.encodedSha256().toHexString()} " +
+            "count=$count decode=$decodeNs link=${link.inWholeNanoseconds} " +
+            "install=${createNs + install.inWholeNanoseconds} " +
             "cold=${cold.inWholeNanoseconds} compile=${compiler?.nanos ?: 0} generated=${compiler?.bytes ?: 0} " +
-            "hits=${compiler?.hits ?: 0} code=${stats.registerCodeBytes} maps=${stats.registerSiteBytes} " +
-            "scratch=${stats.registerScratchBytes} entries=${store.registerEntries} exits=${store.registerExits} " +
+            "reuse=${reuse.inWholeNanoseconds} hits=${compiler?.hits ?: 0} code=${stats.registerCodeBytes} maps=${stats.registerSiteBytes} " +
+            "bindings=${stats.registerKernelBytes} scratch=${stats.registerScratchBytes} entries=${store.registerEntries} exits=${store.registerExits} " +
             "times=${times.joinToString(",")}")
     } finally {
         store.cancel()
@@ -114,24 +156,32 @@ private suspend fun runTrial(
 }
 
 fun main(args: Array<String>): Unit = runBlocking {
-    val modes = listOf("vm", "scalar") + platformBackends()
+    val modes = listOf("vm", "scalar", "profile") + platformBackends() + loopModes()
     if (args.firstOrNull() == "list") {
         println(modes.joinToString(" "))
         return@runBlocking
     }
     val name = args[0]
     require(name in modes)
-    val bytes = WatComposer.compose(audioModule(true))
+    val diagnostic = args[1] == "probe"
+    val operation = args.getOrNull(if (diagnostic) 2 else 4) ?: "add"
+    val bytes = WatComposer.compose(audioModule(true, operation))
     val (module, decode) = measureTimedValue { Module.decode(bytes) }
-    val compiler = if (name == "vm") null else backend(name)
+    val (compiler, create) = measureTimedValue {
+        when (name) {
+            "vm", "profile" -> null
+            in loopModes() -> loopBackend(name)
+            else -> backend(name)
+        }
+    }
     try {
-        if (args[1] == "probe") probe(module, checkNotNull(compiler))
+        if (diagnostic) probe(module, name, operation, compiler)
         else {
             val count = args[1].toInt()
             val warmups = args[2].toInt()
             val samples = args[3].toInt()
             require(count > 0 && warmups >= 0 && samples > 0)
-            runTrial(module, compiler, count, warmups, samples, decode.inWholeNanoseconds)
+            runTrial(module, name, operation, compiler, count, warmups, samples, decode.inWholeNanoseconds, create.inWholeNanoseconds)
         }
     } finally {
         compiler?.close()

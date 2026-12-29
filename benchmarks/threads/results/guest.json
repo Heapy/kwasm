@@ -1,0 +1,8 @@
+{
+  "coremark": "1f483d5b8316753a742cbf5590caf5bd0a4e4777",
+  "clang": "clang version 21.1.6 (https://github.com/Kotlin/llvm-project c2e420df942a21f93c15248b4fb9259737fa58c1)",
+  "port": "5b83a74a40d32b16e9dc3b4e53bd0ac80573e7fd7231a9e5d215347b1c9eed8e",
+  "entry": "7f6d5128438e75a069e96723ea67b4bd41f5e43bf9570bdb0f5c338a782ce2b1",
+  "sha256": "29ea9525ddeb7c0943fa985d6957f626359f5ea62c790551698d3d4dd242c550",
+  "bytes": 13292
+}

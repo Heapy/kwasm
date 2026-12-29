@@ -27,6 +27,51 @@ import kotlinx.coroutines.runBlocking
 
 class HarnessTest {
     @Test
+    fun compilerDecodesOnlyValidAssetsInTheRunnersProfileAndThreadOrder() {
+        val script = WastScript("nested.wast", listOf(
+            WastCommand.ModuleDefinition(1, "definition", null),
+            WastCommand.Thread(2, null, null, listOf(
+                WastCommand.AssertInvalid(3, "invalid", "type mismatch"),
+                WastCommand.Thread(4, null, null, listOf(WastCommand.Module(5, "quoted", moduleType = "text"))),
+                WastCommand.AssertUnlinkable(6, "missing", "unknown import"),
+            )),
+            WastCommand.AssertUninstantiable(7, "trap", "unreachable"),
+        ))
+        val loads = mutableListOf<String>()
+        val assets = TckAssetLoader { filename ->
+            loads += filename
+            when (filename) {
+                "quoted" -> "(module (memory 7 (pagesize 1)))".encodeToByteArray()
+                "definition", "missing", "trap" -> WatComposer.compose("(module)")
+                else -> error("Read a negative test asset")
+            }
+        }
+        val modules = script.compilerInputs(corpusFeatures("custom-page-sizes"), assets).toList()
+        assertEquals(listOf("definition", "quoted", "missing", "trap"), loads)
+        assertEquals(1uL, modules[1].memories.single().type.pageSize)
+        assertFailsWith<UnsupportedFeature> { script.compilerInputs(corpusFeatures(null), assets).toList() }
+    }
+
+    @Test
+    fun aQuotedModuleUsesTheTextParserUnlessTheConverterSuppliesABinary(): Unit = runBlocking {
+        val script = WastScript.parse("""
+            {"source_filename":"quoted.wast","commands":[
+              {"type":"module","line":1,"filename":"first.wat","module_type":"text"},
+              {"type":"module","line":2,"filename":"unused.wat","binary_filename":"second.wasm","module_type":"text"},
+              {"type":"module","line":3,"filename":"invalid.wat","module_type":"text"}
+            ]}
+        """)
+        val assets = mapOf(
+            "first.wat" to "(func)".encodeToByteArray(),
+            "second.wasm" to WatComposer.compose("(module)"),
+            "invalid.wat" to "(func unreachable".encodeToByteArray(),
+        )
+        val report = WastRunner(TckAssetLoader { assets.getValue(it) }).run(script)
+        assertEquals(2, report.passed, report.toString())
+        assertEquals(1, report.failed, report.toString())
+    }
+
+    @Test
     fun validButUnsupportedOrOverBudgetModulesCannotPassAnInvalidAssertion(): Unit = runBlocking {
         val threads = byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 5, 4, 1, 3, 1, 1)
         val manyLocals = byteArrayOf(
@@ -177,6 +222,21 @@ class HarnessTest {
             listOf(TckOutcome.Failed, TckOutcome.Passed, TckOutcome.Passed, TckOutcome.Failed, TckOutcome.Failed),
             report.results.map { it.outcome },
         )
+    }
+
+    @Test
+    fun alternativesInsideATupleAcceptOnlyListedValues() {
+        val script = WastScript.parse("""
+          {"source_filename":"choice.wast","commands":[{"type":"assert_return","line":2,
+           "action":{"type":"invoke","field":"f","args":[]},
+           "expected":[{"type":"i32","value":"1"},
+                       {"type":"either","values":[{"type":"i32","value":"0"},{"type":"i32","value":"42"}]}]}]}
+        """)
+        val choice = (script.commands.single() as WastCommand.AssertReturn).expected.last()
+        assertEquals(true, choice.matches(Value.I32(0)))
+        assertEquals(true, choice.matches(Value.I32(42)))
+        assertEquals(false, choice.matches(Value.I32(1)))
+        assertEquals(false, choice.matches(Value.I64(42)))
     }
 
     @Test

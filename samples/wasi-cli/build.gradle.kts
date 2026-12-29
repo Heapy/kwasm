@@ -7,9 +7,11 @@ plugins {
     alias(libs.plugins.kotlin.multiplatform)
 }
 
+val withComponents = providers.gradleProperty("kwasm.cliComponents").map { it.toBooleanStrict() }.getOrElse(true)
+
 kotlin {
     jvmToolchain(17)
-    jvm()
+    val jvmHost = jvm()
     iosSimulatorArm64()
     wasmWasi {
         wasmtime()
@@ -24,22 +26,30 @@ kotlin {
     }
 
     sourceSets {
-        nativeMain.dependencies {
-            implementation(project(":core"))
-            implementation(project(":wasi"))
-            implementation(project(":wasi-components"))
-            implementation(libs.kotlinx.coroutines.core)
-            implementation(libs.kotlinx.io.core)
+        for (host in listOf(jvmMain.get(), nativeMain.get())) {
+            host.kotlin.srcDir("src/hostMain/kotlin")
+            host.kotlin.srcDir(if (withComponents) "src/withComponents/kotlin" else "src/preview1/kotlin")
+            host.dependencies {
+                implementation(project(":wasi"))
+                if (withComponents) implementation(project(":wasi-components"))
+                implementation(libs.kotlinx.coroutines.core)
+                implementation(libs.kotlinx.io.core)
+            }
         }
         for (host in listOf(jvmTest.get(), nativeTest.get())) {
             host.kotlin.srcDir("src/hostTest/kotlin")
             host.dependencies {
                 implementation(kotlin("test"))
-                implementation(project(":wasi"))
                 implementation(project(":snapshot"))
-                implementation(libs.kotlinx.coroutines.core)
             }
         }
+    }
+
+    val jvmProgram = jvmHost.compilations.getByName("main")
+    tasks.register<Sync>("stageJvmCommand") {
+        from(jvmProgram.output.allOutputs) { into("classes") }
+        from(jvmProgram.runtimeDependencyFiles) { into("lib") }
+        into(layout.buildDirectory.dir("command"))
     }
 }
 

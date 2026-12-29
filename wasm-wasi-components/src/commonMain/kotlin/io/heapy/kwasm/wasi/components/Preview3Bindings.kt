@@ -117,8 +117,8 @@ internal class P3FilesystemPreopens(bindings: WasiBindings) : InterfaceBindings(
         }
 }
 
-internal class P3FilesystemTypes(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:filesystem/types@0.3.3") {
-    fun descriptorAdvise(call: suspend (ComponentResource, Long, Long, String) -> ComponentVariant) =
+internal class P3FilesystemTypes(bindings: WasiBindings) : InterfaceBindings(bindings, "wasi:filesystem/types@0.3.3"), SharedFileBindings {
+    override fun descriptorAdvise(call: suspend (ComponentResource, Long, Long, String) -> ComponentVariant) =
         bind("[method]descriptor.advise", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),offset:u64,length:u64,advice:enum(normal,sequential,random,will-need,dont-need,no-reuse))->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as Long, args[2] as Long, args[3] as String)
         }
@@ -126,35 +126,35 @@ internal class P3FilesystemTypes(bindings: WasiBindings) : InterfaceBindings(bin
         bind("[method]descriptor.append-via-stream", "(self:borrow(wasi:filesystem/types@0.3.3#descriptor),data:stream(u8))->future(result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string))))") { args ->
             call(args[0] as ComponentResource, args[1] as ComponentStream)
         }
-    fun descriptorCreateDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorCreateDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.create-directory-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),path:string)->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as String)
         }
-    fun descriptorGetFlags(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorGetFlags(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.get-flags", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor))->result(flags(read,write,file-integrity-sync,data-integrity-sync,requested-write-sync,mutate-directory),variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorGetType(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorGetType(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.get-type", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor))->result(variant(block-device:_,character-device:_,directory:_,fifo:_,symbolic-link:_,regular-file:_,socket:_,other:option(string)),variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorIsSameObject(call: suspend (ComponentResource, ComponentResource) -> Boolean) =
+    override fun descriptorIsSameObject(call: suspend (ComponentResource, ComponentResource) -> Boolean) =
         bind("[method]descriptor.is-same-object", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),other:borrow(wasi:filesystem/types@0.3.3#descriptor))->bool") { args ->
             call(args[0] as ComponentResource, args[1] as ComponentResource)
         }
-    fun descriptorLinkAt(call: suspend (ComponentResource, Set<String>, String, ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorLinkAt(call: suspend (ComponentResource, Set<String>, String, ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.link-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),old-path-flags:flags(symlink-follow),old-path:string,new-descriptor:borrow(wasi:filesystem/types@0.3.3#descriptor),new-path:string)->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String, args[3] as ComponentResource, args[4] as String)
         }
-    fun descriptorMetadataHash(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorMetadataHash(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.metadata-hash", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor))->result(record(lower:u64,upper:u64),variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorMetadataHashAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant) =
+    override fun descriptorMetadataHashAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant) =
         bind("[method]descriptor.metadata-hash-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),path-flags:flags(symlink-follow),path:string)->result(record(lower:u64,upper:u64),variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String)
         }
-    fun descriptorOpenAt(call: suspend (ComponentResource, Set<String>, String, Set<String>, Set<String>) -> ComponentVariant) =
+    override fun descriptorOpenAt(call: suspend (ComponentResource, Set<String>, String, Set<String>, Set<String>) -> ComponentVariant) =
         bind("[method]descriptor.open-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),path-flags:flags(symlink-follow),path:string,open-flags:flags(create,directory,exclusive,truncate),flags:flags(read,write,file-integrity-sync,data-integrity-sync,requested-write-sync,mutate-directory))->result(own(wasi:filesystem/types@0.3.3#descriptor),variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String, args[3] as Set<String>, args[4] as Set<String>)
         }
@@ -166,51 +166,51 @@ internal class P3FilesystemTypes(bindings: WasiBindings) : InterfaceBindings(bin
         bind("[method]descriptor.read-via-stream", "(self:borrow(wasi:filesystem/types@0.3.3#descriptor),offset:u64)->tuple(stream(u8),future(result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))))") { args ->
             call(args[0] as ComponentResource, args[1] as Long)
         }
-    fun descriptorReadlinkAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorReadlinkAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.readlink-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),path:string)->result(string,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as String)
         }
-    fun descriptorRemoveDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorRemoveDirectoryAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.remove-directory-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),path:string)->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as String)
         }
-    fun descriptorRenameAt(call: suspend (ComponentResource, String, ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorRenameAt(call: suspend (ComponentResource, String, ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.rename-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),old-path:string,new-descriptor:borrow(wasi:filesystem/types@0.3.3#descriptor),new-path:string)->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as String, args[2] as ComponentResource, args[3] as String)
         }
-    fun descriptorSetSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
+    override fun descriptorSetSize(call: suspend (ComponentResource, Long) -> ComponentVariant) =
         bind("[method]descriptor.set-size", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),size:u64)->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as Long)
         }
-    fun descriptorSetTimes(call: suspend (ComponentResource, ComponentVariant, ComponentVariant) -> ComponentVariant) =
+    override fun descriptorSetTimes(call: suspend (ComponentResource, ComponentVariant, ComponentVariant) -> ComponentVariant) =
         bind("[method]descriptor.set-times", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),data-access-timestamp:variant(no-change:_,now:_,timestamp:record(seconds:s64,nanoseconds:u32)),data-modification-timestamp:variant(no-change:_,now:_,timestamp:record(seconds:s64,nanoseconds:u32)))->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as ComponentVariant, args[2] as ComponentVariant)
         }
-    fun descriptorSetTimesAt(call: suspend (ComponentResource, Set<String>, String, ComponentVariant, ComponentVariant) -> ComponentVariant) =
+    override fun descriptorSetTimesAt(call: suspend (ComponentResource, Set<String>, String, ComponentVariant, ComponentVariant) -> ComponentVariant) =
         bind("[method]descriptor.set-times-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),path-flags:flags(symlink-follow),path:string,data-access-timestamp:variant(no-change:_,now:_,timestamp:record(seconds:s64,nanoseconds:u32)),data-modification-timestamp:variant(no-change:_,now:_,timestamp:record(seconds:s64,nanoseconds:u32)))->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String, args[3] as ComponentVariant, args[4] as ComponentVariant)
         }
-    fun descriptorStat(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorStat(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.stat", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor))->result(record(type:variant(block-device:_,character-device:_,directory:_,fifo:_,symbolic-link:_,regular-file:_,socket:_,other:option(string)),link-count:u64,size:u64,data-access-timestamp:option(record(seconds:s64,nanoseconds:u32)),data-modification-timestamp:option(record(seconds:s64,nanoseconds:u32)),status-change-timestamp:option(record(seconds:s64,nanoseconds:u32))),variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorStatAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant) =
+    override fun descriptorStatAt(call: suspend (ComponentResource, Set<String>, String) -> ComponentVariant) =
         bind("[method]descriptor.stat-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),path-flags:flags(symlink-follow),path:string)->result(record(type:variant(block-device:_,character-device:_,directory:_,fifo:_,symbolic-link:_,regular-file:_,socket:_,other:option(string)),link-count:u64,size:u64,data-access-timestamp:option(record(seconds:s64,nanoseconds:u32)),data-modification-timestamp:option(record(seconds:s64,nanoseconds:u32)),status-change-timestamp:option(record(seconds:s64,nanoseconds:u32))),variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as Set<String>, args[2] as String)
         }
-    fun descriptorSymlinkAt(call: suspend (ComponentResource, String, String) -> ComponentVariant) =
+    override fun descriptorSymlinkAt(call: suspend (ComponentResource, String, String) -> ComponentVariant) =
         bind("[method]descriptor.symlink-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),old-path:string,new-path:string)->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as String, args[2] as String)
         }
-    fun descriptorSync(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorSync(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.sync", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor))->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorSyncData(call: suspend (ComponentResource) -> ComponentVariant) =
+    override fun descriptorSyncData(call: suspend (ComponentResource) -> ComponentVariant) =
         bind("[method]descriptor.sync-data", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor))->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource)
         }
-    fun descriptorUnlinkFileAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
+    override fun descriptorUnlinkFileAt(call: suspend (ComponentResource, String) -> ComponentVariant) =
         bind("[method]descriptor.unlink-file-at", "async (self:borrow(wasi:filesystem/types@0.3.3#descriptor),path:string)->result(_,variant(access:_,already:_,bad-descriptor:_,busy:_,deadlock:_,quota:_,exist:_,file-too-large:_,illegal-byte-sequence:_,in-progress:_,interrupted:_,invalid:_,io:_,is-directory:_,loop:_,too-many-links:_,message-size:_,name-too-long:_,no-device:_,no-entry:_,no-lock:_,insufficient-memory:_,insufficient-space:_,not-directory:_,not-empty:_,not-recoverable:_,unsupported:_,no-tty:_,no-such-device:_,overflow:_,not-permitted:_,pipe:_,read-only:_,invalid-seek:_,text-file-busy:_,cross-device:_,other:option(string)))") { args ->
             call(args[0] as ComponentResource, args[1] as String)
         }

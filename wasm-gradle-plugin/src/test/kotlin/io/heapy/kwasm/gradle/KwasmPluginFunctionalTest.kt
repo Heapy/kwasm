@@ -1,5 +1,16 @@
 package io.heapy.kwasm.gradle
 
+import io.heapy.kwasm.ExperimentalKwasmApi
+import io.heapy.kwasm.Instance
+import io.heapy.kwasm.RegionId
+import io.heapy.kwasm.StepInterpreter
+import io.heapy.kwasm.Store
+import io.heapy.kwasm.StoreConfig
+import io.heapy.kwasm.Value
+import io.heapy.kwasm.snapshot.KwasmSnapshot
+import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.compiler.CompilationProfile
+import io.heapy.kwasm.wat.WatComposer
 import org.junit.Assume.assumeFalse
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.testkit.runner.GradleRunner
@@ -242,6 +253,7 @@ public class KwasmPluginFunctionalTest {
 
                 kwasm {
                     guestProject(":guest")
+                    aot { enabled.set(true) }
                     embeddedResourceOutput.set(
                         layout.buildDirectory.file("embedded/from-guest.wasm"),
                     )
@@ -261,7 +273,9 @@ public class KwasmPluginFunctionalTest {
                 """.trimIndent(),
             )
 
-            val result = runner(fixture, EMBED_KWASM_GUEST_TASK_NAME).build()
+            val result = runner(fixture, EMBED_KWASM_GUEST_TASK_NAME, KWASM_AOT_COMPILE_TASK_NAME).build()
+            assertSuccessfulOrFromCache(result.task(":$KWASM_AOT_COMPILE_TASK_NAME")?.outcome)
+            assertTrue(fixture.resolve("build/generated/kwasm/aot/KwasmAot.kt").readText().contains(sha256(minimalWasm())))
 
             assertEquals(
                 TaskOutcome.SUCCESS,
@@ -484,6 +498,278 @@ public class KwasmPluginFunctionalTest {
                 val entry = assertNotNull(zip.getEntry("kwasm/guest.wasm"))
                 assertContentEquals(wasmBytes, zip.getInputStream(entry).readBytes())
             }
+        }
+    }
+
+    private fun hostRuntime(): String = listOf(
+        Module::class.java, ExperimentalKwasmApi::class.java, kotlinx.coroutines.Job::class.java,
+    ).joinToString { kotlinStringLiteral(File(it.protectionDomain.codeSource.location.toURI()).absolutePath) }
+
+    @Test
+    public fun `AOT follows the selected bytes and each semantic input and is relocatable`() {
+        withFixture { fixture ->
+            val input = fixture.resolve("guest.wasm")
+            fun guest(value: Int) = WatComposer.compose(
+                """(module (func (export "value") (result i32) i32.const $value) (func memory.size drop) (memory 1))""",
+            )
+            input.writeBytes(guest(42))
+            fixture.writeSettingsWithRepositories()
+            fixture.resolve("settings.gradle.kts").appendText("\nbuildCache { local { directory = file(\"test-cache\") } }")
+            fixture.resolve("build.gradle.kts").writeText(
+                """
+                import io.heapy.kwasm.gradle.*
+                plugins {
+                    id("org.jetbrains.kotlin.jvm")
+                    id("io.heapy.kwasm")
+                }
+                dependencies { implementation(files(${hostRuntime()})) }
+                kwasm {
+                    guestPath.set(layout.projectDirectory.file("guest.wasm"))
+                    bindgenProcessorClasspath.from(files(${kotlinStringLiteral(processorJar().absolutePath)}))
+                    aot {
+                        enabled.set(!providers.gradleProperty("skip").isPresent)
+                        backend.set(AotBackend.KOTLIN)
+                        optimization.set(Optimization.valueOf(providers.gradleProperty("mode").getOrElse("SPEED")))
+                        fallback.set(!providers.gradleProperty("strict").isPresent)
+                        promoteGlobals.set(providers.gradleProperty("promote").isPresent)
+                        canonicalizeNaNs.set(providers.gradleProperty("nan").isPresent)
+                        if (providers.gradleProperty("useProfile").isPresent) {
+                            profile.set(layout.projectDirectory.file("guest.profile"))
+                        }
+                    }
+                }
+                tasks.named<KwasmAotCompile>("kwasmAotCompile") {
+                    generatorVersion.set(providers.gradleProperty("generator").orElse("test-v1"))
+                }
+                """.trimIndent(),
+            )
+            val name = ":$KWASM_AOT_COMPILE_TASK_NAME"
+            val registry = fixture.resolve("build/generated/kwasm/aot/KwasmAot.kt")
+            fun build(vararg args: String) = runner(fixture, *args, "--build-cache").build()
+            val first = build("jar")
+            assertEquals(TaskOutcome.SUCCESS, first.task(name)?.outcome)
+            assertTrue("1/2 local functions" in first.output && "UnsupportedBody=1" in first.output)
+            val original = registry.readText()
+            assertTrue(sha256(input.readBytes()) in original)
+            val jar = fixture.resolve("build/libs/kwasm-plugin-fixture.jar")
+            fun hasClass() = ZipFile(jar).use { it.getEntry("io/heapy/kwasm/generated/KwasmAot.class") != null }
+            assertTrue(hasClass())
+            val repeat = build("jar")
+            assertEquals(TaskOutcome.UP_TO_DATE, repeat.task(name)?.outcome)
+            assertTrue("Reusing configuration cache." in repeat.output)
+            assertEquals(TaskOutcome.FROM_CACHE, build("clean", "jar").task(name)?.outcome)
+            assertEquals(original, registry.readText())
+            input.writeBytes(guest(43))
+            assertEquals(TaskOutcome.SUCCESS, build("jar").task(name)?.outcome)
+            assertTrue(sha256(input.readBytes()) in registry.readText())
+            for (option in listOf("-Pmode=BASELINE", "-Pnan", "-Pgenerator=test-v2")) {
+                assertEquals(TaskOutcome.SUCCESS, build(name, option).task(name)?.outcome)
+            }
+            assertEquals(TaskOutcome.SUCCESS, build(name, "-Ppromote").task(name)?.outcome)
+            assertTrue("speed,globals" in registry.readText())
+            val profile = fixture.resolve("guest.profile")
+            profile.writeText("kwasm-profile-1 ${sha256(input.readBytes())}\n0 4 0\n")
+            assertEquals(TaskOutcome.SUCCESS, build(name, "-PuseProfile").task(name)?.outcome)
+            profile.writeText("kwasm-profile-1 ${sha256(guest(42))}\n0 4 0\n")
+            val mismatch = build(name, "-PuseProfile")
+            assertEquals(TaskOutcome.SUCCESS, mismatch.task(name)?.outcome)
+            assertTrue("ignored a profile" in mismatch.output)
+            val strict = runner(fixture, name, "-Pstrict").buildAndFail()
+            assertTrue("function 1 (UnsupportedBody)" in strict.output)
+            assertEquals(TaskOutcome.SKIPPED, build(name, "-Pskip").task(name)?.outcome)
+            assertEquals(null, build("jar", "-Pskip").task(name))
+            assertTrue(!hasClass())
+        }
+    }
+
+    @Test
+    public fun `linked AOT packages only selected regions and runs the shared child without a compiler`() {
+        withFixture { fixture ->
+            val bytes = WatComposer.compose("""
+                (module
+                  (type (struct (field i32)))
+                  (func (param i32) (result i32) local.get 0 i32.const 1 i32.add)
+                  (func (param (ref 0)) (result i32) local.get 0 struct.get 0 0 call 0)
+                  (func (export "read") (param i32) (result i32) local.get 0 struct.new 0 call 1)
+                  (func (export "count") (param i32) (result i32)
+                    (loop local.get 0 i32.const 1 i32.sub local.tee 0 br_if 0)
+                    local.get 0))
+            """.trimIndent())
+            val guest = fixture.resolve("guest.wasm").apply { writeBytes(bytes) }
+            val module = Module.decode(bytes)
+            val store = Store(StoreConfig(fuelEnabled = true, initialFuel = 1000, listener = StepInterpreter))
+            val (trace, remaining) = try {
+                store.enableRegionProfiling(module)
+                kotlinx.coroutines.runBlocking {
+                    val instance = Instance.instantiate(store, module)
+                    assertEquals(listOf(Value.I32(42)), instance.invoke("read", listOf(Value.I32(41))))
+                    assertEquals(listOf(Value.I32(0)), instance.invoke("count", listOf(Value.I32(5))))
+                }
+                checkNotNull(store.regionProfile()) to store.fuel
+            } finally {
+                store.cancel()
+            }
+            val roots = setOf(RegionId(1, emptyList()), RegionId(3, listOf(0)))
+            val chosen = trace.copy(regions = trace.regions.filter { it.region in roots }, calls = emptyList())
+            assertEquals(roots, chosen.regions.map { it.region }.toSet())
+            val profile = fixture.resolve("chosen.profile")
+            profile.writeText(CompilationProfile.fromRegions(chosen).encode())
+            fixture.writeSettingsWithRepositories()
+            fixture.resolve("build.gradle.kts").writeText("""
+                import io.heapy.kwasm.gradle.*
+                plugins {
+                    id("org.jetbrains.kotlin.jvm")
+                    id("application")
+                    id("io.heapy.kwasm")
+                }
+                application { mainClass.set("MainKt") }
+                dependencies { implementation(files(${hostRuntime()})) }
+                kwasm {
+                    guestPath.set(layout.projectDirectory.file("guest.wasm"))
+                    bindgenProcessorClasspath.from(files(${kotlinStringLiteral(processorJar().absolutePath)}))
+                    aot {
+                        enabled.set(true)
+                        optimization.set(Optimization.LINKED)
+                        profile.set(layout.projectDirectory.file("chosen.profile"))
+                    }
+                }
+            """.trimIndent())
+            fixture.resolve("src/main/kotlin/Main.kt").apply {
+                parentFile.mkdirs()
+                writeText("""
+                    @file:OptIn(io.heapy.kwasm.ExperimentalKwasmApi::class, io.heapy.kwasm.InternalKwasmApi::class)
+                    import io.heapy.kwasm.*
+                    import io.heapy.kwasm.binary.Module
+                    import io.heapy.kwasm.generated.KwasmAot
+                    fun main() = kotlinx.coroutines.runBlocking {
+                        val module = Module.decode(java.io.File("guest.wasm").readBytes())
+                        val store = Store(StoreConfig(fuelEnabled = true, initialFuel = 1000))
+                        check(KwasmAot.install(store, module))
+                        store.enableRegionProfiling(module)
+                        val instance = Instance.instantiate(store, module)
+                        check(instance.invoke("read", listOf(Value.I32(41))) == listOf(Value.I32(42)))
+                        check(instance.invoke("count", listOf(Value.I32(5))) == listOf(Value.I32(0)))
+                        check(store.fuel == ${remaining}L)
+                        val stats = checkNotNull(store.compiledStats())
+                        check(stats.procedures?.entries == 1L && stats.exits == 0L)
+                        val hits = store.regionProfile()!!.regions.filter { it.tier == RegionTier.Compiled && it.paid > 0 }
+                        check(hits.map { it.region }.toSet() == setOf(RegionId(1, emptyList()), RegionId(3, listOf(0))))
+                        store.cancel()
+                    }
+                """.trimIndent())
+            }
+            val result = runner(fixture, "run").build()
+            assertTrue("2/2 selected regions" in result.output)
+            val task = KWASM_AOT_COMPILE_TASK_NAME
+            assertEquals(TaskOutcome.UP_TO_DATE, runner(fixture, task).build().task(":$task")?.outcome)
+            profile.writeText(CompilationProfile.fromRegions(trace).encode())
+            assertTrue("overlapping regions" in runner(fixture, task).buildAndFail().output)
+            guest.writeBytes(minimalWasm())
+            assertTrue("wrong profiled module" in runner(fixture, task).buildAndFail().output)
+        }
+    }
+
+    @Test
+    public fun `static AOT ships only the closed program and hands updated state to the ordinary VM`() {
+        withFixture { fixture ->
+            val bytes = WatComposer.compose("""
+                (module
+                  (global (mut i32) (i32.const 41))
+                  (func (export "next") (result i32)
+                    global.get 0 i32.const 1 i32.add global.set 0 global.get 0))
+            """.trimIndent())
+            fixture.resolve("guest.wasm").writeBytes(bytes)
+            fixture.writeSettingsWithRepositories()
+            fixture.resolve("build.gradle.kts").writeText(
+                """
+                plugins {
+                    id("org.jetbrains.kotlin.jvm")
+                    id("application")
+                    id("io.heapy.kwasm")
+                }
+                application { mainClass.set("MainKt") }
+                kwasm {
+                    guestPath.set(layout.projectDirectory.file("guest.wasm"))
+                    bindgenProcessorClasspath.from(files(${kotlinStringLiteral(processorJar().absolutePath)}))
+                    aot {
+                        enabled.set(true)
+                        fallback.set(false)
+                    }
+                }
+                """.trimIndent(),
+            )
+            fixture.resolve("src/main/kotlin/Main.kt").apply {
+                parentFile.mkdirs()
+                writeText("""
+                    import io.heapy.kwasm.generated.KwasmAot
+                    fun main() {
+                        val program = KwasmAot()
+                        check(program.function0() == 42)
+                        check(KwasmAot.moduleSha256 == "${sha256(bytes)}")
+                        java.io.File("saved.bin").writeBytes(program.snapshot())
+                    }
+                """.trimIndent())
+            }
+            // Stale output of a previous mixed host must never enter the static jar.
+            fixture.resolve("build/generated/kwasm/resources/kwasm/guest.wasm").apply {
+                parentFile.mkdirs()
+                writeBytes(bytes)
+            }
+            val result = runner(fixture, "assembleKwasm", "installDist", "run").build()
+            assertEquals(null, result.task(":$EMBED_KWASM_GUEST_TASK_NAME"))
+            val files = fixture.resolve("build/install/kwasm-plugin-fixture/lib").listFiles()!!.toList()
+            assertTrue(files.all { it.name.startsWith("kotlin-stdlib") || it.name.startsWith("annotations-") ||
+                it.name == "kwasm-plugin-fixture.jar" }, files.toString())
+            ZipFile(files.single { it.name == "kwasm-plugin-fixture.jar" }).use { jar ->
+                assertTrue(jar.getEntry("io/heapy/kwasm/generated/KwasmAot.class") != null)
+                val unexpected = jar.entries().asSequence().filterNot { it.isDirectory }.map { it.name }.filter {
+                    it.endsWith(".wasm") || it.startsWith("io/heapy/kwasm/") && !it.startsWith("io/heapy/kwasm/generated/")
+                }.toList()
+                assertTrue(unexpected.isEmpty(), unexpected.toString())
+            }
+            val store = Store(StoreConfig(canonicalizeNaNs = true))
+            val restored = KwasmSnapshot.restore(fixture.resolve("saved.bin").readBytes(), Module.decode(bytes), store)
+            kotlinx.coroutines.runBlocking {
+                assertEquals(listOf(Value.I32(43)), restored.invoke("next"))
+            }
+            store.cancel()
+            assertEquals(TaskOutcome.UP_TO_DATE,
+                runner(fixture, "assembleKwasm", "installDist", "run").build().task(":$KWASM_AOT_COMPILE_TASK_NAME")?.outcome)
+        }
+    }
+
+    @Test
+    public fun `AOT registry is visible from commonMain`() {
+        withFixture { fixture ->
+            fixture.resolve("guest.wasm").writeBytes(minimalWasm())
+            fixture.writeSettingsWithRepositories()
+            fixture.resolve("build.gradle.kts").writeText(
+                """
+                plugins {
+                    id("org.jetbrains.kotlin.multiplatform")
+                    id("io.heapy.kwasm")
+                }
+                kotlin {
+                    jvm()
+                    sourceSets.commonMain.dependencies { implementation(files(${hostRuntime()})) }
+                }
+                kwasm {
+                    guestPath.set(layout.projectDirectory.file("guest.wasm"))
+                    bindgenProcessorClasspath.from(files(${kotlinStringLiteral(processorJar().absolutePath)}))
+                    aot { enabled.set(true) }
+                }
+                """.trimIndent(),
+            )
+            fixture.resolve("src/commonMain/kotlin/Host.kt").apply {
+                parentFile.mkdirs()
+                writeText("""
+                    @file:OptIn(io.heapy.kwasm.InternalKwasmApi::class)
+                    fun count() = io.heapy.kwasm.generated.KwasmAot.artifact.regions.size
+                """.trimIndent())
+            }
+            val result = runner(fixture, "compileKotlinJvm").build()
+            assertSuccessfulOrFromCache(result.task(":$KWASM_AOT_COMPILE_TASK_NAME")?.outcome)
+            assertSuccessfulOrFromCache(result.task(":compileKotlinJvm")?.outcome)
         }
     }
 

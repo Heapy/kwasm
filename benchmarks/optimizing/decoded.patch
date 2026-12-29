@@ -1,0 +1,116 @@
+--- a/wasm-core/src/io/heapy/kwasm/ir/RegisterPlan.kt
++++ b/wasm-core/src/io/heapy/kwasm/ir/RegisterPlan.kt
+@@ -39,7 +39,21 @@
+     /** Tail words identify instance globals. Complemented indices are written back on exit. */
+     val globalCount: Int,
+     val kernels: Array<VectorBinding>?,
++    instructions: Int,
+ ) {
++    // The branch target can be a synthetic END past the final source site.
++    val decoded: IntArray = IntArray(instructions * 5).also { words ->
++        for (i in 0 until instructions) {
++            val src = i * RegisterOp.WIDTH
++            val word = code[src]
++            words[i * 5] = word and 255
++            words[i * 5 + 1] = word shr RegisterOp.PAYLOAD_SHIFT
++            words[i * 5 + 2] = code[src + 1]
++            words[i * 5 + 3] = code[src + 2]
++            words[i * 5 + 4] = word
++        }
++    }
++
+     val globalBase: Int get() = stride - globalCount
+     fun global(position: Int): RegisterGlobal = RegisterGlobal(code[code.size - globalCount + position])
+ 
+--- a/wasm-core/src/io/heapy/kwasm/ir/RegisterEncoding.kt
++++ b/wasm-core/src/io/heapy/kwasm/ir/RegisterEncoding.kt
+@@ -251,6 +251,7 @@
+     return RegisterPlan(
+         code, sites, scopes, root.signature, locals, retained, stride, peak, instructions, usesMemory, recursive, mixed,
+         domain.vectors, canonicalizeNaNs, directCall, accumulatorTransfers, superinstructions, globals.size, kernels,
++        instructions = nextExit,
+     )
+ }
+ 
+--- a/wasm-core/src/wasm/core/RegisterSpecializer.kt
++++ b/wasm-core/src/wasm/core/RegisterSpecializer.kt
+@@ -101,7 +101,7 @@
+         val locations = plan.sites.size * (Long.SIZE_BYTES / Int.SIZE_BYTES)
+         // Shape, operation and binding references. Compilers bound their own generated code caches.
+         val kernels = kernelWords + (plan.kernels?.sumOf { if (it is VectorBinding.Loop) 24 else 14 } ?: 0)
+-        if (codeWords + siteWords + plan.code.size + locations + slotCount + callerCount + kernels >
++        if (codeWords + siteWords + plan.code.size + plan.decoded.size + locations + slotCount + callerCount + kernels >
+             MAX_REGISTER_PLAN_WORDS_PER_STORE
+         ) {
+             return Rejection.Cache
+@@ -109,7 +109,7 @@
+         if (slotCount > slots.size) slots = IntArray(slotCount)
+         if (callerCount > callers.size) callers = IntArray(callerCount)
+         kernelWords = kernels
+-        codeWords += plan.code.size
++        codeWords += plan.code.size + plan.decoded.size
+         siteWords += locations
+         return null
+     }
+--- a/wasm-core/src/wasm/core/RegisterExecution.kt
++++ b/wasm-core/src/wasm/core/RegisterExecution.kt
+@@ -503,6 +503,7 @@
+     owner: FunctionCounters?,
+ ): RegisterExit {
+     val code = code
++    val decoded = decoded
+     // Frame dimensions are invariant across all self-calls and signal polls.
+     val stride = stride
+     val frameWords = if (vectorSlots) 4 * stride else if (wide) 2 * stride else stride
+@@ -518,12 +519,12 @@
+     // The accumulator is live only on a proven fallthrough edge with no observable exit.
+     var acc = 0L
+     while (true) {
+-        val pos = pc * RegisterOp.WIDTH
+-        val word = code[pos]
+-        val op = word and 255
+-        val dest = word shr RegisterOp.PAYLOAD_SHIFT
+-        val a = code[pos + 1]
+-        val b = code[pos + 2]
++        val pos = pc * 5
++        val op = decoded[pos]
++        val dest = decoded[pos + 1]
++        val a = decoded[pos + 2]
++        val b = decoded[pos + 3]
++        val word = decoded[pos + 4]
+         when (op) {
+             ScalarOp.MOVE -> {
+                 slots[base + dest] = slots[base + a]
+--- a/wasm-core/test/wasm/core/I32ArithmeticTest.kt
++++ b/wasm-core/test/wasm/core/I32ArithmeticTest.kt
+@@ -221,7 +221,7 @@
+         assertEquals(listOf(Value.I32(mask)), fast.invokeI32(-1))
+         assertEquals(listOf(Value.I32(Int.MAX_VALUE)), separate.invokeI32(-1))
+         val saved = separate.store.code.registers.codeWords - fast.store.code.registers.codeWords
+-        assertEquals(if (USE_I32_BIT_EXTRACTION) RegisterOp.WIDTH else 0, saved)
++        assertEquals(if (USE_I32_BIT_EXTRACTION) RegisterOp.WIDTH + 5 else 0, saved)
+         val sites = separate.store.code.registers.siteWords - fast.store.code.registers.siteWords
+         assertEquals(if (USE_I32_BIT_EXTRACTION) 2 else 0, sites)
+     }
+--- a/wasm-core/test/wasm/core/I32BranchTest.kt
++++ b/wasm-core/test/wasm/core/I32BranchTest.kt
+@@ -230,7 +230,7 @@
+                     }
+                     if (interval == 16_384) {
+                         // The comparison consumes three guest stack slots but only two temporaries.
+-                        assertEquals(7 * RegisterOp.WIDTH, fast.store.code.registers.codeWords)
++                        assertEquals(7 * (RegisterOp.WIDTH + 5), fast.store.code.registers.codeWords)
+                         assertEquals(4, fast.store.code.registers.scratchWords)
+                     }
+                 }
+--- a/wasm-core/test/wasm/core/RegisterChainsTest.kt
++++ b/wasm-core/test/wasm/core/RegisterChainsTest.kt
+@@ -63,7 +63,7 @@
+         val selected = program.plan(USE_REGISTER_ACCUMULATOR, USE_REGISTER_SUPERINSTRUCTIONS)
+         assertEquals(selected.accumulatorTransfers, stats.registerAccumulatorTransfers)
+         assertEquals(selected.superinstructions, stats.registerSuperinstructions)
+-        assertEquals(selected.code.size * Int.SIZE_BYTES, stats.registerCodeBytes)
++        assertEquals((selected.code.size + selected.decoded.size) * Int.SIZE_BYTES, stats.registerCodeBytes)
+         assertEquals(selected.sites.size * Long.SIZE_BYTES, stats.registerSiteBytes)
+         guest.store.cancel()
+     }

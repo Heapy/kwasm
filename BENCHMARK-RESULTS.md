@@ -163,7 +163,9 @@ components, UI workloads or snapshot recovery.
 
 ## What to investigate next
 
-Profile CoreMark on both platforms to understand why Chasm leads there.
+The [CoreMark profiles](benchmarks/COREMARK-PROFILE.md) identify two
+loops where a direct call limits register execution. Test a side exit
+for the sort suffix and register calls across functions on the original guest.
 Use wasm3 as a second interpreter reference. On the JVM, the gap between
 Chicory's two execution modes makes a bytecode backend for kwasm's shared
 SSA IR worth testing. Its speedup would need to be measured on kwasm.

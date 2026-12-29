@@ -52,8 +52,8 @@ public data class ExecutionLimits(
     public val maxLocalStackSlots: Int = 1_048_576,
     /** Store-wide reachable WasmGC data and exception budget in logical bytes. */
     public val maxGcHeapBytes: Long = Long.MAX_VALUE,
-    /** Store-wide count of 64 KiB linear memory pages, including imports. */
-    public val maxMemoryPages: Long = Long.MAX_VALUE,
+    /** Store-wide logical size of distinct linear memories, including imports. */
+    public val maxMemoryBytes: Long = Long.MAX_VALUE,
     /** Store-wide count of live table slots, including imports. */
     public val maxTableElements: Long = Long.MAX_VALUE,
 ) {
@@ -61,7 +61,7 @@ public data class ExecutionLimits(
         require(maxFrames > 0) { "maxFrames must be positive" }
         require(maxValueStackSlots > 0) { "maxValueStackSlots must be positive" }
         require(maxLocalStackSlots >= 0) { "maxLocalStackSlots must be non-negative" }
-        require(maxMemoryPages >= 0) { "maxMemoryPages must be non-negative" }
+        require(maxMemoryBytes >= 0) { "maxMemoryBytes must be non-negative" }
         require(maxTableElements >= 0) { "maxTableElements must be non-negative" }
         require(maxGcHeapBytes >= 0) { "maxGcHeapBytes must be non-negative" }
         require(maxGcArrayElements >= 0) { "maxGcArrayElements must be non-negative" }
@@ -116,6 +116,10 @@ public data class StoreConfig(
         }
     }
 }
+
+/** Dispatch a single source instruction at a time with the normal, portable fuel countdown. */
+@InternalKwasmApi
+public object StepInterpreter : ExecutionListener
 
 /**
  * Allocation callbacks run after the new value reaches its operand stack, including in

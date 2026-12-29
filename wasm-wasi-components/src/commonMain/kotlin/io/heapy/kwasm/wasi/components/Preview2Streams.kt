@@ -12,6 +12,11 @@ internal abstract class IoStream(val limit: Int, private val release: suspend ()
     protected abstract val pending: Job?
     protected open suspend fun prepare(): Job? = pending
 
+    suspend fun stop() {
+        closed = true
+        pending?.cancelAndJoin()
+    }
+
     fun subscribe(): Pollable {
         children++
         return object : Pollable {
@@ -24,9 +29,8 @@ internal abstract class IoStream(val limit: Int, private val release: suspend ()
         try {
             if (children != 0) throw ComponentTrap("stream still has pollables")
         } finally {
-            closed = true
             withContext(NonCancellable) {
-                try { pending?.cancelAndJoin() } finally { release() }
+                try { stop() } finally { release() }
             }
         }
     }

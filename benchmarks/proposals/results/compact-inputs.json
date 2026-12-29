@@ -1,0 +1,62 @@
+{
+  "bindings-ordinary.wasm": {
+    "sha256": "15839cd7d014c94ba7dec61112a1146eacbf60e8067f8991c731a62eeb41859d",
+    "size": 278555,
+    "imports": 8192
+  },
+  "bindings-module.wasm": {
+    "sha256": "0d02861275a36ff9d1b39ee15d7da31c6865b5d853efc636172177f085080c67",
+    "size": 81974,
+    "imports": 8192
+  },
+  "bindings-type.wasm": {
+    "sha256": "31a7e38fecdff420847c95ae2c3d88988ab13ec98da02d091d9d4d644874165a",
+    "size": 72987,
+    "imports": 8192
+  },
+  "kotlin-ordinary.wasm": {
+    "sha256": "c4e611586e6eb7c35934ce36533c312d261ef5e6d021f3df59e3f9484200c095",
+    "size": 2372592,
+    "imports": 8
+  },
+  "kotlin-module.wasm": {
+    "sha256": "f2303d5dbbee7613f831a8dec4681ecaeec7df465ecc477734b73cd4fcbea092",
+    "size": 2372463,
+    "imports": 8
+  },
+  "kotlin-type.wasm": {
+    "sha256": "0b4c673a262374987e96896684ca2c3d6fca75897d6092ca089da887599acd98",
+    "size": 2372555,
+    "imports": 8
+  },
+  "guest-ordinary.wasm": {
+    "sha256": "b5e66a551d6ffa5834e91c052163320bcc429a4d07484f257df3e17c8731cc97",
+    "size": 1522058,
+    "imports": 2
+  },
+  "guest-module.wasm": {
+    "sha256": "393f10dca6a662b9bfb0745c2ed9c74165a96cbb2a7edb0d733ed2f4a15f0745",
+    "size": 1522060,
+    "imports": 2
+  },
+  "guest-type.wasm": {
+    "sha256": "2232884b0ad114bcffd1e10f44792147998f518715abb38c62ab9a46d5a7496e",
+    "size": 1522060,
+    "imports": 2
+  },
+  "cli-ordinary.wasm": {
+    "sha256": "e27b6b4fd1a8edee58072c8165272981585f2f6b37de4e5552423374a6dc13cf",
+    "size": 155549,
+    "imports": 5
+  },
+  "cli-module.wasm": {
+    "sha256": "aac507870c092bd8833b2947310a10983ab3a791fc2c5458603d81b13d92efc5",
+    "size": 155456,
+    "imports": 5
+  },
+  "cli-type.wasm": {
+    "sha256": "44d7a37fd62b1ff71e7c0adea71b3b5e72c2e61f734a639e0929831d9acc2be9",
+    "size": 155473,
+    "imports": 5
+  }
+}

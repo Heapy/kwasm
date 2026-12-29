@@ -2,6 +2,7 @@ package io.heapy.kwasm
 
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.frozen
 
 /**
@@ -90,6 +91,10 @@ private fun interface HostEntry {
     suspend fun call(caller: Instance, functionIndex: Int, args: List<Value>): List<Value>
 }
 
+private class ConstantI32(val result: Value.I32) : HostEntry {
+    override suspend fun call(caller: Instance, functionIndex: Int, args: List<Value>) = listOf(result)
+}
+
 @ExperimentalKwasmApi
 public class HostImport private constructor(
     type: FuncType,
@@ -112,6 +117,15 @@ public class HostImport private constructor(
 
     internal suspend fun call(caller: Instance, index: Int, args: List<Value>): List<Value> =
         entry.call(caller, index, args)
+
+    internal val constantI32: Value.I32? get() = (entry as? ConstantI32)?.result
+
+    public companion object {
+        /** An immutable () -> i32 binding. Compiled guests can elide the host transition for this exact entry. */
+        @InternalKwasmApi
+        public fun constantI32(value: Int): HostImport =
+            HostImport(FuncType(emptyList(), listOf(ValType.I32)), null, ConstantI32(Value.I32(value)))
+    }
 
     internal fun resolvedTypeContext(importer: Module): Module? =
         typeContext ?: importer.takeIf { it.types.getOrNull(type.definitionIndex) === type }

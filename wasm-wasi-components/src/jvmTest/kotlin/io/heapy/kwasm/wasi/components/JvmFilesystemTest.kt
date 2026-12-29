@@ -10,7 +10,9 @@ class JvmFilesystemTest {
     fun diskMatchesInMemory() = runBlocking {
         val root = Files.createTempDirectory("kwasm-component")
         try {
-            checkFilesystem(JvmFileSystem(root))
+            val directory = JvmFileSystem(root)
+            checkFilesystem(directory)
+            checkPreview2Files(directory)
         } finally {
             root.toFile().deleteRecursively()
         }

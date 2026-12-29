@@ -2,14 +2,13 @@ package io.heapy.kwasm.component
 
 import io.heapy.kwasm.ExternalValue
 import io.heapy.kwasm.Value
-import io.heapy.kwasm.binary.ValType
 
 internal suspend fun Activation.asyncBuiltin(op: Builtin, args: List<Value>): List<Value> {
     val scheduler = runtime.scheduler
     if (op.op == 0x0a || op.op == 0x0b) {
         val storage = if (!mayLeave || scheduler.current?.frame !== this) scratchContext else scheduler.thread.context
-        if (op.op == 0x0a) return i32(storage[op.slot])
-        storage[op.slot] = args.single().i32()
+        if (op.op == 0x0a) return listOf(checkNotNull(plan.contextType).value(storage[op.slot]))
+        storage[op.slot] = args.single().bits()
         return emptyList()
     }
     if (!mayLeave) trap("invalid canonical call during transfer")
@@ -56,9 +55,9 @@ private fun Activation.threadOp(op: Builtin, args: List<Value>): List<Value> {
             if (offset !in 0..Int.MAX_VALUE.toLong()) trap("thread table index out of bounds")
             val ref = table.get(offset.toInt()) as? Value.Ref.Func ?: trap("thread entry is not a function")
             val address = ref.owner?.functionAddress(ref.index) ?: trap("null thread entry")
-            if (address.type.params != listOf(ValType.I32) || address.type.results.isNotEmpty()) trap("wrong thread entry type")
+            if (address.type != op.entryType) trap("wrong thread entry type")
             if (threads.size >= runtime.limits.maxTasks) return i32(-1)
-            val child = GuestThread(thread.task, address, args[1].i32())
+            val child = GuestThread(thread.task, address, args[1].bits())
             if (!scheduler.add(child)) {
                 child.exit()
                 return i32(-1)

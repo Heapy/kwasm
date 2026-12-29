@@ -1,5 +1,7 @@
 package io.heapy.kwasm.component
 
+import io.heapy.kwasm.snapshot.CheckpointReader
+import io.heapy.kwasm.snapshot.CheckpointWriter
 import io.heapy.kwasm.*
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.sha256
@@ -11,7 +13,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 
 private const val MAGIC = 0x434d574b
-private const val VERSION = 1
+private const val VERSION = 3
 private const val DIGEST = 32
 
 private fun ComponentRuntime.fingerprint(limits: SnapshotLimits): ByteArray {
@@ -120,7 +122,7 @@ public suspend fun ComponentLinker.restore(
             val owner = input.index(runtime.instances.size)
             ComponentStack(address, runtime.instances[owner], codec.decode(owner, input.blob()))
         }
-        val saved = store.restoreComponent(runtime.instances, members, stacks, fuel, countdown, active)
+        val saved = store.restoreComponent(runtime.instances, members, stacks, fuel, countdown, active, codec.owners)
         GraphReader(runtime, input, limits, hooks, acquired).load(active, saved)
         input.end()
         val prepared = states.map { (host, data) -> host.prepareRestore(data, hooks) }

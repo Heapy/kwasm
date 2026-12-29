@@ -1,0 +1,305 @@
+member,guestSignature,guestImportsCalled,guestExportsCalled,directTests
+wasi:cli/environment@0.2.12#get-arguments,1,sum-p2.wasm,,Preview2Test
+wasi:cli/environment@0.2.12#get-environment,1,path-link-p2.wasm,,Preview2Test
+wasi:cli/environment@0.2.12#initial-cwd,1,system-p2.wasm,,Preview2Test
+wasi:cli/environment@0.3.3#get-arguments,1,cli-env.wasm pure-p3.wasm,,
+wasi:cli/environment@0.3.3#get-environment,1,cli-env.wasm,,
+wasi:cli/environment@0.3.3#get-initial-cwd,1,cli-env.wasm,,
+wasi:cli/exit@0.2.12#exit,1,files-p2.wasm,,Preview2Test
+wasi:cli/exit@0.2.12#exit-with-code,1,system-p2.wasm,,Preview2Test
+wasi:cli/exit@0.3.3#exit,1,cli-exit.wasm,,
+wasi:cli/exit@0.3.3#exit-with-code,1,consume-p3.wasm,,Preview3Test
+wasi:cli/run@0.2.12#run,1,,errors-p2.wasm fd-readdir-p2.wasm file-pread-pwrite-p2.wasm files-p2.wasm path-link-p2.wasm sockets-p2.wasm sum-p2.wasm sync-p2.wasm system-p2.wasm,
+wasi:cli/run@0.3.3#run,1,,async-p3.wasm cli-env.wasm cli-exit.wasm cli-stdio-roundtrip.wasm cli-stdio.wasm cli-stdout-flush.wasm cli-terminal.wasm consume-p3.wasm filesystem-advise.wasm filesystem-dotdot.wasm filesystem-flags-and-type.wasm filesystem-hard-links.wasm filesystem-io.wasm filesystem-is-same-object.wasm filesystem-metadata-hash.wasm filesystem-mkdir-rmdir.wasm filesystem-open-errors.wasm filesystem-read-directory.wasm filesystem-rename.wasm filesystem-set-size.wasm filesystem-stat.wasm filesystem-unlink-errors.wasm http-fields.wasm http-request-options.wasm http-request.wasm http-response.wasm monotonic-clock.wasm multi-clock-wait.wasm pure-p3.wasm random.wasm run-with-err.wasm sockets-echo.wasm sockets-p3.wasm sockets-tcp-bind.wasm sockets-tcp-connect.wasm sockets-tcp-listen.wasm sockets-tcp-properties.wasm sockets-tcp-receive.wasm sockets-tcp-send.wasm sockets-udp-bind.wasm sockets-udp-connect.wasm sockets-udp-properties.wasm sockets-udp-receive.wasm sockets-udp-send.wasm two-runs.wasm wall-clock.wasm,
+wasi:cli/stderr@0.2.12#get-stderr,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm path-link-p2.wasm sum-p2.wasm,,
+wasi:cli/stderr@0.3.3#write-via-stream,1,cli-stdio-roundtrip.wasm cli-stdio.wasm,,
+wasi:cli/stdin@0.2.12#get-stdin,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm path-link-p2.wasm sum-p2.wasm,,Preview2Test
+wasi:cli/stdin@0.3.3#read-via-stream,1,cli-stdio-roundtrip.wasm cli-stdio.wasm cli-stdout-flush.wasm,,
+wasi:cli/stdout@0.2.12#get-stdout,1,errors-p2.wasm fd-readdir-p2.wasm file-pread-pwrite-p2.wasm path-link-p2.wasm sockets-echo.wasm sum-p2.wasm,,Preview2Test
+wasi:cli/stdout@0.3.3#write-via-stream,1,cli-stdio-roundtrip.wasm cli-stdio.wasm cli-stdout-flush.wasm,,
+wasi:cli/terminal-stderr@0.2.12#get-terminal-stderr,1,system-p2.wasm,,Preview2Test
+wasi:cli/terminal-stderr@0.3.3#get-terminal-stderr,1,cli-terminal.wasm,,
+wasi:cli/terminal-stdin@0.2.12#get-terminal-stdin,1,system-p2.wasm,,Preview2Test
+wasi:cli/terminal-stdin@0.3.3#get-terminal-stdin,1,cli-terminal.wasm,,
+wasi:cli/terminal-stdout@0.2.12#get-terminal-stdout,1,system-p2.wasm,,Preview2Test
+wasi:cli/terminal-stdout@0.3.3#get-terminal-stdout,1,cli-terminal.wasm,,
+wasi:clocks/monotonic-clock@0.2.12#now,1,system-p2.wasm,,Preview2Test
+wasi:clocks/monotonic-clock@0.2.12#resolution,1,system-p2.wasm,,Preview2Test
+wasi:clocks/monotonic-clock@0.2.12#subscribe-duration,1,system-p2.wasm,,Preview2Test
+wasi:clocks/monotonic-clock@0.2.12#subscribe-instant,1,system-p2.wasm,,Preview2Test
+wasi:clocks/monotonic-clock@0.3.3#get-resolution,1,monotonic-clock.wasm pure-p3.wasm,,
+wasi:clocks/monotonic-clock@0.3.3#now,1,monotonic-clock.wasm multi-clock-wait.wasm,,Preview3Test
+wasi:clocks/monotonic-clock@0.3.3#wait-for,1,monotonic-clock.wasm,,
+wasi:clocks/monotonic-clock@0.3.3#wait-until,1,monotonic-clock.wasm multi-clock-wait.wasm,,Preview3Test
+wasi:clocks/system-clock@0.3.3#get-resolution,1,wall-clock.wasm,,
+wasi:clocks/system-clock@0.3.3#now,1,wall-clock.wasm,,Preview3Test
+wasi:clocks/wall-clock@0.2.12#now,1,system-p2.wasm,,Preview2Test
+wasi:clocks/wall-clock@0.2.12#resolution,1,system-p2.wasm,,Preview2Test
+wasi:filesystem/preopens@0.2.12#get-directories,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm files-p2.wasm path-link-p2.wasm sum-p2.wasm,,Preview2Test
+wasi:filesystem/preopens@0.3.3#get-directories,1,consume-p3.wasm filesystem-advise.wasm filesystem-dotdot.wasm filesystem-flags-and-type.wasm filesystem-hard-links.wasm filesystem-io.wasm filesystem-is-same-object.wasm filesystem-metadata-hash.wasm filesystem-mkdir-rmdir.wasm filesystem-open-errors.wasm filesystem-read-directory.wasm filesystem-rename.wasm filesystem-set-size.wasm filesystem-stat.wasm filesystem-unlink-errors.wasm pure-p3.wasm,,
+wasi:filesystem/types@0.2.12#[method]descriptor.advise,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.append-via-stream,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.create-directory-at,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.get-flags,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.get-type,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.is-same-object,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.link-at,1,path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.metadata-hash,1,fd-readdir-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.metadata-hash-at,1,fd-readdir-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.open-at,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm files-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.read,1,file-pread-pwrite-p2.wasm files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.read-directory,1,fd-readdir-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.read-via-stream,1,files-p2.wasm,,Preview2Test
+wasi:filesystem/types@0.2.12#[method]descriptor.readlink-at,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.remove-directory-at,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.rename-at,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.set-size,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.set-times,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.set-times-at,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.stat,1,fd-readdir-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest Preview2Test
+wasi:filesystem/types@0.2.12#[method]descriptor.stat-at,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.symlink-at,1,files-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.sync,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.sync-data,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.unlink-file-at,1,fd-readdir-p2.wasm file-pread-pwrite-p2.wasm files-p2.wasm path-link-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.write,1,file-pread-pwrite-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]descriptor.write-via-stream,1,files-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#[method]directory-entry-stream.read-directory-entry,1,fd-readdir-p2.wasm,,JvmFilesystemTest Preview2FilesystemTest
+wasi:filesystem/types@0.2.12#filesystem-error-code,1,errors-p2.wasm,,Preview2Test
+wasi:filesystem/types@0.3.3#[method]descriptor.advise,1,filesystem-advise.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.append-via-stream,1,filesystem-io.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.create-directory-at,1,filesystem-dotdot.wasm filesystem-hard-links.wasm filesystem-metadata-hash.wasm filesystem-mkdir-rmdir.wasm filesystem-rename.wasm,,FilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.get-flags,1,filesystem-flags-and-type.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.get-type,1,filesystem-flags-and-type.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.is-same-object,1,filesystem-is-same-object.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.link-at,1,filesystem-hard-links.wasm filesystem-is-same-object.wasm filesystem-metadata-hash.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.metadata-hash,1,filesystem-metadata-hash.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.metadata-hash-at,1,filesystem-metadata-hash.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.open-at,1,filesystem-advise.wasm filesystem-dotdot.wasm filesystem-flags-and-type.wasm filesystem-io.wasm filesystem-is-same-object.wasm filesystem-metadata-hash.wasm filesystem-mkdir-rmdir.wasm filesystem-open-errors.wasm filesystem-rename.wasm filesystem-set-size.wasm filesystem-stat.wasm,,FilesystemTest JvmFilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.read-directory,1,filesystem-read-directory.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.read-via-stream,1,filesystem-io.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.readlink-at,1,consume-p3.wasm,,FilesystemTest JvmFilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.remove-directory-at,1,filesystem-dotdot.wasm filesystem-hard-links.wasm filesystem-metadata-hash.wasm filesystem-mkdir-rmdir.wasm filesystem-rename.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.rename-at,1,filesystem-rename.wasm,,FilesystemTest JvmFilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.set-size,1,filesystem-set-size.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.set-times,1,filesystem-stat.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.set-times-at,1,filesystem-stat.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.stat,1,filesystem-advise.wasm filesystem-io.wasm filesystem-metadata-hash.wasm filesystem-set-size.wasm filesystem-stat.wasm,,
+wasi:filesystem/types@0.3.3#[method]descriptor.stat-at,1,filesystem-metadata-hash.wasm filesystem-stat.wasm,,FilesystemTest JvmFilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.symlink-at,1,consume-p3.wasm filesystem-hard-links.wasm filesystem-mkdir-rmdir.wasm filesystem-open-errors.wasm filesystem-read-directory.wasm filesystem-rename.wasm filesystem-stat.wasm filesystem-unlink-errors.wasm,,FilesystemTest JvmFilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.sync,1,filesystem-io.wasm,,FilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.sync-data,1,filesystem-io.wasm,,FilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.unlink-file-at,1,consume-p3.wasm filesystem-dotdot.wasm filesystem-flags-and-type.wasm filesystem-hard-links.wasm filesystem-io.wasm filesystem-metadata-hash.wasm filesystem-set-size.wasm filesystem-unlink-errors.wasm,,FilesystemTest JvmFilesystemTest
+wasi:filesystem/types@0.3.3#[method]descriptor.write-via-stream,1,filesystem-io.wasm,,
+wasi:http/client@0.3.3#send,1,middleware.wasm,,
+wasi:http/handler@0.3.3#handle,1,middleware.wasm,http-service-echo.wasm http-service-uri.wasm http-service.wasm middleware.wasm,
+wasi:http/incoming-handler@0.2.12#handle,1,,client-p2.wasm kotlin-proxy.wasm,
+wasi:http/outgoing-handler@0.2.12#handle,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[constructor]fields,1,kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[constructor]outgoing-request,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[constructor]outgoing-response,1,client-p2.wasm kotlin-proxy.wasm,,HttpTest
+wasi:http/types@0.2.12#[constructor]request-options,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]fields.append,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]fields.clone,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]fields.delete,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]fields.entries,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]fields.get,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]fields.has,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]fields.set,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]future-incoming-response.get,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]future-incoming-response.subscribe,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]future-trailers.get,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]future-trailers.subscribe,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]incoming-body.stream,1,client-p2.wasm kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[method]incoming-request.authority,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]incoming-request.consume,1,kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[method]incoming-request.headers,1,kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[method]incoming-request.method,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]incoming-request.path-with-query,1,kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[method]incoming-request.scheme,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]incoming-response.consume,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]incoming-response.headers,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]incoming-response.status,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-body.write,1,client-p2.wasm kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[method]outgoing-request.authority,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.body,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.headers,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.method,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.path-with-query,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.scheme,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.set-authority,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.set-method,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.set-path-with-query,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-request.set-scheme,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-response.body,1,client-p2.wasm kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[method]outgoing-response.headers,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]outgoing-response.set-status-code,1,client-p2.wasm kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[method]outgoing-response.status-code,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]request-options.between-bytes-timeout,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]request-options.connect-timeout,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]request-options.first-byte-timeout,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]request-options.set-between-bytes-timeout,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]request-options.set-connect-timeout,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[method]request-options.set-first-byte-timeout,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[static]fields.from-list,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[static]incoming-body.finish,1,client-p2.wasm,,HttpTest
+wasi:http/types@0.2.12#[static]outgoing-body.finish,1,client-p2.wasm kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#[static]response-outparam.set,1,client-p2.wasm kotlin-proxy.wasm,,
+wasi:http/types@0.2.12#http-error-code,1,errors-p2.wasm,,HttpTest
+wasi:http/types@0.3.3#[constructor]fields,1,consume-p3.wasm http-fields.wasm http-request-options.wasm http-request.wasm http-response.wasm http-service-echo.wasm http-service-uri.wasm http-service.wasm,,
+wasi:http/types@0.3.3#[constructor]request-options,1,http-request-options.wasm,,
+wasi:http/types@0.3.3#[method]fields.append,1,http-fields.wasm http-request.wasm http-response.wasm http-service-echo.wasm http-service.wasm,,
+wasi:http/types@0.3.3#[method]fields.clone,1,http-fields.wasm http-request.wasm http-response.wasm,,
+wasi:http/types@0.3.3#[method]fields.copy-all,1,http-fields.wasm http-request.wasm http-response.wasm,,
+wasi:http/types@0.3.3#[method]fields.delete,1,http-fields.wasm http-request.wasm http-response.wasm,,
+wasi:http/types@0.3.3#[method]fields.get,1,http-fields.wasm http-service-echo.wasm,,
+wasi:http/types@0.3.3#[method]fields.get-and-delete,1,http-fields.wasm http-request.wasm http-response.wasm,,
+wasi:http/types@0.3.3#[method]fields.has,1,http-fields.wasm,,
+wasi:http/types@0.3.3#[method]fields.set,1,http-fields.wasm http-request.wasm http-response.wasm,,
+wasi:http/types@0.3.3#[method]request-options.clone,1,http-request-options.wasm,,
+wasi:http/types@0.3.3#[method]request-options.get-between-bytes-timeout,1,http-request-options.wasm,,
+wasi:http/types@0.3.3#[method]request-options.get-connect-timeout,1,http-request-options.wasm,,
+wasi:http/types@0.3.3#[method]request-options.get-first-byte-timeout,1,http-request-options.wasm,,
+wasi:http/types@0.3.3#[method]request-options.set-between-bytes-timeout,1,http-request-options.wasm,,
+wasi:http/types@0.3.3#[method]request-options.set-connect-timeout,1,http-request-options.wasm,,
+wasi:http/types@0.3.3#[method]request-options.set-first-byte-timeout,1,http-request-options.wasm,,
+wasi:http/types@0.3.3#[method]request.get-authority,1,http-request.wasm http-service-uri.wasm,,
+wasi:http/types@0.3.3#[method]request.get-headers,1,http-request.wasm http-service-echo.wasm,,
+wasi:http/types@0.3.3#[method]request.get-method,1,http-request.wasm http-service-echo.wasm http-service.wasm middleware.wasm,,
+wasi:http/types@0.3.3#[method]request.get-options,1,http-request-options.wasm http-request.wasm,,HttpTest
+wasi:http/types@0.3.3#[method]request.get-path-with-query,1,http-request.wasm http-service-echo.wasm http-service.wasm,,
+wasi:http/types@0.3.3#[method]request.get-scheme,1,http-request.wasm http-service-uri.wasm,,
+wasi:http/types@0.3.3#[method]request.set-authority,1,http-request.wasm,,
+wasi:http/types@0.3.3#[method]request.set-method,1,http-request.wasm,,
+wasi:http/types@0.3.3#[method]request.set-path-with-query,1,http-request.wasm,,
+wasi:http/types@0.3.3#[method]request.set-scheme,1,http-request.wasm,,
+wasi:http/types@0.3.3#[method]response.get-headers,1,http-response.wasm,,
+wasi:http/types@0.3.3#[method]response.get-status-code,1,http-response.wasm,,
+wasi:http/types@0.3.3#[method]response.set-status-code,1,http-response.wasm http-service-echo.wasm http-service-uri.wasm http-service.wasm,,
+wasi:http/types@0.3.3#[static]fields.from-list,1,http-fields.wasm,,
+wasi:http/types@0.3.3#[static]request.consume-body,1,http-service-echo.wasm http-service-uri.wasm http-service.wasm,,
+wasi:http/types@0.3.3#[static]request.new,1,http-request-options.wasm http-request.wasm,,
+wasi:http/types@0.3.3#[static]response.consume-body,1,consume-p3.wasm,,HttpTest
+wasi:http/types@0.3.3#[static]response.new,1,consume-p3.wasm http-response.wasm http-service-echo.wasm http-service-uri.wasm http-service.wasm,,
+wasi:io/error@0.2.12#[method]error.to-debug-string,1,errors-p2.wasm,,Preview2Test
+wasi:io/poll@0.2.12#[method]pollable.block,1,client-p2.wasm files-p2.wasm sockets-p2.wasm system-p2.wasm,,Preview2Test
+wasi:io/poll@0.2.12#[method]pollable.ready,1,system-p2.wasm,,Preview2Test
+wasi:io/poll@0.2.12#poll,1,system-p2.wasm,,HttpTest Preview2NetworkTest Preview2Test
+wasi:io/streams@0.2.12#[method]input-stream.blocking-read,1,client-p2.wasm sockets-p2.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]input-stream.blocking-skip,1,files-p2.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]input-stream.read,1,kotlin-proxy.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]input-stream.skip,1,files-p2.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]input-stream.subscribe,1,files-p2.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]output-stream.blocking-flush,1,files-p2.wasm sockets-echo.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]output-stream.blocking-splice,1,files-p2.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]output-stream.blocking-write-and-flush,1,client-p2.wasm kotlin-proxy.wasm sockets-p2.wasm sum-p2.wasm,,
+wasi:io/streams@0.2.12#[method]output-stream.blocking-write-zeroes-and-flush,1,files-p2.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]output-stream.check-write,1,errors-p2.wasm files-p2.wasm sockets-echo.wasm,,
+wasi:io/streams@0.2.12#[method]output-stream.flush,1,files-p2.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]output-stream.splice,1,files-p2.wasm,,Preview2Test
+wasi:io/streams@0.2.12#[method]output-stream.subscribe,1,files-p2.wasm sockets-echo.wasm,,
+wasi:io/streams@0.2.12#[method]output-stream.write,1,files-p2.wasm sockets-echo.wasm,,
+wasi:io/streams@0.2.12#[method]output-stream.write-zeroes,1,files-p2.wasm,,Preview2Test
+wasi:random/insecure-seed@0.2.12#insecure-seed,1,system-p2.wasm,,Preview2Test
+wasi:random/insecure-seed@0.3.3#get-insecure-seed,1,random.wasm,,Preview3Test
+wasi:random/insecure@0.2.12#get-insecure-random-bytes,1,system-p2.wasm,,Preview3Test
+wasi:random/insecure@0.2.12#get-insecure-random-u64,1,system-p2.wasm,,Preview2Test
+wasi:random/insecure@0.3.3#get-insecure-random-bytes,1,random.wasm,,Preview3Test
+wasi:random/insecure@0.3.3#get-insecure-random-u64,1,random.wasm,,Preview3Test
+wasi:random/random@0.2.12#get-random-bytes,1,system-p2.wasm,,Preview2Test Preview3Test
+wasi:random/random@0.2.12#get-random-u64,1,system-p2.wasm,,Preview2Test
+wasi:random/random@0.3.3#get-random-bytes,1,pure-p3.wasm random.wasm,,Preview3Test
+wasi:random/random@0.3.3#get-random-u64,1,random.wasm,,Preview3Test
+wasi:sockets/instance-network@0.2.12#instance-network,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/ip-name-lookup@0.2.12#[method]resolve-address-stream.resolve-next-address,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/ip-name-lookup@0.2.12#[method]resolve-address-stream.subscribe,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/ip-name-lookup@0.2.12#resolve-addresses,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/ip-name-lookup@0.3.3#resolve-addresses,1,sockets-p3.wasm,,SocketsTest
+wasi:sockets/tcp-create-socket@0.2.12#create-tcp-socket,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.accept,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.address-family,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.finish-bind,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.finish-connect,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.finish-listen,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.hop-limit,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.is-listening,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.keep-alive-count,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.keep-alive-enabled,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.keep-alive-idle-time,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.keep-alive-interval,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.local-address,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.receive-buffer-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.remote-address,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.send-buffer-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-hop-limit,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-keep-alive-count,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-keep-alive-enabled,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-keep-alive-idle-time,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-keep-alive-interval,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-listen-backlog-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-receive-buffer-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.set-send-buffer-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.shutdown,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.start-bind,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.start-connect,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.start-listen,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/tcp@0.2.12#[method]tcp-socket.subscribe,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.bind,1,sockets-echo.wasm sockets-tcp-bind.wasm sockets-tcp-connect.wasm sockets-tcp-listen.wasm sockets-tcp-receive.wasm sockets-tcp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.connect,1,sockets-tcp-bind.wasm sockets-tcp-connect.wasm sockets-tcp-listen.wasm sockets-tcp-receive.wasm sockets-tcp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-address-family,1,sockets-tcp-listen.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-hop-limit,1,sockets-tcp-listen.wasm sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-is-listening,1,sockets-p3.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-keep-alive-count,1,sockets-tcp-listen.wasm sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-keep-alive-enabled,1,sockets-tcp-listen.wasm sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-keep-alive-idle-time,1,sockets-tcp-listen.wasm sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-keep-alive-interval,1,sockets-tcp-listen.wasm sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-local-address,1,sockets-echo.wasm sockets-tcp-bind.wasm sockets-tcp-connect.wasm sockets-tcp-listen.wasm sockets-tcp-receive.wasm sockets-tcp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-receive-buffer-size,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-remote-address,1,sockets-p3.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.get-send-buffer-size,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.listen,1,sockets-echo.wasm sockets-tcp-bind.wasm sockets-tcp-connect.wasm sockets-tcp-listen.wasm sockets-tcp-receive.wasm sockets-tcp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.receive,1,sockets-echo.wasm sockets-tcp-receive.wasm sockets-tcp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.send,1,sockets-echo.wasm sockets-tcp-bind.wasm sockets-tcp-receive.wasm sockets-tcp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.set-hop-limit,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.set-keep-alive-count,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.set-keep-alive-enabled,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.set-keep-alive-idle-time,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.set-keep-alive-interval,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.set-listen-backlog-size,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.set-receive-buffer-size,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]tcp-socket.set-send-buffer-size,1,sockets-tcp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.bind,1,sockets-p3.wasm sockets-udp-bind.wasm sockets-udp-connect.wasm sockets-udp-receive.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.connect,1,sockets-p3.wasm sockets-udp-connect.wasm sockets-udp-receive.wasm sockets-udp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.disconnect,1,sockets-p3.wasm sockets-udp-connect.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.get-address-family,1,sockets-p3.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.get-local-address,1,sockets-p3.wasm sockets-udp-bind.wasm sockets-udp-connect.wasm sockets-udp-receive.wasm sockets-udp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.get-receive-buffer-size,1,sockets-udp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.get-remote-address,1,sockets-udp-connect.wasm sockets-udp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.get-send-buffer-size,1,sockets-udp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.get-unicast-hop-limit,1,sockets-udp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.receive,1,sockets-p3.wasm sockets-udp-receive.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.send,1,sockets-p3.wasm sockets-udp-receive.wasm sockets-udp-send.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.set-receive-buffer-size,1,sockets-udp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.set-send-buffer-size,1,sockets-udp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[method]udp-socket.set-unicast-hop-limit,1,sockets-udp-properties.wasm,,Preview3NetworkTest
+wasi:sockets/types@0.3.3#[static]tcp-socket.create,1,sockets-echo.wasm sockets-p3.wasm sockets-tcp-bind.wasm sockets-tcp-connect.wasm sockets-tcp-listen.wasm sockets-tcp-properties.wasm sockets-tcp-receive.wasm sockets-tcp-send.wasm,,Preview3NetworkTest SocketsTest
+wasi:sockets/types@0.3.3#[static]udp-socket.create,1,sockets-p3.wasm sockets-udp-bind.wasm sockets-udp-connect.wasm sockets-udp-properties.wasm sockets-udp-receive.wasm sockets-udp-send.wasm,,Preview2NetworkTest Preview3NetworkTest SocketsTest
+wasi:sockets/udp-create-socket@0.2.12#create-udp-socket,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]incoming-datagram-stream.receive,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]incoming-datagram-stream.subscribe,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]outgoing-datagram-stream.check-send,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]outgoing-datagram-stream.send,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]outgoing-datagram-stream.subscribe,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.address-family,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.finish-bind,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.local-address,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.receive-buffer-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.remote-address,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.send-buffer-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.set-receive-buffer-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.set-send-buffer-size,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.set-unicast-hop-limit,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.start-bind,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.stream,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.subscribe,1,sockets-p2.wasm,,Preview2NetworkTest
+wasi:sockets/udp@0.2.12#[method]udp-socket.unicast-hop-limit,1,sockets-p2.wasm,,Preview2NetworkTest

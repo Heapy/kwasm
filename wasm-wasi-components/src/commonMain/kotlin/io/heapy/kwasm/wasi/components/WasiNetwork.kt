@@ -85,17 +85,23 @@ public class WasiNetwork(
         if (!allow(use, address)) netFail("access-denied")
     }
 
-    internal suspend fun resolve(name: String): List<ComponentVariant> {
+    internal fun resolver(name: String): suspend () -> List<ComponentVariant> {
         if (name.isEmpty() || name.length > 1024 || '\u0000' in name) netFail("invalid-argument")
         val literal = numericAddress(name)
-        val answers = if (literal != null) listOf(literal) else {
-            val ascii = asciiDomain(name.removeSuffix(".").lowercase()) ?: netFail("invalid-argument")
-            if (ascii.length !in 1..253 || ascii.split('.').any { label ->
-                    label.length !in 1..63 || label.first() == '-' || label.last() == '-' ||
-                        label.any { it !in 'a'..'z' && it !in '0'..'9' && it != '-' }
-                }) netFail("invalid-argument")
-            withTimeoutOrNull(timeoutMillis) { lookup(ascii) } ?: netFail("temporary-resolver-failure")
+        if (literal != null) return { addresses(listOf(literal)) }
+        val ascii = asciiDomain(name.removeSuffix(".").lowercase()) ?: netFail("invalid-argument")
+        if (ascii.length !in 1..253 || ascii.split('.').any { label ->
+                label.length !in 1..63 || label.first() == '-' || label.last() == '-' ||
+                    label.any { it !in 'a'..'z' && it !in '0'..'9' && it != '-' }
+            }) netFail("invalid-argument")
+        return {
+            addresses(withTimeoutOrNull(timeoutMillis) { lookup(ascii) } ?: netFail("temporary-resolver-failure"))
         }
+    }
+
+    internal suspend fun resolve(name: String): List<ComponentVariant> = resolver(name)()
+
+    private fun addresses(answers: List<WasiAddress>): List<ComponentVariant> {
         return answers.map {
             if (it.mapped) ComponentVariant("ipv4", WasiAddress.from(it.bytes().copyOfRange(12, 16), 0).ip)
             else ComponentVariant(it.family, it.ip)
@@ -118,6 +124,7 @@ internal interface SocketIO {
     fun accept(): Pair<SocketIO, WasiAddress>?
     fun connect(address: WasiAddress): Boolean
     fun finishConnect(): Boolean
+    fun ready(write: Boolean): Boolean
     fun read(maximum: Int): ByteArray?
     fun write(data: ByteArray): Int?
     fun shutdown(write: Boolean)

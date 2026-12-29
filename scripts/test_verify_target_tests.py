@@ -2,7 +2,27 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from verify_target_tests import verify
+from verify_target_tests import native_test_output, verify
+
+
+class DirectNativeTests(unittest.TestCase):
+    def test_only_complete_successful_invocations_contribute_output(self):
+        log = [
+            "[==========] Running 2 tests from 1 test case.",
+            "[ RUN      ] pkg.Suite.a", "first",
+            "[       OK ] pkg.Suite.a (0 ms)",
+            "[ RUN      ] pkg.Suite.b", "second",
+            "[       OK ] pkg.Suite.b (9 ms)",
+            "[  PASSED  ] 2 tests.",
+        ]
+        self.assertEqual(native_test_output(log), {"pkg.Suite.a": ["first"], "pkg.Suite.b": ["second"]})
+        for broken in (log[1:], log[:-1], log[:3] + log[4:], log[:6] + log[7:],
+                       [line.replace(".b", ".a") for line in log],
+                       [line.replace("OK", "SKIPPED") for line in log],
+                       [line.replace("PASSED", "FAILED") for line in log],
+                       log[:-1] + ["[  PASSED  ] 3 tests."]):
+            with self.subTest(log=broken), self.assertRaises(ValueError):
+                native_test_output(broken)
 
 
 class TargetTests(unittest.TestCase):
@@ -55,6 +75,8 @@ class TargetTests(unittest.TestCase):
         tasks = {
             ":bindgen-ksp:test": "wasm-bindgen-ksp/build/test-results/test",
             ":test-support-wat:jvmTest": "wasm-wat/build/test-results/jvmTest",
+            ":module-study:jvmTest": "benchmarks/module-study/build/test-results/jvmTest",
+            ":compiler:jvmTest": "wasm-compiler/build/test-results/jvmTest",
         }
         for task, path in tasks.items():
             with self.assertRaisesRegex(SystemExit, task):

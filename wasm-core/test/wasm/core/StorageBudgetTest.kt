@@ -30,7 +30,7 @@ class StorageBudgetTest {
     private val table = TableType(FuncRefType, Limits(1u, null))
 
     private fun store(pages: Long = 3, elements: Long = 3) =
-        Store(StoreConfig(limits = ExecutionLimits(maxMemoryPages = pages, maxTableElements = elements)))
+        Store(StoreConfig(limits = ExecutionLimits(maxMemoryBytes = pages * 65_536, maxTableElements = elements)))
 
     private fun module(configure: ModuleBuilder.() -> Unit): Module =
         ModuleBuilder().apply(configure).build(ByteArray(0)).also(ModuleValidator::validate)
@@ -57,14 +57,14 @@ class StorageBudgetTest {
     fun sparePagesArePrivateZeroedAndNeverAuthorizeGrowth() {
         val store = store(pages = 7)
         val memory = Instance(store, grow, ResolvedImports()).memories.single()
-        val page = MemoryInstance.PAGE_SIZE
+        val page = MemoryType.DEFAULT_PAGE_SIZE
         val old = memory.borrowBytes()
         old[0] = 77
         repeat(4) { assertEquals(it + 1L, memory.grow(1)) }
         old[0] = 0
         assertEquals(77, memory.loadByte(0))
-        assertEquals(5L, store.storageStats().memoryPages)
-        assertEquals(6L, store.storageStats().memoryCapacityPages)
+        assertEquals(5L * 65_536, store.storageStats().memoryBytes)
+        assertEquals(6L * 65_536, store.storageStats().memoryCapacityBytes)
         assertEquals(6L * page, store.storageStats().memoryCapacityBytes)
         val end = 5L * page
         assertFailsWith<ExecutionTrap> { memory.loadByte(end) }
@@ -76,7 +76,7 @@ class StorageBudgetTest {
         assertSame(allocation, memory.buffer)
         assertEquals(0, memory.loadByte(end))
         assertEquals(6, memory.grow(1))
-        assertEquals(7, memory.capacityPages)
+        assertEquals(7L * 65_536, memory.capacityBytes)
         assertEquals(-1, memory.grow(1))
         assertEquals(77, memory.loadByte(0))
         store.cancel()
@@ -88,10 +88,10 @@ class StorageBudgetTest {
         val memory = Instance(store, grow, ResolvedImports()).memories.single()
         memory.grow(3)
         memory.grow(1)
-        assertEquals(6L, store.storageStats().memoryCapacityPages)
+        assertEquals(6L * 65_536, store.storageStats().memoryCapacityBytes)
         val view = memory.borrowBytes()
-        assertEquals(5 * MemoryInstance.PAGE_SIZE, view.size)
-        assertEquals(5L, store.storageStats().memoryCapacityPages)
+        assertEquals(5 * MemoryType.DEFAULT_PAGE_SIZE, view.size)
+        assertEquals(5L * 65_536, store.storageStats().memoryCapacityBytes)
         assertSame(view, memory.borrowBytes())
         view[8] = 92
         assertEquals(5, memory.grow(1))
@@ -105,7 +105,7 @@ class StorageBudgetTest {
         val store = store()
         val first = Instance(store, grow, ResolvedImports())
         val second = Instance(store, grow, ResolvedImports())
-        assertEquals(StorageStats(2, 2, 2, 2, 2), store.storageStats())
+        assertEquals(StorageStats(2, 2L * 65_536, 2, 2, 2), store.storageStats())
         assertEquals(listOf(Value.I32(1)), first.invokeFunction(0))
         assertEquals(listOf(Value.I32(1)), second.invokeFunction(1))
         val buffer = second.memories.single().borrowBytes()
@@ -118,10 +118,10 @@ class StorageBudgetTest {
         assertEquals(1, first.tables.single().grow(0, Value.NULL_FUNC))
         assertSame(buffer, second.memories.single().borrowBytes())
         assertEquals(77, second.memories.single().loadByte(0))
-        assertEquals(StorageStats(2, 3, 2, 3, 3), store.storageStats())
-        assertEquals(3L * MemoryInstance.PAGE_SIZE, store.storageStats().memoryBytes)
+        assertEquals(StorageStats(2, 3L * 65_536, 2, 3, 3), store.storageStats())
+        assertEquals(3L * MemoryType.DEFAULT_PAGE_SIZE, store.storageStats().memoryBytes)
         assertFailsWith<InstantiationFailure> { Instance(store, grow, ResolvedImports()) }
-        assertEquals(StorageStats(2, 3, 2, 3, 3), store.storageStats())
+        assertEquals(StorageStats(2, 3L * 65_536, 2, 3, 3), store.storageStats())
     }
 
     @Test
@@ -147,7 +147,7 @@ class StorageBudgetTest {
         assertEquals(-1, memory.grow(1))
         assertEquals(-1, table.grow(1, Value.NULL_FUNC))
         val stats = owner.storageStats()
-        assertEquals(StorageStats(1, 3, 1, 3, 9), stats)
+        assertEquals(StorageStats(1, 3L * 65_536, 1, 3, 9), stats)
         val other = store()
         assertFailsWith<LinkException> { Instance(other, consumer, imports) }
         assertFailsWith<LinkException> {

@@ -1695,7 +1695,7 @@ class SnapshotTest {
 
     private companion object {
         const val GOLDEN_SUSPENDED_SNAPSHOT_SHA256: String =
-            "7e98f06c122c3ca174eeb22519840db2b5a18d2eedc5096138a4428a986379ca"
+            "db2355c63647ac1472bde40f9ef9f31613339b9501dd4cc6f7d15c31b4d85145"
     }
 
     /**

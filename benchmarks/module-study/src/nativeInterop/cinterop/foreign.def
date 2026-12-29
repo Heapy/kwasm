@@ -1,0 +1,4 @@
+package = io.heapy.kwasm.study.foreign
+headers = bridge.h
+headerFilter = bridge.h
+linkerOpts.linux = -ldl

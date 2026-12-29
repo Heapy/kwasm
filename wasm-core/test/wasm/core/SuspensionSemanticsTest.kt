@@ -19,6 +19,8 @@ import io.heapy.kwasm.binary.Instr.Numeric
 import io.heapy.kwasm.binary.Instr.TryTable
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ValType
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -600,6 +602,38 @@ class SuspensionSemanticsTest {
             ),
         )
         exports += Export("fib", ExportDesc.Function(0))
+    }
+
+    @Test
+    fun completionReleasesTheGateBeforeReturningToAnInlineCaller(): Unit = runBlocking {
+        // Force one dispatched start. Resume the caller synchronously when the
+        // guest returns, while the last gated continuation is still unwinding.
+        var first: (() -> Unit)? = null
+        val dispatcher = object : ContinuationInterceptor {
+            override val key = ContinuationInterceptor
+            override fun <T> interceptContinuation(continuation: Continuation<T>) =
+                object : Continuation<T> by continuation {
+                    override fun resumeWith(result: Result<T>) {
+                        if (first == null) first = { continuation.resumeWith(result) }
+                        else continuation.resumeWith(result)
+                    }
+                }
+        }
+        val guest = Instance(constantModule())
+        try {
+            val caller = async(dispatcher, start = CoroutineStart.UNDISPATCHED) {
+                val result = guest.invoke("value")
+                assertEquals(StoreStatus.Idle, guest.store.status.value)
+                assertEquals(null, guest.store.executionProfile())
+                assertEquals(result, guest.invoke("value"))
+                assertEquals(null, guest.store.compiledStats())
+            }
+            assertTrue(!caller.isCompleted)
+            checkNotNull(first).invoke()
+            withTimeout(5_000) { caller.await() }
+        } finally {
+            guest.store.cancel()
+        }
     }
 
     private fun constantModule(): Module = validatedModule {

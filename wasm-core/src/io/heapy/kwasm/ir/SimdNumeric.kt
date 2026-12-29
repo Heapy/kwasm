@@ -31,6 +31,7 @@ internal fun simdScalar(ins: Simd, low: Long, high: Long): Long {
     if (ins is Simd.Lane) {
         val width = 128 / ins.operation.laneCount
         val word = if (ins.lane * width < 64) low else high
+        if (op == 0x121) return halfFloat(lane(word, 16, ins.lane).toInt()).toRawBits().toLong()
         return if (op == 0x15 || op == 0x18) signedLane(word, width, ins.lane) else lane(word, width, ins.lane)
     }
     if (op == 0x53) return if ((low or high) != 0L) 1L else 0L
@@ -149,6 +150,17 @@ internal fun simdHalf(
             }
             -pureWideNumeric(scalar, a, b)
         }
+        0x120 -> {
+            val bits = halfBits(Float.fromBits(a0.toInt()).toDouble()).toLong()
+            bits * 0x0001_0001_0001_0001L
+        }
+        0x122 -> {
+            ins as Simd.Lane
+            if (upper == (ins.lane >= 4)) {
+                replaceLane(a, 16, ins.lane, halfBits(Float.fromBits(b0.toInt()).toDouble()).toLong())
+            } else a
+        }
+        in 0x130..0x14f -> halfPrecision(op, upper, a0, a1, b, c)
         in 0x105..0x108 -> multiplyAdd(op, a, b, c, canonicalize)
         0x112 -> packed(16) { dotI8Pair(a, b, it * 2) }
         0x113 -> packed(32) {

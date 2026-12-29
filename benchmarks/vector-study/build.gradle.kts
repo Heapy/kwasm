@@ -31,12 +31,12 @@ kotlin {
         commonMain {
             kotlin.srcDir("../fixtures/audio")
             dependencies {
-                implementation(project(":core"))
+                implementation(project(":vector"))
                 implementation(project(":test-support-wat"))
             }
         }
         jvmMain.dependencies {
-            implementation("org.ow2.asm:asm:9.11.1")
+            implementation(libs.asm)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
@@ -50,10 +50,6 @@ kotlin {
         into(layout.buildDirectory.dir("stage"))
         into("lib") { from(jvmMain.runtimeDependencyFiles) }
     }
-}
-
-tasks.withType<JavaCompile>().configureEach {
-    options.compilerArgs.addAll(listOf("--add-modules", "jdk.incubator.vector"))
 }
 
 tasks.withType<Test>().configureEach {

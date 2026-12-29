@@ -4,21 +4,20 @@ import io.heapy.kwasm.ArrayObject
 import io.heapy.kwasm.Instance
 import io.heapy.kwasm.InstantiationFailure
 import io.heapy.kwasm.LinkException
-import io.heapy.kwasm.MemoryInstance
 import io.heapy.kwasm.Store
+import io.heapy.kwasm.StoreConfig
 import io.heapy.kwasm.TrapKind
 import io.heapy.kwasm.UncaughtWasmException
+import io.heapy.kwasm.UnhandledWasmSuspension
 import io.heapy.kwasm.StructObject
 import io.heapy.kwasm.Value
 import io.heapy.kwasm.WasmTrap
-import io.heapy.kwasm.binary.ByteReader
 import io.heapy.kwasm.binary.ExportDesc
 import io.heapy.kwasm.binary.FuncType
 import io.heapy.kwasm.binary.HeapType
 import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.Module
-import io.heapy.kwasm.binary.ModuleDecoder
-import io.heapy.kwasm.binary.ModuleValidationLimits
+import io.heapy.kwasm.binary.ModuleFeatures
 import io.heapy.kwasm.binary.RefType
 import io.heapy.kwasm.binary.ValType
 import io.heapy.kwasm.binary.WasmDecodeException
@@ -78,19 +77,25 @@ private class TckAssertionFailure(message: String) : AssertionError(message)
 public class WastRunner(
     private val assets: TckAssetLoader,
     private val exclusions: TckExclusions = TckExclusions.Empty,
-    private val storeFactory: () -> Store = ::Store,
+    private val storeFactory: (() -> Store)? = null,
     private val failFast: Boolean = false,
+    private val features: ModuleFeatures = ModuleFeatures(),
+    private val prepareModule: ((Module, Store) -> Unit)? = null,
 ) {
     public suspend fun run(script: WastScript): TckReport {
-        val store = storeFactory()
+        val threaded = script.commands.any { it is WastCommand.Thread }
+        val store = storeFactory?.invoke() ?: if (threaded) {
+            Store(StoreConfig(fuelEnabled = true, initialFuel = Long.MAX_VALUE))
+        } else Store()
         return try {
-            ScriptModules(store).runScript(script)
+            val workers = if (threaded) ScriptThreads(store) else null
+            ScriptModules(store).runScript(script, workers)
         } finally {
             store.cancel()
         }
     }
 
-    private suspend fun ScriptModules.runScript(script: WastScript): TckReport {
+    private suspend fun ScriptModules.runScript(script: WastScript, workers: ScriptThreads?): TckReport {
         val results = mutableListOf<TckCommandResult>()
         for (command in script.commands) {
             val commandName = command.commandName()
@@ -106,7 +111,7 @@ public class WastRunner(
                 continue
             }
             try {
-                execute(command)
+                execute(command, workers)
                 results += TckCommandResult(command.line, commandName, TckOutcome.Passed)
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -120,12 +125,13 @@ public class WastRunner(
                 if (failFast) break
             }
         }
+        if (results.none { it.outcome == TckOutcome.Failed }) workers?.finish()
         return TckReport(script.sourceFilename, results)
     }
 
-    private suspend fun ScriptModules.execute(command: WastCommand) {
-        fun define(name: String?, filename: String): Module {
-            val module = decode(filename)
+    private suspend fun ScriptModules.execute(command: WastCommand, workers: ScriptThreads?) {
+        fun define(name: String?, filename: String, text: Boolean = false): Module {
+            val module = decode(filename, text)
             definitions[null] = module
             if (name != null) definitions[name.removePrefix("$")] = module
             return module
@@ -138,7 +144,11 @@ public class WastRunner(
         }
 
         when (command) {
-            is WastCommand.Module -> instantiate(command.name, define(command.name, command.filename))
+            is WastCommand.Thread -> checkNotNull(workers).start(this, command) { nested ->
+                execute(nested, workers)
+            }
+            is WastCommand.Wait -> checkNotNull(workers).join(this, command.thread)
+            is WastCommand.Module -> instantiate(command.name, define(command.name, command.filename, command.moduleType == "text"))
             is WastCommand.ModuleDefinition -> define(command.name, command.filename)
             is WastCommand.ModuleInstance -> {
                 val module = definitions[command.module?.removePrefix("$")]
@@ -146,19 +156,19 @@ public class WastRunner(
                 instantiate(command.instance, module)
             }
             is WastCommand.Register -> register(command.alias, command.name)
-            is WastCommand.Action -> executeAction(command.action)
+            is WastCommand.Action -> executeAction(command.action, workers)
             is WastCommand.AssertReturn -> {
-                val actual = executeAction(command.action)
+                val actual = executeAction(command.action, workers)
                 if (command.either.isEmpty()) assertValues(command.expected, actual)
                 else if (!command.matchesAlternative(actual)) {
                     throw TckAssertionFailure("expected any of ${command.either}, got $actual")
                 }
             }
             is WastCommand.AssertTrap -> expectFailure<WasmTrap>(command.text) {
-                executeAction(command.action)
+                executeAction(command.action, workers)
             }
             is WastCommand.AssertExhaustion -> {
-                val failure = captureFailure { executeAction(command.action) }
+                val failure = captureFailure { executeAction(command.action, workers) }
                 val trap = failure as? WasmTrap
                     ?: throw TckAssertionFailure("expected exhaustion, got ${failure.describe()}")
                 val exhaustionKind = when (trap.kind) {
@@ -169,8 +179,14 @@ public class WastRunner(
                     throw TckAssertionFailure("expected exhaustion '${command.text}', got ${trap.message}")
                 }
             }
+            is WastCommand.AssertSuspension -> {
+                val failure = captureFailure { executeAction(command.action, workers) }
+                if (failure !is UnhandledWasmSuspension) {
+                    throw TckAssertionFailure("expected unhandled guest suspension, got ${failure.describe()}")
+                }
+            }
             is WastCommand.AssertException -> {
-                val failure = captureFailure { executeAction(command.action) }
+                val failure = captureFailure { executeAction(command.action, workers) }
                 if (failure !is UncaughtWasmException) {
                     throw TckAssertionFailure("expected uncaught guest exception, got ${failure.describe()}")
                 }
@@ -231,23 +247,19 @@ public class WastRunner(
         }
     }
 
-    private fun decode(filename: String): Module =
-        ModuleDecoder(ByteReader(assets.load(filename)), specLimits).decodeWithTableLimit(ULong.MAX_VALUE)
+    private fun decode(filename: String, text: Boolean = false): Module =
+        assets.decodeSpecModule(filename, text, features)
 
     private fun ScriptModules.instantiateForScript(module: Module): Instance {
         // Validate the full address space but never allocate these theoretical maxima.
-        if (module.memories.any { it.type.limits.min > allocationLimits.maxMemoryPages.toULong() }) {
+        if (module.memories.any { it.type.limits.min > Long.MAX_VALUE.toULong() / it.type.pageSize }) {
             throw TckAssertionFailure("memory minimum exceeds the harness allocation limit")
         }
-        if (module.tables.any { it.type.limits.min > allocationLimits.maxTableElements.toULong() }) {
+        if (module.tables.any { it.type.limits.min > specLimits.maxTableElements.toULong() }) {
             throw TckAssertionFailure("table minimum exceeds the harness allocation limit")
         }
+        prepareModule?.invoke(module, store)
         return linker.instantiate(module, store)
-    }
-
-    private companion object {
-        val specLimits = ModuleValidationLimits()
-        val allocationLimits = specLimits.copy(maxMemoryPages = MemoryInstance.MAX_PAGES)
     }
 
     private fun assertMalformedText(bytes: ByteArray) {
@@ -263,7 +275,7 @@ public class WastRunner(
         throw TckAssertionFailure("expected malformed text, but WAT composition succeeded")
     }
 
-    private suspend fun ScriptModules.executeAction(action: WastAction): List<Value> {
+    private suspend fun ScriptModules.executeAction(action: WastAction, workers: ScriptThreads?): List<Value> {
         val instance = resolveActionInstance(action.module)
         return when (action) {
             is WastAction.Invoke -> {
@@ -275,7 +287,8 @@ public class WastRunner(
                 val arguments = action.arguments.mapIndexed { index, value ->
                     value.toRuntimeValue(type.params.getOrNull(index), instance.module)
                 }
-                instance.invoke(action.field, arguments)
+                if (workers == null) instance.invoke(action.field, arguments)
+                else workers.invoke(instance, function.index, arguments, worker)
             }
             is WastAction.Get -> {
                 val export = instance.export(action.field)
@@ -329,6 +342,8 @@ internal fun WastCommand.AssertReturn.matchesAlternative(actual: List<Value>): B
     actual.size == 1 && either.any { it.matches(actual.single()) }
 
 private fun WastCommand.commandName(): String = when (this) {
+    is WastCommand.Thread -> "thread"
+    is WastCommand.Wait -> "wait"
     is WastCommand.Module -> "module"
     is WastCommand.ModuleDefinition -> "module_definition"
     is WastCommand.ModuleInstance -> "module_instance"
@@ -337,6 +352,7 @@ private fun WastCommand.commandName(): String = when (this) {
     is WastCommand.AssertReturn -> "assert_return"
     is WastCommand.AssertTrap -> "assert_trap"
     is WastCommand.AssertExhaustion -> "assert_exhaustion"
+    is WastCommand.AssertSuspension -> "assert_suspension"
     is WastCommand.AssertException -> "assert_exception"
     is WastCommand.AssertMalformed -> "assert_malformed"
     is WastCommand.AssertInvalid -> "assert_invalid"
@@ -376,12 +392,14 @@ internal fun WastValue.toRuntimeValue(
             Value.Ref.Extern(parseIntegerBits(requireValue(), 32).toInt()),
         )
     }
+    "nullref", "nullfuncref", "nullexternref", "nullexnref" -> nullReferenceForHeap(type)
     "ref.null" -> nullReferenceForHeap(value, expectedType, typeContext)
     "v128" -> Value.V128(v128Bytes())
     else -> throw TckAssertionFailure("unsupported TCK value type '$type'")
 }
 
 internal fun WastValue.matches(actual: Value): Boolean = when (type.lowercase()) {
+    "either" -> alternatives.any { it.matches(actual) }
     "i32" -> actual is Value.I32 && actual.v == parseIntegerBits(requireValue(), 32).toInt()
     "i64" -> actual is Value.I64 && actual.v == parseIntegerBits(requireValue(), 64).toLong()
     "f32" -> actual is Value.F32 && float32Matches(requireValue(), actual.v.toRawBits())
@@ -472,6 +490,7 @@ private fun nullReferenceKindMatches(heapName: String?, actual: Value.Ref): Bool
     when (nullReferenceForHeap(heapName)) {
         is Value.Ref.Extern -> actual is Value.Ref.Extern || actual is Value.Ref.Host
         is Value.Ref.Exn -> actual is Value.Ref.Exn
+        is Value.Ref.Cont -> actual is Value.Ref.Cont
         is Value.Ref.Func -> actual is Value.Ref.Func
         is Value.Ref.Gc -> actual is Value.Ref.Gc
         else -> false

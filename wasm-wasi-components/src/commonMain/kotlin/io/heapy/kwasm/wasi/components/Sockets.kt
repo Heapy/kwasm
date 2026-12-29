@@ -42,7 +42,7 @@ internal class Sockets(private val host: Host) {
         val listening get() = state == State.Listening
         val family get() = if (ipv6) "ipv6" else "ipv4"
         val local get() = if (state == State.Unbound || state == State.Closed) invalid() else io.local
-        val peer get() = remote ?: invalid()
+        val peer get() = if (connected) checkNotNull(remote) else invalid()
 
         init { count++ }
 
@@ -103,28 +103,70 @@ internal class Sockets(private val host: Host) {
             if (state == State.Unbound) bind(WasiAddress(List(if (ipv6) 8 else 4) { 0 }))
         }
 
-        suspend fun connect(address: WasiAddress) {
-            if (!tcp) {
+        fun associate(address: WasiAddress?) {
+            if (tcp || state == State.Closed) invalid()
+            if (address != null) {
                 validate(address)
                 policy.check(SocketUse.UdpSend, address)
-                implicitBind()
-                remote = address
-                state = State.Connected
-                return
             }
-            if (state != State.Unbound && state != State.Bound) invalid()
+            implicitBind()
+            remote = address
+            state = if (address != null) State.Connected else State.Bound
+        }
+
+        fun startConnect(address: WasiAddress) {
+            if (!tcp || state != State.Unbound && state != State.Bound) invalid()
             try {
                 validate(address)
                 policy.check(SocketUse.TcpConnect, address)
                 if (policy.localOnly) implicitBind()
-                state = State.Connecting
-                if (!io.connect(address)) waitFor { if (io.finishConnect()) Unit else null }
+                state = if (io.connect(address)) State.Connected else State.Connecting
                 remote = address
-                state = State.Connected
+            } catch (e: Throwable) {
+                close()
+                throw e
+            }
+        }
+
+        fun finishConnect(): Boolean {
+            if (state == State.Connected) return true
+            if (state != State.Connecting) invalid()
+            return try {
+                io.finishConnect().also { if (it) state = State.Connected }
+            } catch (e: Throwable) {
+                close()
+                throw e
+            }
+        }
+
+        suspend fun connect(address: WasiAddress) {
+            if (!tcp) return associate(address)
+            startConnect(address)
+            try {
+                waitFor { if (finishConnect()) Unit else null }
             } finally {
                 if (state != State.Connected) close()
             }
         }
+
+        val bound: Boolean get() = state == State.Bound || state == State.Connected
+        val connected: Boolean get() = state == State.Connected
+
+        fun ready(write: Boolean = false): Boolean = when (state) {
+            State.Listening -> io.ready(write = false)
+            State.Connecting -> io.ready(write = true)
+            State.Connected, State.Bound -> tcp || io.ready(write)
+            else -> true
+        }
+
+        fun shutdown(write: Boolean) {
+            if (!connected) invalid()
+            io.shutdown(write)
+        }
+
+        suspend fun read(limit: Int): ByteArray = waitFor { io.read(minOf(limit, 65536)) }
+
+        suspend fun write(data: ByteArray): Int = waitFor { io.write(data) }
 
         fun disconnect() {
             if (state != State.Connected) invalid()
@@ -132,11 +174,20 @@ internal class Sockets(private val host: Host) {
             state = State.Bound
         }
 
+        fun startListening() {
+            if (state != State.Bound) invalid()
+            try {
+                io.listen(get(SocketOption.Backlog).toInt())
+                state = State.Listening
+            } catch (e: Throwable) {
+                close()
+                throw e
+            }
+        }
+
         fun listen(): ComponentStream {
-            if (state != State.Bound && state != State.Unbound) invalid()
             implicitBind()
-            io.listen(get(SocketOption.Backlog).toInt())
-            state = State.Listening
+            startListening()
             references++
             return object : ComponentStream {
                 private var ended = false
@@ -144,12 +195,22 @@ internal class Sockets(private val host: Host) {
                 override suspend fun read(maxElements: Int): List<Socket>? {
                     if (ended) return null
                     if (maxElements == 0) return emptyList()
-                    return try {
-                        listOf(waitFor { accept() })
-                    } catch (_: NetworkError) {
-                        drop()
-                        null
+                    // A listener has no idle deadline. The caller cancels an outstanding accept by
+                    // dropping the stream or cancelling its read. A failed incoming peer is transient.
+                    while (!ended) {
+                        try {
+                            accept()?.let { return listOf(it) }
+                        } catch (e: NetworkError) {
+                            if (e.code != "connection-aborted" && e.code != "connection-reset" &&
+                                e.code != "remote-unreachable"
+                            ) {
+                                drop()
+                                return null
+                            }
+                        }
+                        delay(1)
                     }
+                    return null
                 }
 
                 override suspend fun drop() {
@@ -161,7 +222,8 @@ internal class Sockets(private val host: Host) {
             }
         }
 
-        private fun accept(): Socket? {
+        fun accept(): Socket? {
+            if (!listening) invalid()
             val (socket, address) = io.accept() ?: return null
             try {
                 if (address.ipv6 != ipv6 || address.mapped) netFail("access-denied")
@@ -174,9 +236,9 @@ internal class Sockets(private val host: Host) {
                     it.state = State.Connected
                     it.remote = address
                 }
-            } catch (e: NetworkError) {
+            } catch (e: Throwable) {
                 socket.close()
-                if (e.code == "access-denied") return null
+                if (e is NetworkError && e.code == "access-denied") return null
                 throw e
             }
         }
@@ -200,7 +262,7 @@ internal class Sockets(private val host: Host) {
             }
             sending = true
             references++
-            val future = host.writeBytes(source, WasiOutput { waitFor { io.write(it) } }, ::networkFailure) {
+            val future = host.writeBytes(source, WasiOutput(::write), ::networkFailure) {
                 try { io.shutdown(write = true) } finally { release() }
             }
             return retain(future)
@@ -217,7 +279,7 @@ internal class Sockets(private val host: Host) {
             receiving = true
             references++
             val (stream, future) = host.readBytes(
-                WasiInput { limit -> waitFor { io.read(minOf(limit, 65536)) } }, ::networkFailure,
+                WasiInput(::read), ::networkFailure,
             ) { io.shutdown(write = false) }
             val reader = object : ComponentStream by (stream as ComponentStream) {
                 private var ended = false
@@ -230,25 +292,36 @@ internal class Sockets(private val host: Host) {
             return listOf(reader, retain(future as ComponentFuture))
         }
 
-        suspend fun sendTo(data: ByteArray, target: WasiAddress?) {
+        private fun destination(data: ByteArray, target: WasiAddress?): WasiAddress {
             val address = target ?: remote ?: netFail("invalid-argument")
             if (remote != null && address != remote) netFail("invalid-argument")
             validate(address)
             if (data.size > minOf(host.transferLimit, if (ipv6) 65527 else 65507)) netFail("datagram-too-large")
             policy.check(SocketUse.UdpSend, address)
             implicitBind()
+            return address
+        }
+
+        fun trySend(data: ByteArray, target: WasiAddress?): Boolean = io.send(data, destination(data, target))
+
+        suspend fun sendTo(data: ByteArray, target: WasiAddress?) {
+            val address = destination(data, target)
             waitFor { if (io.send(data, address)) Unit else null }
         }
 
+        fun tryReceive(): Pair<ByteArray, WasiAddress>? {
+            if (!bound) invalid()
+            val packet = io.receive() ?: return null
+            val (data, address) = packet
+            if (address.ipv6 != ipv6 || address.mapped || remote != null && address != remote) return null
+            policy.check(SocketUse.UdpReceive, address)
+            if (data.size > host.transferLimit) netFail("datagram-too-large")
+            return packet
+        }
+
         suspend fun packet(): List<Any> {
-            if (state == State.Unbound) invalid()
-            return waitFor {
-                val (data, address) = io.receive() ?: return@waitFor null
-                if (address.ipv6 != ipv6 || address.mapped || remote != null && address != remote) return@waitFor null
-                policy.check(SocketUse.UdpReceive, address)
-                if (data.size > host.transferLimit) netFail("datagram-too-large")
-                listOf(data, address.variant())
-            }
+            val (data, address) = waitFor(::tryReceive)
+            return listOf(data, address.variant())
         }
 
         fun get(key: SocketOption): Long {
@@ -266,7 +339,10 @@ internal class Sockets(private val host: Host) {
                 }
                 SocketOption.Receive, SocketOption.Send -> value.toULong().coerceAtMost(4_194_304u).toLong()
                 SocketOption.Count -> value.toULong().coerceAtMost(127u).toLong()
-                SocketOption.Interval, SocketOption.Idle -> value.toULong().coerceIn(1_000_000_000u, 32_767_000_000_000u).toLong()
+                SocketOption.Interval, SocketOption.Idle -> {
+                    val seconds = (value.toULong() / 1_000_000_000uL).coerceIn(1uL, 32_767uL)
+                    seconds.toLong() * 1_000_000_000L
+                }
                 else -> value
             }
             if (key != SocketOption.Backlog || listening) io.option(key, resolved)

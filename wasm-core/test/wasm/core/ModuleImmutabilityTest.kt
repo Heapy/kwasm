@@ -14,7 +14,6 @@ import io.heapy.kwasm.binary.Instr
 import io.heapy.kwasm.binary.Instr.Block
 import io.heapy.kwasm.binary.Instr.BrTable
 import io.heapy.kwasm.binary.Instr.I32Const
-import io.heapy.kwasm.binary.Instr.RawImmediate
 import io.heapy.kwasm.binary.InvalidModule
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.binary.ModuleBuilder
@@ -111,21 +110,6 @@ class ModuleImmutabilityTest {
             @Suppress("UNCHECKED_CAST")
             (module.functions as MutableList<Function>).clear()
         }
-    }
-
-    @Test
-    fun rawImmediateArraysAreDefensive() {
-        val immediates = longArrayOf(1, 2)
-        val bytes = byteArrayOf(3, 4)
-        val instruction = RawImmediate(0xFD, immediates, bytes)
-
-        immediates[0] = 9
-        bytes[0] = 9
-        instruction.immediates[1] = 9
-        instruction.bytes[1] = 9
-
-        assertContentEquals(longArrayOf(1, 2), instruction.immediates)
-        assertContentEquals(byteArrayOf(3, 4), instruction.bytes)
     }
 
     @Test

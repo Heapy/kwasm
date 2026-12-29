@@ -16,7 +16,7 @@ internal class PreparedExecution(
             val controls = frame.controls
             for (depth in 0 until controls.size) {
                 val control = controls[depth]
-                control.bodyPlan = code.planFor(control.body, if (depth == 0) frame.instance.module else null)
+                control.bodyPlan = code.planFor(control.body, if (depth == 0) frame.instance.module else null, frame.functionIndex)
             }
         }
         storage.install()
@@ -33,12 +33,16 @@ internal fun prepareExecution(
     snapshot: RuntimeStoreSnapshot,
     freshInstance: Boolean,
     part: SnapshotPart = SnapshotPart.Single,
+    bindings: GraphStorage? = null,
+    returnedFrom: Int? = null,
+    continuedBy: GuestCallFrame? = null,
+    owners: SnapshotOwners? = null,
 ): PreparedExecution {
     val store = instance.store
     val config = store.config
     instance.imports.aliases.requireMatch(snapshot.instance.aliases)
     store.storage.validateRestore(instance, snapshot.instance)
-    instance.rebindAndValidateSnapshotGraph(snapshot)
+    instance.rebindAndValidateSnapshotGraph(snapshot, owners)
     store.gcHeap.validateRestore(instance, snapshot)
     if (snapshot.fuel < 0) {
         throw SnapshotStateException("fuel is negative")
@@ -64,41 +68,7 @@ internal fun prepareExecution(
     values.forEachIndexed { index, value ->
         instance.validateSnapshotValue(value) { "value stack slot $index" }
     }
-    if (snapshot.frames.size > config.limits.maxFrames) {
-        throw SnapshotStateException(
-            "frame stack has ${snapshot.frames.size} frames; limit is ${config.limits.maxFrames}",
-        )
-    }
-    val frames = ArrayList<BoundFrame>(snapshot.frames.size)
-    var remainingLocals = config.limits.maxLocalStackSlots
-    snapshot.frames.forEachIndexed { frameIndex, frame ->
-        if (frame.localCount > remainingLocals) {
-            throw SnapshotStateException("local stack exceeds limit ${config.limits.maxLocalStackSlots}")
-        }
-        val base = config.limits.maxLocalStackSlots - remainingLocals
-        remainingLocals -= frame.localCount
-        val localFunctionIndex = frame.functionIndex - instance.imports.functions.size
-        val function = instance.module.functions.getOrNull(localFunctionIndex)
-            ?: throw SnapshotStateException(
-                "frame $frameIndex refers to non-local function ${frame.functionIndex}",
-            )
-        if (frame.stackBase !in 0..values.size) {
-            throw SnapshotStateException(
-                "frame $frameIndex stack base ${frame.stackBase} is outside 0..${values.size}",
-            )
-        }
-        val controls = prepareSnapshotControls(frame, frameIndex, function.body, values.size)
-        val guest = GuestCallFrame(
-            instance = instance,
-            functionIndex = frame.functionIndex,
-            type = instance.functionType(frame.functionIndex),
-            localsBase = base,
-            localCount = frame.localCount,
-            stackBase = frame.stackBase,
-            controls = controls,
-        )
-        frames += BoundFrame(guest, frame.locals(instance))
-    }
+    val frames = instance.prepareFrames(snapshot.frames, values.size)
     val pendingImport = snapshot.pendingImport?.let { pending ->
         if (pending.functionIndex !in instance.imports.functions.indices) {
             throw SnapshotStateException(
@@ -125,10 +95,17 @@ internal fun prepareExecution(
         }
         RuntimePendingImportSnapshot(pending.functionIndex, arguments)
     }
-    instance.validateSnapshotOperands(frames, values, pendingImport)
+    if (returnedFrom == null) {
+        instance.validateSnapshotOperands(frames, values, pendingImport, continuedBy = continuedBy)
+    } else {
+        val expected = instance.functionType(returnedFrom).results
+        if (part != SnapshotPart.Stack || pendingImport != null || frames.isNotEmpty() ||
+            values.size != expected.size || expected.indices.any { !values[it].matches(expected[it], instance.module) }
+        ) throw SnapshotStateException("invalid completed guest thread results")
+    }
     val storage = when (part) {
         SnapshotPart.Single -> instance.prepareSnapshotStorage(snapshot.instance, freshInstance)
-        SnapshotPart.Member -> instance.prepareSnapshotStorage(snapshot.instance, freshInstance, local = true)
+        SnapshotPart.Member -> instance.prepareSnapshotStorage(snapshot.instance, freshInstance, local = true, storage = bindings)
         SnapshotPart.Stack -> {
             with(snapshot.instance) {
                 if (memories.isNotEmpty() || tables.isNotEmpty() || globals().isNotEmpty() ||
@@ -141,11 +118,55 @@ internal fun prepareExecution(
 
     val stack = ExecutionStack(config.limits, store.code)
     stack.values.reserve(values.size)
-    stack.locals.reserve(config.limits.maxLocalStackSlots - remainingLocals)
+    stack.locals.reserve(frames.sumOf { it.guest.localCount })
     values.forEach(stack.values::addLast)
     for (frame in frames) {
         frame.locals.forEach(stack.locals::addLast)
         stack.frames.addLast(frame.guest)
     }
     return PreparedExecution(instance, snapshot, pendingImport, stack, storage)
+}
+
+internal fun Instance.prepareFrames(
+    saved: List<RuntimeFrameSnapshot>, valueCount: Int, members: List<Instance>? = null,
+): List<BoundFrame> {
+    val config = store.config
+    if (saved.size > config.limits.maxFrames) {
+        throw SnapshotStateException(
+            "frame stack has ${saved.size} frames; limit is ${config.limits.maxFrames}",
+        )
+    }
+    val frames = ArrayList<BoundFrame>(saved.size)
+    var remainingLocals = config.limits.maxLocalStackSlots
+    saved.forEachIndexed { frameIndex, frame ->
+        if (frame.localCount > remainingLocals) {
+            throw SnapshotStateException("local stack exceeds limit ${config.limits.maxLocalStackSlots}")
+        }
+        val base = config.limits.maxLocalStackSlots - remainingLocals
+        remainingLocals -= frame.localCount
+        val member = members?.get(frameIndex) ?: this
+        val localFunctionIndex = frame.functionIndex - member.imports.functions.size
+        val function = member.module.functions.getOrNull(localFunctionIndex)
+            ?: throw SnapshotStateException(
+                "frame $frameIndex refers to non-local function ${frame.functionIndex}",
+            )
+        if (frame.stackBase !in 0..valueCount) {
+            throw SnapshotStateException(
+                "frame $frameIndex stack base ${frame.stackBase} is outside 0..${valueCount}",
+            )
+        }
+        val controls = prepareSnapshotControls(frame, frameIndex, function.body, valueCount)
+        val guest = GuestCallFrame(
+            instance = member,
+            functionIndex = frame.functionIndex,
+            type = member.functionType(frame.functionIndex),
+            localsBase = base,
+            localCount = frame.localCount,
+            stackBase = frame.stackBase,
+            controls = controls,
+        )
+        // Compact funcrefs throughout a continuation payload use its owner's index space.
+        frames += BoundFrame(guest, frame.locals(this))
+    }
+    return frames
 }

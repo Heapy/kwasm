@@ -8,27 +8,14 @@ private fun TypeSpace.isHeapSubtype(actual: HeapType, expected: HeapType): Boole
     if (actual == expected) return actual !is HeapType.Index || actual.value in types.indices
 
     if (actual is HeapType.Index) {
-        if (expected is HeapType.Index) {
-            if (expected.value !in types.indices) return false
-            return anySupertype(actual.value) {
-                it == expected.value || CrossModuleTypeEquivalence(this, this).indexedType(it, expected.value)
-            }
-        }
-        return when (types.getOrNull(actual.value)) {
-            is FuncType -> expected === HeapType.Func
-            is StructType ->
-                expected === HeapType.Struct ||
-                    expected === HeapType.Eq ||
-                    expected === HeapType.Any
-            is ArrayType ->
-                expected === HeapType.Array ||
-                    expected === HeapType.Eq ||
-                    expected === HeapType.Any
-            null -> false
-        }
+        if (expected is HeapType.Index && expected.exact && !actual.exact) return false
+        return indexedHeapSubtype(actual.value, this, expected)
     }
 
     return when (actual) {
+        HeapType.NoCont ->
+            expected === HeapType.Cont ||
+                expected is HeapType.Index && types.getOrNull(expected.value) is ContType
         HeapType.NoFunc ->
             expected === HeapType.Func ||
                 expected is HeapType.Index && types.getOrNull(expected.value) is FuncType
@@ -119,6 +106,30 @@ public fun valueTypeSubtypeAcross(
     return heapTypeSubtypeAcross(actualModule?.typeSpace, actual.heap, expectedModule?.typeSpace, expected.heap)
 }
 
+/** Runtime values already carry an unboxed index. Preserve its defining type space. */
+internal fun TypeSpace.indexedHeapSubtype(
+    actual: Int, expectedModule: TypeSpace?, expected: HeapType,
+): Boolean {
+    if (expected is HeapType.Index) {
+        if (expectedModule == null || expected.value !in expectedModule.types.indices) return false
+        if (expected.exact) {
+            return this === expectedModule && actual == expected.value ||
+                CrossModuleTypeEquivalence(this, expectedModule).indexedType(actual, expected.value)
+        }
+        return anySupertype(actual) { index ->
+            (this === expectedModule && index == expected.value) ||
+                CrossModuleTypeEquivalence(this, expectedModule).indexedType(index, expected.value)
+        }
+    }
+    return when (types.getOrNull(actual)) {
+        is ContType -> expected === HeapType.Cont
+        is FuncType -> expected === HeapType.Func
+        is StructType -> expected === HeapType.Struct || expected === HeapType.Eq || expected === HeapType.Any
+        is ArrayType -> expected === HeapType.Array || expected === HeapType.Eq || expected === HeapType.Any
+        null -> false
+    }
+}
+
 internal fun heapTypeSubtypeAcross(
     actualModule: TypeSpace?,
     actualHeap: HeapType,
@@ -126,19 +137,9 @@ internal fun heapTypeSubtypeAcross(
     expectedHeap: HeapType,
 ): Boolean {
     return when {
-        actualHeap is HeapType.Index && expectedHeap is HeapType.Index -> {
-            if (actualModule == null || expectedModule == null) return false
-            if (expectedHeap.value !in expectedModule.types.indices) return false
-            actualModule.anySupertype(actualHeap.value) { index ->
-                (actualModule === expectedModule && index == expectedHeap.value) ||
-                    CrossModuleTypeEquivalence(actualModule, expectedModule)
-                        .indexedType(index, expectedHeap.value)
-            }
-        }
-        actualHeap is HeapType.Index -> {
-            val module = actualModule ?: return false
-            module.isHeapSubtype(actualHeap, expectedHeap)
-        }
+        actualHeap is HeapType.Index && expectedHeap is HeapType.Index && expectedHeap.exact && !actualHeap.exact -> false
+        actualHeap is HeapType.Index ->
+            actualModule?.indexedHeapSubtype(actualHeap.value, expectedModule, expectedHeap) ?: false
         expectedHeap is HeapType.Index -> {
             val module = expectedModule ?: return false
             module.isHeapSubtype(actualHeap, expectedHeap)
@@ -215,16 +216,21 @@ private class CrossModuleTypeEquivalence(
             return false
         }
         return when {
+            left is ContType && right is ContType -> indexed(left.functionType, right.functionType)
             left is FuncType && right is FuncType ->
                 valueLists(left.params, right.params) &&
                     valueLists(left.results, right.results)
             left is StructType && right is StructType ->
-                left.fields.size == right.fields.size &&
+                descriptor(left.descriptor, right.descriptor) && descriptor(left.describes, right.describes) &&
+                    left.fields.size == right.fields.size &&
                     left.fields.indices.all { field(left.fields[it], right.fields[it]) }
             left is ArrayType && right is ArrayType -> field(left.field, right.field)
             else -> false
         }
     }
+
+    private fun descriptor(left: Int?, right: Int?): Boolean =
+        if (left == null || right == null) left == right else indexed(left, right)
 
     private fun field(left: FieldType, right: FieldType): Boolean =
         left.mutability == right.mutability && storage(left.storage, right.storage)
@@ -248,7 +254,7 @@ private class CrossModuleTypeEquivalence(
 
     private fun heap(left: HeapType, right: HeapType): Boolean =
         if (left is HeapType.Index && right is HeapType.Index) {
-            indexed(left.value, right.value)
+            left.exact == right.exact && indexed(left.value, right.value)
         } else {
             left == right
         }
@@ -281,6 +287,7 @@ private class CrossModuleTypeEquivalence(
 internal fun isAbstractHeapSubtype(actual: HeapType, expected: HeapType): Boolean {
     if (actual == expected) return true
     return when (actual) {
+        HeapType.NoCont -> expected === HeapType.Cont
         HeapType.NoFunc -> expected === HeapType.Func
         HeapType.NoExtern -> expected === HeapType.Extern
         HeapType.NoExn -> expected === HeapType.Exn

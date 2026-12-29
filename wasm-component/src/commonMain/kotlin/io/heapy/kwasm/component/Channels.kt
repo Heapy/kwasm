@@ -25,6 +25,19 @@ internal class ChannelEnd(val owner: Activation, val wire: Wire, value: Componen
     var job: Job? = null
     val idle get() = !copying && !done
 
+    // Closing a peer can post DROPPED before the first copy. A completed
+    // future keeps its value even if the writer drops before delivery.
+    fun validEvent(status: Int, payload: Int): Boolean {
+        if (done || !stream && payload != status) return false
+        if (!copying) return closed && payload == DROPPED
+        return when (status) {
+            DROPPED -> closed
+            CANCELLED -> cancelling && !closed
+            COMPLETED -> !stream || !closed && !cancelling
+            else -> false
+        }
+    }
+
     fun peerDropped() {
         if (done) return
         closed = true
@@ -170,7 +183,11 @@ internal suspend fun Activation.channel(op: Builtin, args: List<Value>): List<Va
     val end = handles[index] as? ChannelEnd ?: trap("expected channel $index")
     if (end.readable != (action % 2 == 1) || !end.wire.equivalent(t)) trap("wrong channel type or direction")
     return when (action) {
-        1, 2 -> end.copy(op, args[1].i32().address(), if (end.stream) args[2].i32() else 1)
+        1, 2 -> {
+            val count = if (end.stream) args[2].bits().canonicalCount() else 1
+            val result = end.copy(op, args[1].bits(), count)
+            if (end.stream && op.options.pointer == Pointer.P64) listOf(Value.I64(result.single().bits())) else result
+        }
         3, 4 -> end.cancel(op.options.async)
         else -> {
             end.dropEnd()

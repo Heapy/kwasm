@@ -46,20 +46,21 @@ adapter runs as WASI 0.2.12. The Kotlin HTTP sample uses a 0.2.9 component.
 | Guest or feature | Support |
 | --- | --- |
 | [Core 3.0](kwasm-spec.md#32-feature-matrix) | Core 1.0 and 2.0 features plus WasmGC, typed function references, tail calls, standard exception handling, extended constant expressions, multiple memories, Memory64 and Table64. [Store limits](#store-limits-and-lifecycle) apply. |
+| Optional Core proposals | Select [extensions](kwasm-spec.md#32-feature-matrix) in `ModuleFeatures`. Pass the same options to `Module.decode` and `ModuleValidator.validate`. [Pinned checks](wasm-tck/README.md#proposal-corpora) and [draft numeric operations](benchmarks/proposals/README.md#binary16). |
 | SIMD | All 236 fixed-width `v128` instructions and all 20 Relaxed SIMD instructions. Relaxed SIMD uses one deterministic profile. |
 | [Kotlin `wasmWasi`](wasm-bindgen-runtime/KOTLIN_WASM_COMPATIBILITY.md) | CI runs guests built with **Kotlin 2.5.0 and 2.4.21** on the JVM and Kotlin/Native (Linux x64). Both compilers are tested with standard `try_table` and legacy `try`/`catch` exception handling. |
 | [Kotlin `wasmJs`](wasm-bindgen-runtime/RUNTIME_ABI.md#required-guest-memory-and-function-exports) | The host must supply JavaScript-specific imports. CI checks the generated allocator and callbacks in Node.js 24. |
-| [WASI Preview 1](#wasi-preview-1) | `:wasi` supplies `wasi_snapshot_preview1` imports using guest memory 0. File access requires explicit preopens. Sockets are unsupported. |
+| [WASI Preview 1](#wasi-preview-1) | `:wasi` supplies `wasi_snapshot_preview1` imports using guest memory 0. Files and [sockets](wasm-wasi/README.md#sockets-and-signals) require explicit preopens. |
 | [Component Model](wasm-wasi-components/README.md#runtime-boundaries) | `:component` decodes and links nested modules, implements the Canonical ABI, resources, maps, name attributes, async tasks, futures, streams and cooperative threads. |
-| [WASI 0.2](wasm-wasi-components/README.md#version-and-world-coverage) | Subset of 0.2.12 for Kotlin commands, HTTP proxy and mixed guests. Includes `wasi:io`. Filesystem coverage is partial. No 0.2 sockets. |
+| [WASI 0.2](wasm-wasi-components/README.md#version-and-world-coverage) | The seven stable packages of 0.2.12 include streaming I/O, filesystem, HTTP and sockets. Network access requires an explicit grant. |
 | [WASI 0.3](wasm-wasi-components/README.md#version-and-world-coverage) | The six stable 0.3.3 packages cover CLI, clocks, random, filesystem, sockets and HTTP. All eight worlds link in both ABI forms. Execution evidence covers the [listed guests](wasm-tck/components/p3.json). |
+| [Core Threads](#cooperative-core-threads) | `ModuleFeatures(threads = true)` enables shared memories, atomics and cooperative scheduling in a Store. |
 | Wide Arithmetic | Opt in at decode time with `Module.decode(bytes, features = ModuleFeatures(wideArithmetic = true))`. |
 
 The [Kotlin bindings](#bindgen-and-gradle-plugin) use a separate Core ABI
 with one wasm32 memory. [WASI component hosting](wasm-wasi-components/README.md)
 resolves each interface independently, so 0.2 and 0.3 imports can coexist.
-Select the exact export when a guest has multiple enabled commands. Parallel
-Wasm threads, shared memory, atomics and guest stack switching are unsupported.
+Select the exact export when a guest has multiple enabled commands.
 
 ### Supported targets
 
@@ -77,7 +78,8 @@ share these host targets. `:bindgen-api` and
 
 ### Conformance
 
-The [five-host verification](wasm-tck/components/RESULTS.md#results) ran
+[Current WASI evidence](wasm-tck/components/README.md#which-members-ran)
+covers seven 0.2 and 50 0.3 entry points. The [earlier five-host verification](wasm-tck/components/RESULTS.md#results) ran
 **65,199 Core commands** in each of three modes (default VM, single-stepping
 and canonical arithmetic NaNs). All 977,985 executions passed without
 exclusions. Each host also passed **123 WASI cases** covering 72 Preview 1
@@ -104,8 +106,11 @@ paths, Gradle runs the repository fixtures only.
 | Stateful functions | Give each invocation its own store. Persist the module identity and snapshot together. Make replay of each parked import safe before committing external effects. | [Snapshots](#snapshots) and the [cross-host test](samples/wasi-cli/src/hostTest/kotlin/CommandTransfer.kt) |
 | Command-line scripts | Compile the script separately and pass its Wasm file and arguments to the Native host. | [Runnable Kotlin/WASI example](#run-a-kotlin-script-as-a-wasi-command) |
 
-The compiler and UI rows describe integration designs. Running the
-Kotlin/Native compiler itself and rendering a native UI are still untested.
+The [compiler plugin](benchmarks/compiler-plugin/README.md) runs a Kotlin/Wasm
+graph analysis inside the JVM process of the Kotlin/Native compiler. The
+[UI workload](benchmarks/optimizing/REGIONS.md) exercises layout, scrolling
+and host callbacks. Running the compiler itself as a guest and rendering
+native widgets remain untested.
 
 ## Modules
 
@@ -115,20 +120,21 @@ Kotlin/Native compiler itself and rendering a native UI are still untested.
 | `:core` | Bounded binary decoder, validator, common IR, runtime state and suspendable interpreter |
 | `:component` | Component Model decoder, linker, canonical transfers, scheduler and graph snapshots |
 | `:snapshot` | Versioned snapshot encode/inspect/restore and host-state hooks |
+| [`:compiler`](wasm-compiler/README.md) | Optional SSA compiler for module AOT and hot loops |
 | `:wasi` | Coroutine-friendly WASI Preview 1 host module plus in-memory and confined host filesystems |
 | `:wasi-components` | [Versioned WASI interfaces](wasm-wasi-components/README.md) for commands, services and middleware |
 | `:bindgen-api` | Shared boundary annotations and versioned scalar ABI |
 | `:bindgen-ksp` | KSP processor for host/guest boundary source generation |
 | `:bindgen-runtime` | kwasm `Instance` and linear-memory adapter for generated host clients |
-| `:gradle-plugin` | Guest build discovery, binding preparation, and resource embedding |
+| `:gradle-plugin` | Guest build discovery, bindings, resources and [Kotlin AOT](wasm-gradle-plugin/README.md#kotlin-aot) |
 | `:tck` | `wast2json` model/runner, tracked exclusions, and fuzz/differential seams (wasmtime + wasm3 oracles) |
 | `:benchmarks` | JVM/Native performance evidence, normalized history, and regression gates |
 | `:test-support-wat` | WAT composer for tests, samples and benchmarks |
 | `:samples-cli` | End-to-end JVM smoke program |
-| `:samples-wasi-cli` | Kotlin/Native host for Core and component commands, with a Kotlin/Wasm guest |
+| `:samples-wasi-cli` | JVM and Kotlin/Native hosts for Core and component commands, with a Kotlin/Wasm guest |
 
 The reserved publication coordinates are under `io.heapy.kwasm`, including
-`kwasm-core`, `kwasm-component`, `kwasm-snapshot`, `kwasm-wasi`,
+`kwasm-core`, `kwasm-component`, `kwasm-snapshot`, `kwasm-compiler`, `kwasm-wasi`,
 `kwasm-wasi-components`, `kwasm-bindgen-api`,
 `kwasm-bindgen-runtime`, and `kwasm-bindgen-ksp`. Until a release is published,
 consume the projects from a source checkout or publish the snapshot artifacts
@@ -170,6 +176,7 @@ target being built. Use the checked-in Gradle wrapper:
 ```shell
 ./gradlew :core:jvmTest \
   :snapshot:jvmTest \
+  :compiler:jvmTest \
   :wasi:jvmTest \
   :component:jvmTest \
   :wasi-components:jvmTest \
@@ -194,10 +201,9 @@ Run the WAT-to-runtime smoke program:
 
 ### Run a Kotlin script as a WASI command
 
-The [sample](samples/wasi-cli) builds two separate programs. Kotlin/Wasm
-compiles [Sum.kt](samples/wasi-cli/src/wasmWasiMain/kotlin/Sum.kt) to a
-WASI command. A Kotlin/Native executable loads the command at runtime
-and passes the remaining arguments through WASI Preview 1.
+The [sample](samples/wasi-cli) compiles [Sum.kt](samples/wasi-cli/src/wasmWasiMain/kotlin/Sum.kt)
+to a Kotlin/Wasm command. The JVM and Kotlin/Native hosts load the same
+file at runtime and pass the remaining arguments through WASI Preview 1.
 
 ```sh
 ./gradlew :samples-wasi-cli:compileDevelopmentExecutableKotlinWasmWasi \
@@ -215,7 +221,19 @@ or `linuxArm64` in the executable path. To measure a release build, use
 or its Linux counterpart. The output directories then change to
 `productionExecutable` for the guest and `releaseExecutable` for the host.
 
-Use the same executable with another Preview 1 command exporting `_start`
+To run the same file on JDK 17, keep `build` and `guest` from above.
+
+```sh
+./gradlew :samples-wasi-cli:stageJvmCommand
+java -cp "$build/command/classes:$build/command/lib/*" io.heapy.kwasm.cli.MainKt "$guest" 13 29
+# sum = 42
+```
+
+For a Preview 1 only host, add `-Pkwasm.cliComponents=false` to the
+Native link or JVM staging command. This omits the component libraries
+and disables `--entry`. Both packages omit the optional compiler.
+
+Use the default build with another Preview 1 command exporting `_start`
 or with a component exporting `wasi:cli/run`. After [staging component guests](wasm-tck/components/README.md),
 run the packaged Kotlin command and a pure 0.3.3 command.
 
@@ -226,7 +244,7 @@ suite=build/wasi-components/suite
 "$cli" --entry=wasi:cli/run@0.3.3 "$suite/pure-p3.wasm" x
 ```
 
-The [host](samples/wasi-cli/src/nativeMain/kotlin/io/heapy/kwasm/cli/Main.kt)
+The [host](samples/wasi-cli/src/hostMain/kotlin/io/heapy/kwasm/cli/Command.kt)
 limits the logical GC heap and linear memory to 64 MiB each and tables to
 one million live slots in total. It forwards standard output, standard
 error and the process exit code. `--stats` reports heap, quota, storage and code cache
@@ -302,7 +320,7 @@ suspend fun add(wasmBytes: ByteArray): Int {
         wasmBytes,
         validationLimits = ModuleValidationLimits(
             maxModuleSizeBytes = 16L * 1024 * 1024,
-            maxMemoryPages = 256,
+            maxMemoryBytes = 16L * 1024 * 1024,
         ),
     )
     val store = Store(
@@ -311,7 +329,7 @@ suspend fun add(wasmBytes: ByteArray): Int {
                 maxFrames = 4_096,
                 maxValueStackSlots = 262_144,
                 maxLocalStackSlots = 262_144,
-                maxMemoryPages = 256,
+                maxMemoryBytes = 16L * 1024 * 1024,
                 maxTableElements = 100_000,
                 maxGcArrayElements = 1_000_000,
                 maxGcHeapBytes = 32L * 1024 * 1024,
@@ -350,17 +368,23 @@ in one store reuse plans while reading their own memories and locals.
 `store.codeCacheStats()` reports body counts, specialization decisions and
 primitive payload sizes while idle or parked. `registerCandidates` and
 `registerPrograms` count attempted and admitted register plans.
-`registerCodeBytes`, `registerSiteBytes` and `registerScratchBytes` measure
-encoded words, packed source positions and shared workspace.
+`registerCodeBytes`, `registerSiteBytes`, `registerScratchBytes` and
+`registerKernelBytes` measure encoded words, packed source positions,
+shared workspace and the budget reserved for kernel bindings.
 `registerAccumulatorTransfers` and `registerSuperinstructions` count
 static selections in admitted programs. The default [schedule C](benchmarks/REGISTER_STUDY.md)
 uses superinstructions without an accumulator. Exhausting a cache budget
 falls back to on-demand lowering. Snapshots omit this cache.
 See [execution and code generation](wasm-core/EXECUTION.md) for the common
 IR, interpreter tiers and state at exits. The [Core 3.0 measurements](benchmarks/CORE-3.0.md)
-compare startup, scalar guests and SIMD audio on JVM and Native. The optional
-[vector study](benchmarks/vector-study/) compares platform intrinsics and
-generated code. The runtime has no Vector API, ASM or Clang dependency.
+compare startup, scalar guests and SIMD audio on JVM and Native.
+[Store profiling](wasm-core/EXECUTION.md#profiling-and-tier-selection) and
+[precompiled vector loops](wasm-core/EXECUTION.md#optional-vector-kernels) are opt-in.
+The [measurements](benchmarks/vector-study/LOOPS.md) cover throughput, startup
+and guest coverage. For whole functions and hot regions see the experimental
+[compiler](wasm-compiler/README.md), [Gradle integration](wasm-gradle-plugin/README.md#kotlin-aot)
+and [platform results](benchmarks/module-study/MODULES.md).
+The default runtime has no Vector API, ASM or Clang dependency.
 
 The manual [Performance workflow](.github/workflows/performance.yml) measures
 iOS incremental footprint and runs pinned Chasm/CoreMark comparisons on JVM and
@@ -386,18 +410,21 @@ guest calls. A call that would exceed it traps with `CALL_STACK_EXHAUSTED`.
 Tail calls release the previous frame before reserving locals for the next
 one. Snapshot restore requires the same limits.
 
-`ExecutionLimits.maxMemoryPages` and `maxTableElements` bound logical storage
-across the entire store. Both default to `Long.MAX_VALUE`. Validation accepts
-up to 65,536 pages for wasm32 and 2⁴⁸ for memory64. The runtime can address
-2⁴⁷ − 1 pages in aggregate so byte counts fit in signed `Long`. Instantiation
-checks initial sizes before allocating storage. Growth returns `-1` on refusal.
+`ExecutionLimits.maxMemoryBytes` and `maxTableElements` bound the logical
+storage of distinct bindings across a store. Both default to `Long.MAX_VALUE`.
+`ModuleValidationLimits.maxMemoryBytes` optionally caps each declared memory,
+including its maximum. The default admits the full Wasm address space.
+The backend checks signed byte counts before allocation. Growth returns
+`-1` on refusal.
 
-Up to 256 MiB, a memory uses one array and can reserve up to 50% extra
-space on growth. Larger memories use ordered ranges of 64 KiB pages.
-Untouched pages read as zero. Whole pages of a repeated byte share a
-range. Partial writes allocate backing pages on demand. Set an explicit
-quota for large guests since later writes can still exhaust host memory.
-`store.storageStats()` reports logical pages separately from backing pages,
+Guest pages default to 64 KiB. With `ModuleFeatures(customPageSizes = true)`,
+`(memory 3 10 (pagesize 1))` starts with three bytes. Imports must match
+the page size. Guest `memory.size` and `memory.grow` count guest pages.
+A memory up to 256 MiB uses one array with up to 50% spare growth capacity.
+Larger memories use sparse 64 KiB storage blocks. Untouched blocks read as
+zero and uniform blocks share a fill range. Partial writes allocate blocks
+on demand. Set an explicit quota because writes can exhaust host memory.
+`store.storageStats()` reports `memoryBytes` and `memoryCapacityBytes`,
 excluding range metadata, temporary copies and snapshots.
 
 For guest-to-host bindgen calls, `StoreConfig.maxPendingHostResults` and
@@ -457,7 +484,7 @@ values, including boxed numbers. Heap nodes compare by identity, even when
 their contents match.
 
 Call `store.gcHeapStats()` when the store is idle or parked to get
-`liveBytes`, counts of reachable arrays, structs and exceptions, and the
+`liveBytes`, counts of reachable arrays, structs, exceptions and continuations, and the
 cumulative `allocatedObjects` and `allocatedBytes` from guest execution
 and initialization. Restored and imported objects count toward the live
 budget. Only new guest allocations increase the cumulative counters.
@@ -470,11 +497,23 @@ listener to `StoreConfig`.
 
 | Guest data | Logical charge |
 | --- | --- |
-| Each array, struct or exception | 16 bytes, including empty objects |
+| Each array, struct, exception or continuation | 16 bytes, including empty objects |
 | Numeric array elements | 1, 2, 4, 8 or 16 bytes each, according to storage type |
 | Reference array elements | 8 bytes each |
 | Struct fields | 8 bytes each, or 16 for a vector |
 | Exception arguments | 16 bytes each |
+| Continuation entry, bound arguments, suspended locals and operands | 16 bytes per value |
+| Suspended function and control frames | 32 bytes per frame |
+
+With `stackSwitching`, a guest `suspend` transfers control to a matching
+`resume` handler. A missing handler raises `UnhandledWasmSuspension`.
+Each continuation is usable once, even through multiple aliases.
+The current snapshot format records consumed handles and saved frames,
+including references and exception handlers. A Core image is confined to
+one instance. A thread or component graph can carry a suspended continuation
+through calls between its members. Each frame resumes in its original
+instance, even if another member used `cont.bind` to supply arguments.
+An owner outside the captured graph causes capture to fail.
 
 For example, an array of five million `i64` elements costs 40,000,016
 bytes. With a 64 MiB limit, keeping the array in a global while allocating
@@ -563,6 +602,55 @@ Host exceptions propagate to the embedding caller. They are not guest traps
 and must not be translated into guest-catchable failures unless the embedder
 does so intentionally.
 
+### Cooperative Core Threads
+
+Decode with `ModuleFeatures(threads = true)`. The host supplies the spawn ABI
+and chooses the entry functions. One coroutine executes the entire group.
+Use the same `MemoryInstance` for repeated imports of a shared memory. Access
+it from that executor, from a synchronous import, or after the group stops.
+A borrowed buffer cannot survive growth, suspension or a handoff.
+
+```kotlin
+val threads = GuestThreads(quantum = 4096)
+try {
+    // This example module has a local shared memory, two exports and no start function.
+    val root = Instance(threads.store, module, ResolvedImports())
+    val a = threads.start(root, "consumer")
+    val b = threads.start(root, "producer")
+    check(threads.run() == ThreadProgress.Complete)
+    println(threads.takeResult(a))
+    println(threads.takeResult(b))
+} finally {
+    threads.store.cancel()
+}
+```
+
+A host-supplied Store needs fuel and checkpoints. The quantum defaults to
+16,384 source instructions regardless of fuel costs. Reduce it to lower
+the maximum work between ready threads. They rotate in FIFO order. A bounded `run(turns)` may return `Ready`. On `Timer`, wait for the
+reported interval or new work. `Deadlocked` means that only indefinite waits
+remain. A suspended import parks the executor and exposes `InHostImport`.
+An import can enqueue a local entry. The scheduler rejects recursive queue
+changes from a clock or a lazy argument list, including during snapshot capture.
+Collect results or cancel threads to release slots. A trap terminates the
+offending thread, records its ID in `lastTrappedThread` and exits `run`.
+The host decides whether to continue the remaining group.
+
+Use `ThreadSnapshot.capture(threads)` at a stopped boundary, a fuel wait
+or a pause. Restore the entire group with the same modules in instantiation
+order and a linker that reconstructs the original aliases. Shared memory
+is stored once. The image includes ready order, remaining turns, pending
+waits, remaining durations and uncollected results. A GC object shared
+by several modules keeps its identity and its allocating module's type
+index, including while a caller is suspended inside an imported function.
+A reference to a guest heap outside the captured group prevents capture.
+Host calls and external
+participants cannot be captured in this format. See the [transfer test](wasm-tck/src/commonTest/kotlin/io/heapy/kwasm/tck/ThreadTransfer.kt)
+and the [four-worker guest](benchmarks/threads/README.md).
+A solitary invocation can time out or be cancelled while waiting. Use the
+scheduler to support notification and checkpointing of blocked threads.
+Parallel execution and generic pthreads bindings are outside this profile.
+
 ### WASI Preview 1
 
 Each `WasiPreview1` belongs to one instance. Use `wasi.instantiate` or bind
@@ -650,7 +738,7 @@ call and projected memory sizes. Use those sizes for address checks during
 preparation. The live instance still has its original memory. Bind replay
 state to the specific call with `isImportPending`.
 
-Format 5 stores numeric WasmGC arrays as contiguous little-endian bytes at
+Format 6 stores numeric WasmGC arrays as contiguous little-endian bytes at
 their declared width. Restore reads directly into primitive storage. The
 module supplies the element types. References still use graph IDs, so
 sharing and cycles survive a round trip. Imported memories, tables and
@@ -677,10 +765,12 @@ if the sink fails. Pass a `SnapshotSource(size) { position, buffer, offset, leng
 to `inspect` or `restore` for seekable input. Return the number of bytes read.
 A whole file need not fit in a Kotlin array. Metadata still has an `Int` ceiling.
 
-Format 5 flag 12 marks sparse memory. In the memory section, each logical
-byte length above 256 MiB precedes a u32 run count. Each run stores its
-first page and page count as little-endian u64, then a fill byte. Zero
-introduces one raw page. Omitted pages are zero. `SnapshotLimits` separately
+Format 6 records memory quotas in bytes. Flag 12 marks sparse memory.
+Each logical byte length above 256 MiB precedes a u32 run count. Each run
+stores its first 64 KiB block and block count as little-endian u64, then a
+fill byte. Zero introduces one raw block, shortened to the remaining bytes
+at the end. Nonzero fills cover only whole blocks. Omitted blocks read as
+zero. The bound module supplies the guest page size. `SnapshotLimits` separately
 caps run count (one million), logical bytes (4 GiB) and encoded file and
 section bytes (1 GiB each). Raise the relevant limits on both hosts for
 larger snapshots. Host participants see projected `Long` byte sizes.
@@ -712,6 +802,11 @@ and `WasiSnapshotResourceHooks`. Bind the target with a fresh `WasiPreview1`
 and use `KwasmSnapshot.restore(bytes, existingInstance, hooks)`. A parked
 vector operation keeps its completed prefix. The in-flight host operation
 can run again.
+
+A [WASI HTTP service](wasm-wasi-components/README.md#transfer-between-requests)
+can move between hosts after a response. Close the body, finish outstanding
+guest work with `awaitIdle()` and capture the service. Restore binds the
+same handler and policy in a fresh Store without replaying the last request.
 
 ## Bindgen and Gradle plugin
 

@@ -31,7 +31,7 @@ public class Instance private constructor(
         this(Store(), module, imports)
 
     init {
-        validateResolvedImports(deferred = !initialize && store.componentGraph)
+        validateResolvedImports(deferred = !initialize && (store.componentGraph || store.threadGroup != null))
         store.preflight(module, imports)
     }
 
@@ -114,7 +114,11 @@ public class Instance private constructor(
                         throw LinkException("guest function belongs to another store", import.module, import.field)
                     }
                     val actual = resolved.type
-                    if (!functionTypeMatches(functionTypeContext(index), actual, module, expected)) {
+                    val context = functionTypeContext(index)
+                    val matches = if (desc.exact) {
+                        functionTypesEquivalent(context, actual, module, expected)
+                    } else functionTypeMatches(context, actual, module, expected)
+                    if (!matches) {
                         incompatibleImport(import, expected, actual)
                     }
                 }
@@ -124,7 +128,8 @@ public class Instance private constructor(
                     val validMaximum =
                         expected.max == null || actual.maxPages?.let { it <= expected.max } == true
                     if (
-                        actual.indexType != expected.indexType ||
+                        actual.shared != expected.shared ||
+                        actual.indexType != expected.indexType || actual.pageSize.toULong() != desc.type.pageSize ||
                         actual.sizeInPages < expected.min ||
                         !validMaximum
                     ) {
@@ -296,7 +301,8 @@ public class Instance private constructor(
 
     public companion object {
         /** Restore installs all globals, tables, memory and segments from the checked snapshot. */
-        internal fun forSnapshot(store: Store, module: Module, imports: ResolvedImports): Instance =
+        @InternalKwasmApi
+        public fun forSnapshot(store: Store, module: Module, imports: ResolvedImports): Instance =
             Instance(store, module, imports, initialize = false, participant = null)
 
         /** Publish a process and its snapshot binding together, after constant evaluation. */

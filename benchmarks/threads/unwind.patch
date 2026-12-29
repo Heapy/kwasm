@@ -1,0 +1,102 @@
+--- a/wasm-core/src/wasm/core/ExecutionMeter.kt
++++ b/wasm-core/src/wasm/core/ExecutionMeter.kt
+@@ -24,5 +24,5 @@
+     val exhaustedTurn: Boolean get() = quantum != Long.MAX_VALUE && quantum == accrued
+     val loopAllowance: Long get() = available - consumed
+-    val remainingTurn: Long get() = if (sliced) quantum - consumed else quantum
++    val remainingTurn: Long get() = quantum - consumed
+ 
+     fun beginTurn(limit: Int) {
+@@ -34,4 +34,5 @@
+ 
+     fun countCustomStep() {
++        if (quantum == 0L) throw TurnFinished
+         if (quantum != Long.MAX_VALUE) quantum--
+     }
+--- a/wasm-core/src/wasm/core/GuestThreads.kt
++++ b/wasm-core/src/wasm/core/GuestThreads.kt
+@@ -9,4 +9,7 @@
+ import kotlin.time.Duration.Companion.nanoseconds
+ import kotlin.time.TimeSource
++
++/** A turn boundary is a scheduler decision, never a guest trap or a fuel refill. */
++internal object TurnFinished : Throwable()
+ 
+ /** State observed by the host at the end of a scheduling run. */
+@@ -52,5 +55,5 @@
+ public class GuestThreads(
+     public val store: Store = Store(StoreConfig(canonicalizeNaNs = true, fuelEnabled = true, initialFuel = Long.MAX_VALUE)),
+-    public val quantum: Int = 16_384,
++    public val quantum: Int = 1024,
+     public val maxThreads: Int = 256,
+     private val clock: GuestThreadClock = GuestThreadClock.monotonic(),
+@@ -194,5 +197,8 @@
+             store.checkPendingCancellation()
+             val wait = store.atomicWait
+-            if (wait != null) {
++            if (wait == null) {
++                check(task.stack.frames.isEmpty())
++                finished[task.id] = ReturnedThread(task.instance, task.index, task.stack.values.toList())
++            } else {
+                 // Reserve the result at the already paid next PC. A notification
+                 // leaves zero in place. Timeout writes two before re-enqueuing.
+@@ -203,10 +209,7 @@
+                 task.remainingNanos = wait.timeoutNanos
+                 waiting.add(task)
+-            } else if (task.stack.frames.isEmpty()) {
+-                finished[task.id] = ReturnedThread(task.instance, task.index, task.stack.values.toList())
+-            } else {
+-                check(store.meter.exhaustedTurn)
+-                ready.addLast(task)
+-            }
++            }
++        } catch (_: TurnFinished) {
++            ready.addLast(task)
+         } catch (trap: WasmTrap) {
+             lastTrappedThread = task.id
+--- a/wasm-core/src/wasm/core/Interpreter.kt
++++ b/wasm-core/src/wasm/core/Interpreter.kt
+@@ -63,5 +63,4 @@
+                     if (exit == DispatchExit.Source) break
+                     paid = exit == DispatchExit.BeforeInstruction
+-                    if (store.meter.exhaustedTurn) return
+                     store.awaitCheckpoint(beforeInstruction = paid)
+                     // A backedge may have popped the control that issued it.
+@@ -76,5 +75,4 @@
+             val op = control.bodyPlan.ir.operation(control.body, pc)
+             if (customCosts) {
+-                if (store.meter.exhaustedTurn) return
+                 store.beforeMeteredInstruction(instruction, op.callCheckpoint)
+             } else if (checkpoints) {
+@@ -83,5 +81,4 @@
+                     store.pollCheckpoint(beforeInstruction = true)
+                 ) {
+-                    if (store.meter.exhaustedTurn) return
+                     store.awaitCheckpoint(beforeInstruction = true)
+                 }
+@@ -96,5 +93,4 @@
+                 }
+                 DispatchExit.AfterInstruction -> {
+-                    if (!customCosts && store.meter.exhaustedTurn) return
+                     store.awaitCheckpoint(beforeInstruction = false)
+                     afterPoll(store)
+--- a/wasm-core/src/wasm/core/Store.kt
++++ b/wasm-core/src/wasm/core/Store.kt
+@@ -716,4 +716,5 @@
+ 
+     internal suspend fun beforeMeteredInstruction(instruction: Instr, forceCheckpoint: Boolean) {
++        meter.countCustomStep()
+         val cost = checkNotNull(meter.costs).cost(instruction)
+         meter.remaining--
+@@ -724,5 +725,4 @@
+         }
+         check(controller.tryConsumeFuel(cost)) { "fuel became unavailable during guest execution" }
+-        meter.countCustomStep()
+     }
+ 
+@@ -739,4 +739,5 @@
+     internal suspend fun awaitCheckpoint(beforeInstruction: Boolean, requiredFuel: Long = 0L) {
+         ensureInvocationActive()
++        if (meter.costs == null && meter.exhaustedTurn) throw TurnFinished
+         if (meter.exhausted || requiredFuel > 0 && !controller.canPayFuel(requiredFuel)) {
+             meter.publish()

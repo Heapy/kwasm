@@ -136,7 +136,7 @@ def link_probes(tool, package, surface, name, directory):
     for world in spec["worlds"]:
         for abi in ("sync", "callback"):
             core = directory.parent.parent / "template.core.wasm"
-            target = directory / f"{package.name}-{world}-{abi}.wasm"
+            target = directory / f"{name.split('@')[1]}-{package.name}-{world}-{abi}.wasm"
             options = ["--async-callback"] if abi == "callback" else []
             subprocess.run([tool, "component", "embed", package, "--world", world, "--dummy-names", "legacy",
                             *options, "-o", core], check=True)
@@ -160,14 +160,41 @@ def read_packages(tool, cache, probes=None):
                     target = Path(tmp) / entry.name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(bundle.extractfile(entry).read())
-            for package in sorted((Path(tmp) / folder).iterdir()):
+            root = Path(tmp) / folder
+            if version == "0.2.12":
+                # The bundled CLI dependency strips @unstable from network-error-code.
+                # Resolve against the annotated sockets package from the same archive.
+                (root / "cli/deps/sockets.wit").write_bytes((root / "sockets/sockets.wit").read_bytes())
+                world_guest(tool, root / "cli", cache, "system-p2")
+                world_guest(tool, root / "cli", cache, "files-p2")
+                world_guest(tool, root / "http", cache, "client-p2", "proxy")
+            name, guest = {"0.2.12": ("errors", "errors-p2"), "0.3.3": ("consume", "consume-p3")}[version]
+            world = Path(tmp) / name
+            (world / "deps").mkdir(parents=True)
+            (world / f"{name}.wit").write_bytes((FIXTURES / f"worlds/{guest}.wit").read_bytes())
+            for path in [root / "cli/cli.wit", root / "http/http.wit", *(root / "cli/deps").glob("*.wit")]:
+                (world / "deps" / path.name).write_bytes(path.read_bytes())
+            world_guest(tool, world, cache, guest, name)
+            for package in sorted(root.iterdir()):
                 if version == "0.3.3" and package.name == "http":
                     middleware(tool, package, cache)
                 name = f"wasi:{package.name}@{version}"
                 surface = Surface(wit(tool, package))
-                if version == "0.3.3" and probes is not None:
+                if probes is not None:
                     link_probes(tool, package, surface, name, probes)
+                if package.name == "cli":
+                    world_guest(tool, package, cache, "sockets-p" + version.split(".")[1])
                 yield name, surface
+
+
+def world_guest(tool, package, cache, name, world="command"):
+    core = cache / f"{name}.core.wasm"
+    target = cache / f"{name}.wasm"
+    subprocess.run([tool, "component", "embed", package, "-w", world,
+                    FIXTURES / f"worlds/{name}.wat", "-o", core], check=True)
+    subprocess.run([tool, "component", "new", core, "-o", target], check=True)
+    flags = "cm-async,cm-more-async-builtins" if world == "consume" else "cm-async"
+    subprocess.run([tool, "validate", "-f", flags, target], check=True)
 
 
 def middleware(tool, package, cache):
@@ -249,9 +276,9 @@ def signatures(tool, cache, update, probes=None):
         print(version, {k: sum(line.startswith(k + " ") for line in lines)
                         for k in ("world", "interface", "func", "type")})
     if probes is not None:
-        worlds = sorted(r for r in rows if r.startswith("world ") and "@0.3.3 " in r)
-        if len(worlds) != 8:
-            raise ValueError(f"unexpected stable WASI 0.3 world set {worlds}")
+        worlds = sorted(r for r in rows if r.startswith("world "))
+        if len(worlds) != 17 or sum("@0.2.12 " in r for r in worlds) != 9:
+            raise ValueError(f"unexpected stable WASI world set {worlds}")
         (probes / "manifest.txt").write_text("\n".join(worlds) + "\n")
     return packages
 
@@ -293,14 +320,39 @@ def camel(label):
     return "".join(fragment.capitalize() for fragment in re.findall("[a-z0-9]+", label))
 
 
+def declaration(label, args, result):
+    kotlin = camel(label.replace("[method]", "").replace("[static]", ""))
+    method = kotlin[0].lower() + kotlin[1:]
+    params = ", ".join(kotlin_type(t) for _, t in args)
+    return f'fun {method}(call: suspend ({params}) -> {kotlin_type(result)})'
+
+
+def shared_file_operations(packages):
+    versions = []
+    for package, surface in packages.items():
+        if not package.startswith("wasi:filesystem@"):
+            continue
+        description, = [pkg for pkg in surface.doc["packages"] if pkg["name"] == package]
+        versions.append({declaration(label, args, result) for label, _, args, result
+                         in surface.functions(description["interfaces"]["types"])})
+    if not versions:
+        return set()
+    if len(versions) != 2:
+        raise ValueError("expected both stable filesystem packages")
+    return set.intersection(*versions)
+
+
 def kotlin_bindings(packages, minor):
     lines = ["// Generated by scripts/wasi_components.py from pinned WIT. Do not edit.",
              '@file:Suppress("UNCHECKED_CAST", "unused")', "",
              "package io.heapy.kwasm.wasi.components", "",
              "import io.heapy.kwasm.component.*", ""]
     types = []
+    shared = shared_file_operations(packages)
+    if minor == "2":
+        lines.extend(["internal interface SharedFileBindings {", *["    " + op for op in sorted(shared)], "}", ""])
     for package, surface in sorted(packages.items()):
-        if f"@0.{minor}." not in package or package.startswith("wasi:sockets@0.2."):
+        if f"@0.{minor}." not in package:
             continue
         description, = [pkg for pkg in surface.doc["packages"] if pkg["name"] == package]
         for iface, i in sorted(description["interfaces"].items()):
@@ -311,14 +363,15 @@ def kotlin_bindings(packages, minor):
             functions = sorted(surface.functions(i))
             if not functions:
                 continue
-            lines.append(f'internal class {klass}(bindings: WasiBindings) : InterfaceBindings(bindings, "{name}") {{')
+            files = name.startswith("wasi:filesystem/types@")
+            base = ", SharedFileBindings" if files else ""
+            lines.append(f'internal class {klass}(bindings: WasiBindings) : InterfaceBindings(bindings, "{name}"){base} {{')
             for label, asynchronous, args, result in functions:
-                kotlin = camel(label.replace("[method]", "").replace("[static]", ""))
-                method = kotlin[0].lower() + kotlin[1:]
-                params = ", ".join(kotlin_type(t) for _, t in args)
+                op = declaration(label, args, result)
+                override = "override " if files and op in shared else ""
                 invoke = ", ".join(f"args[{j}] as {kotlin_type(t)}" for j, (_, t) in enumerate(args))
                 signature = ("async " if asynchronous else "") + "(" + ",".join(k+":"+t for k, t in args) + ")->" + result
-                lines.append(f'    fun {method}(call: suspend ({params}) -> {kotlin_type(result)}) =')
+                lines.append(f'    {override}{op} =')
                 lines.append(f'        bind("{label}", "{signature}") {{' + (" args ->" if args else ""))
                 lines.append(f'            call({invoke})')
                 lines.append('        }')
@@ -334,6 +387,37 @@ def validate_compatibility(contracts, stable):
     required = {line(r) for r in contracts if r.startswith("func ")}
     if not required or not required <= supported:
         raise ValueError(f"unmatched component signatures: {sorted(required - supported)[:2]}")
+
+
+def local_case(tool, source, target, metadata, contracts):
+    row = case(tool, source, target, metadata, contracts)
+    row["generatedSha256"] = sha(source.read_bytes())
+    return row
+
+
+def directory_adapter(tool, adapter, cache):
+    """Preserve mutating path rights on directory opens in the three Preview 1 filesystem fixtures."""
+    # The locked command adapter maps only bits 0..4 of descriptor-flags. A strict Preview 2
+    # provider then has to reject every mutation on a reopened directory, even with P1 path rights.
+    text = subprocess.check_output([tool, "print", adapter], text=True)
+    start = text.index("  (func $path_open ")
+    end = text.index("\n  (func ", start + 1)
+    body = text[start:end]
+    pattern = r"(?m)^( +)local.get 9\n +i32.const 24\n +i32.add\n +call \S+Descriptor7open_at\S*$"
+    match, = re.finditer(pattern, body)
+    # P1 OFLAGS_DIRECTORY and at least one path mutation right from fs_rights_base.
+    mask = sum(1 << bit for bit in (9, 10, 12, 16, 17, 19, 20, 24, 25, 26))
+    flags = f"""    local.get 4 i32.const 2 i32.and
+    if (param i32) (result i32)
+      local.get 5 i64.const {mask} i64.and i64.eqz
+      if (param i32) (result i32) else i32.const 32 i32.or end
+    end
+"""
+    wat = text[:start + match.start()] + flags + text[start + match.start():]
+    target = cache / "directory-adapter.wasm"
+    subprocess.run([tool, "parse", "-o", target], input=wat, text=True, check=True)
+    subprocess.run([tool, "validate", target], check=True)
+    return target
 
 
 def fixtures(tool, cache, testsuite, update):
@@ -355,6 +439,16 @@ def fixtures(tool, cache, testsuite, update):
                                                       stdout="sum = 42\n"), contracts),
         case(tool, cache / "sync-p2.wasm", "wasi:cli/run@0.2.", simple, contracts),
     ]
+    fs_adapter = directory_adapter(tool, adapter, cache)
+    for name, digest in PINS["testsuite"]["adapted"].items():
+        source = testsuite / "tests/rust/testsuite/wasm32-wasip1" / f"{name}.wasm"
+        if sha(source.read_bytes()) != digest:
+            raise ValueError(f"{name}: unexpected upstream filesystem guest")
+        target = cache / (name.replace("_", "-") + "-p2.wasm")
+        subprocess.run([tool, "component", "new", source, "--adapt", f"wasi_snapshot_preview1={fs_adapter}",
+                        "-o", target], check=True)
+        subprocess.run([tool, "validate", target], check=True)
+        p2.append(local_case(tool, target, "wasi:cli/run@0.2.", dict(simple, root="fs-tests.dir", mount="/"), contracts))
     proxy = {"world": "wasi:http/proxy", "operations": [
         {"type": "run"},
         {"type": "request", "method": "POST", "path": "/echo", "body": "hello, echo",
@@ -363,6 +457,15 @@ def fixtures(tool, cache, testsuite, update):
          "response": {"status": 200, "headers": {"x-echo": "ping"}}},
         {"type": "kill", "signal": "SIGINT"}, {"type": "wait"}]}
     p2.append(case(tool, kotlin_proxy(tool, cache), "wasi:http/incoming-handler@0.2.9", proxy, contracts))
+    for name, spec in (("system", dict(simple, exit_code=19)),
+                       ("files", dict(simple, root="fs-tests.dir", exit_code=1)), ("errors", simple)):
+        p2.append(local_case(tool, cache / f"{name}-p2.wasm", "wasi:cli/run@0.2.12", spec, contracts))
+    client = {"world": "wasi:http/proxy", "operations": [
+        {"type": "run"},
+        {"type": "request", "method": "GET", "path": "/start",
+         "response": {"status": 202, "body": "pong", "headers": {"x-abi": "one"}}},
+        {"type": "kill", "signal": "SIGINT"}, {"type": "wait"}]}
+    p2.append(local_case(tool, cache / "client-p2.wasm", "wasi:http/incoming-handler@0.2.12", client, contracts))
     p3 = [case(tool, cache / "async-p3.wasm", "wasi:cli/run@0.3.", simple, contracts)]
     folder = testsuite / PINS["testsuite"]["path"]
     for path in sorted(folder.glob("*.wasm")):
@@ -386,6 +489,10 @@ def fixtures(tool, cache, testsuite, update):
     p3.append(case(tool, cache / "pure-p3.wasm", "wasi:cli/run@0.3.3", dict(simple, args=["x"]), contracts))
     p3.append(case(tool, cache / "middleware.wasm", "wasi:http/handler@0.3.3", forward, contracts))
     p3.append(case(tool, cache / "two-runs.wasm", "wasi:cli/run@0.3.3", dict(simple, exit_code=1), contracts))
+    p3.append(local_case(tool, cache / "consume-p3.wasm", "wasi:cli/run@0.3.3",
+                         dict(simple, root="fs-tests.dir", exit_code=7), contracts))
+    for minor, cases in [(2, p2), (3, p3)]:
+        cases.append(local_case(tool, cache / f"sockets-p{minor}.wasm", f"wasi:cli/run@0.{minor}.", simple, contracts))
     for name, cases in [("p2", p2), ("p3", p3)]:
         output(FIXTURES / f"{name}.json", json.dumps(cases, indent=2, sort_keys=True) + "\n", update)
     validate_compatibility(contracts, (FIXTURES / "stable.wit.txt").read_text().splitlines())
@@ -411,6 +518,23 @@ def fixtures(tool, cache, testsuite, update):
     print(f"Verified {len(p2)} P2 and {len(p3)} P3 components, including all 44 upstream fixtures")
 
 
+def portable_core_start(tool, source, cache, flags):
+    """The pinned Wasmtime does not implement component start values. Call the same init at Core start."""
+    text = source.read_text()
+    start = ('  (func $init (result u32) (canon lift (core func $s "init")))\n'
+             '  (start $init (result (value $initial)))\n'
+             '  (export "initial" (value $initial))\n')
+    for before, after in [(start, ""),
+                          ("i32.const 19 i32.store)", "i32.const 19 i32.store call $init drop)"),
+                          ('(func (export "init")', '(func $init (export "init")')]:
+        if text.count(before) != 1:
+            raise ValueError(f"{source}: changed initializer")
+        text = text.replace(before, after)
+    binary = cache / "portable-core-start.wasm"
+    subprocess.run([tool, "parse", "-o", binary], input=text.encode(), check=True)
+    subprocess.run([tool, "validate", "-f", flags, binary], check=True)
+
+
 def binary_tests(tool, cache, update):
     paths = sorted((FIXTURES / "abi").glob("*.wat")) + sorted(FIXTURES.glob("*.wat"))
     target = ROOT / "wasm-component/src/commonTest/kotlin/io/heapy/kwasm/component/BinaryFixtures.kt"
@@ -421,12 +545,16 @@ def binary_tests(tool, cache, update):
     for path in paths:
         binary = cache / path.with_suffix(".wasm").name
         subprocess.run([tool, "parse", path, "-o", binary], check=True)
-        result = subprocess.run([tool, "validate", "-f", "cm-async,cm-map,cm-implements,cm-threading",
-                                 binary], capture_output=True)
+        flags = ("cm-async,cm-map,cm-implements,cm-threading,cm64,"
+                 "cm-async-stackful,cm-more-async-builtins,cm-values")
+        result = subprocess.run([tool, "validate", "-f", flags, binary], capture_output=True)
+        if path.stem == "thread-shared.bad":
+            subprocess.run([tool, "validate", "-f", flags + ",shared-everything-threads", binary], check=True)
         if bool(result.returncode) != path.stem.endswith(".bad"):
             raise ValueError(f"{path.name}: unexpected reference validation {result.stderr!r}")
         data = base64.b64encode(binary.read_bytes()).decode()
         if path.stem == "portable-component":
+            portable_core_start(tool, path, cache, flags)
             code = ("// Generated by scripts/wasi_components.py from portable-component.wat. Do not edit.\n"
                     "package io.heapy.kwasm.tck\n\n"
                     "import kotlin.io.encoding.Base64\n\n"
@@ -458,6 +586,14 @@ def main():
     output(test / "HttpFixture.kt", "// Generated by scripts/wasi_components.py from worlds/middleware.wat.\n"
            "package io.heapy.kwasm.wasi.components\n\n"
            f'internal fun middlewareFixture() = kotlin.io.encoding.Base64.decode("{payload}")\n', args.update)
+    sources = ["// Generated by scripts/wasi_components.py from worlds/sockets-p*.wat.",
+               "package io.heapy.kwasm.wasi.components", "",
+               "internal fun socketFixture(minor: Int) = kotlin.io.encoding.Base64.decode(when (minor) {"]
+    for minor in (2, 3):
+        data = (args.cache / f"sockets-p{minor}.wasm").read_bytes()
+        sources.append(f'    {minor} -> "{base64.b64encode(data).decode()}"')
+    sources.extend(['    else -> error("unknown WASI minor $minor")', "})", ""])
+    output(test / "SocketFixture.kt", "\n".join(sources), args.update)
     dest = ROOT / "wasm-wasi-components/src/commonMain/kotlin/io/heapy/kwasm/wasi/components"
     for minor in ("2", "3"):
         output(dest / f"Preview{minor}Bindings.kt", kotlin_bindings(packages, minor), args.update)

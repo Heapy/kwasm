@@ -1,0 +1,15 @@
+--- a/wasm-core/src/wasm/core/RuntimeValueStack.kt
++++ b/wasm-core/src/wasm/core/RuntimeValueStack.kt
+@@ -68,9 +68,9 @@
+                 return
+             }
+         }
+-        // Frozen declarations support indexed access. Iteration can allocate per frame.
+-        for (index in locals.indices) {
+-            when (val type = locals[index]) {
++        // References may depend on the defining module.
++        for (type in locals) {
++            when (type) {
+                 ValType.I32 -> addLastI32(0)
+                 ValType.I64 -> addLastI64(0L)
+                 ValType.F32 -> addLastF32(0f)

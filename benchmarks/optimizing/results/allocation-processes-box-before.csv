@@ -1,0 +1,15 @@
+host,case,sha256,graphSha256,labelsSha256,round,position,policy,iterations,unit,calls,kept,lost,median,result,liveGuestBytes
+native,kotlin,,,,0,0,vm,0,objects,1,5,0,100696.0,972864359,386846
+native,kotlin,,,,0,1,indexed,0,objects,1,5,0,65125.0,972864359,386846
+native,kotlin,,,,0,2,aot-guard,0,objects,1,5,0,224218.0,972864359,386846
+native,kotlin,,,,0,3,reg-inline,0,objects,1,5,0,131530.0,972864359,386846
+native,kotlin,,,,0,4,aot-inline,0,objects,1,5,0,131530.0,972864359,386846
+native,kotlin,,,,0,5,typed-inline,0,objects,1,5,0,100630.0,972864359,386846
+native,kotlin,,,,0,6,typed-inline+backedge,0,objects,1,5,0,100622.0,972864359,386846
+native,kotlin,,,,1,0,typed-inline+backedge,0,objects,1,5,0,100622.0,972864359,386846
+native,kotlin,,,,1,1,typed-inline,0,objects,1,5,0,100630.0,972864359,386846
+native,kotlin,,,,1,2,aot-inline,0,objects,1,5,0,131530.0,972864359,386846
+native,kotlin,,,,1,3,reg-inline,0,objects,1,5,0,131530.0,972864359,386846
+native,kotlin,,,,1,4,aot-guard,0,objects,1,5,0,224218.0,972864359,386846
+native,kotlin,,,,1,5,indexed,0,objects,1,5,0,65125.0,972864359,386846
+native,kotlin,,,,1,6,vm,0,objects,1,5,0,100696.0,972864359,386846

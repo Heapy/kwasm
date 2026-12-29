@@ -56,6 +56,39 @@ class RegisterLoopTest {
         }
     }
 
+    @Test
+    fun retryAfterANestedBranchCannotContinueWithTheBodyOfARecycledBlock(): Unit = runBlocking {
+        // The loop pops the inner block, then an ordinary slow arm reuses that
+        // control object. The old linear instruction array is no longer valid.
+        val module = validatedModule {
+            types += FuncType(listOf(ValType.I32), emptyList())
+            functions += Function(0, emptyList(), listOf(Loop(BlockType.Empty, listOf(
+                LocalGet(0), LocalSet(0),
+                Instr.Block(BlockType.Empty, listOf(LocalGet(0), I32Const(1), Numeric(0x6b), LocalTee(0), BrIf(1))),
+                I32Const(1), Instr.If(BlockType.Empty, listOf(Instr.Unreachable), emptyList()),
+            ))))
+        }
+        withTimeout(20_000) {
+            suspend fun run(stepped: Boolean): Pair<List<GuestStackFrame>, Long> = kotlinx.coroutines.coroutineScope {
+                val guest = instance(module, StoreConfig(fuelEnabled = true, initialFuel = 1,
+                    listener = if (stepped) StepInterpreter else null, fuelExhaustionPolicy = FuelExhaustionPolicy.Suspend))
+                val store = guest.store
+                try {
+                    val task = async { assertFailsWith<ExecutionTrap> { guest.invokeFunction(0, listOf(Value.I32(4))) } }
+                    store.awaitSnapshotCapturable()
+                    store.addFuel(100)
+                    val trap = task.await()
+                    assertEquals(TrapKind.UNREACHABLE, trap.kind)
+                    if (!stepped) assertEquals(1L, store.code.registers.entries)
+                    trap.guestStack to store.fuel
+                } finally {
+                    store.cancel()
+                }
+            }
+            assertEquals(run(true), run(false))
+        }
+    }
+
     private val payload = 0x7fc01234
     private val mixed = validatedModule {
         val pair = listOf(ValType.I64, ValType.F32)

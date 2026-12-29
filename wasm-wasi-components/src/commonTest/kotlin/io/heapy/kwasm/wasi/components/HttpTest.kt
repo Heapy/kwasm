@@ -123,10 +123,12 @@ class HttpTest {
         withTimeout(5_000) {
             var releases = 0
             val body = WasiHttpBody(ByteArrayWasiInput(byteArrayOf(42)), release = { releases++ })
-            val message = WasiHttp().reply(WasiHttpResponse(body = body))
-            val (stream, trailers) = message.consumeBody(object : ComponentFuture {
-                override suspend fun await(): Any? = ok()
-            })
+            val services = WasiComponents()
+            val message = services.http.reply(WasiHttpResponse(body = body))
+            val receiver = object : ComponentFuture { override suspend fun await(): Any? = ok() }
+            val (stream, trailers) = services.bindings()
+                .member("http/types", "[static]response.consume-body", "0.3.3")
+                .call(listOf(message, receiver)) as List<*>
             (trailers as ComponentFuture).drop()
             assertEquals(0, releases)
             val reader = stream as ComponentStream
@@ -228,22 +230,87 @@ class HttpTest {
         assertEquals(2, releases)
     }
 
+    private suspend fun WasiBindings.httpType(id: String, vararg args: Any?): Any? =
+        member("http/types", if (id.startsWith('[') || '.' !in id) id else "[method]$id").call(args.toList())
+
+    @Test
+    fun preview2FieldCopiesAndIncomingHeadersKeepTheirOwnMutability(): Unit = runBlocking {
+        val services = WasiComponents()
+        val b = services.bindings()
+        val name = "X-Example"
+        val first = "first".encodeToByteArray()
+        val later = "later".encodeToByteArray()
+        val result = b.httpType("[static]fields.from-list", listOf(listOf(name, first))) as ComponentVariant
+        val fields = result.value as HttpFields
+        assertEquals(ok(), b.httpType("fields.append", fields, "x-example", later))
+        assertEquals(true, b.httpType("fields.has", fields, "X-EXAMPLE"))
+        val entries = b.httpType("fields.entries", fields) as List<*>
+        assertEquals(listOf(name, name), entries.map { (it as List<*>).first() })
+        val clone = b.httpType("fields.clone", fields) as HttpFields
+        assertEquals(ok(), b.httpType("fields.set", fields, name, listOf(later)))
+        assertEquals(ok(), b.httpType("fields.delete", fields, name))
+        assertEquals(false, b.httpType("fields.has", fields, name))
+        val values = b.httpType("fields.get", clone, name) as List<*>
+        assertContentEquals(first, values[0] as ByteArray)
+        assertContentEquals(later, values[1] as ByteArray)
+        val out = b.httpType("[constructor]outgoing-response", clone) as Outgoing
+        assertEquals(200, b.httpType("outgoing-response.status-code", out))
+        val view = b.httpType("outgoing-response.headers", out) as HttpFields
+        assertEquals(err(ComponentVariant("immutable")), b.httpType("fields.delete", view, name))
+        assertFailsWith<ComponentTrap> { out.move() }
+        view.drop()
+        out.drop()
+        fields.drop()
+
+        val req = Incoming(services.http.incoming(WasiHttpRequest(method = "PUT", authority = "localhost:42")))
+        assertEquals(ComponentVariant("put"), b.httpType("incoming-request.method", req))
+        assertEquals(option(ComponentVariant("HTTP")), b.httpType("incoming-request.scheme", req))
+        assertEquals(option("localhost:42"), b.httpType("incoming-request.authority", req))
+        req.drop()
+        val cause = ComponentVariant("connection-terminated")
+        assertEquals(option(cause), b.httpType("http-error-code", IoFailure(WasiHttpException(cause))))
+        assertEquals(option(null), b.httpType("http-error-code", IoFailure(IllegalStateException())))
+    }
+
     @Test
     fun preview2WaitsForResponseThenFinishesTrailersAndRejectsDuplicateGet() = runBlocking {
         withTimeout(5000) {
             val client = WasiHttpHandler { request ->
+                assertEquals("POST", request.method)
+                assertEquals("localhost", request.authority)
+                assertEquals("https", request.scheme)
+                assertEquals("/path?x=1", request.pathWithQuery)
+                assertEquals(WasiHttpOptions(5uL, 7uL, 11uL), request.options)
                 assertEquals("body", request.body.readAll().decodeToString())
                 assertEquals("sent", request.body.trailers()!!.single().second.decodeToString())
                 WasiHttpResponse(body = WasiHttpBody(byteArrayOf(5), field("seen")))
             }
             val host = WasiComponents(http = WasiHttp(client = client), preview3 = false)
             val b = host.bindings()
-            val out = Outgoing(host.http, HttpFields(host.http), request = true)
-            val body = out.body().value as OutgoingBody
-            val input = b.member("http/outgoing-handler", "handle").call(listOf(out, option(null))) as ComponentVariant
+            val out = b.httpType("[constructor]outgoing-request", HttpFields(host.http)) as Outgoing
+            val view = b.httpType("outgoing-request.headers", out) as HttpFields
+            assertTrue(view.list().isEmpty())
+            view.drop()
+            for ((key, value) in listOf(
+                "method" to ComponentVariant("post"), "path-with-query" to option("/path?x=1"),
+                "scheme" to option(ComponentVariant("HTTPS")), "authority" to option("localhost"),
+            )) {
+                assertEquals(ok(), b.httpType("outgoing-request.set-$key", out, value))
+                assertEquals(value, b.httpType("outgoing-request.$key", out))
+            }
+            assertEquals(err(), b.httpType("outgoing-request.set-authority", out, option("bad port:zzz")))
+            val options = b.httpType("[constructor]request-options") as HttpOptions
+            for ((key, nanos) in listOf("connect" to 5L, "first-byte" to 7L, "between-bytes" to 11L)) {
+                val field = "$key-timeout"
+                assertEquals(option(null), b.httpType("request-options.$field", options))
+                assertEquals(ok(), b.httpType("request-options.set-$field", options, option(nanos)))
+                assertEquals(option(nanos), b.httpType("request-options.$field", options))
+            }
+            val body = (b.httpType("outgoing-request.body", out) as ComponentVariant).value as OutgoingBody
+            val input = b.member("http/outgoing-handler", "handle").call(listOf(out, option(options))) as ComponentVariant
             val future = input.value as HttpFuture
-            assertEquals(option(null), future.get())
-            val subscription = future.subscribe()
+            assertEquals(option(null), b.httpType("future-incoming-response.get", future))
+            val subscription = b.httpType("future-incoming-response.subscribe", future) as Pollable
             val pending = async(start = CoroutineStart.UNDISPATCHED) {
                 b.member("io/poll", "poll").call(listOf(listOf(subscription)))
             }
@@ -254,21 +321,26 @@ class HttpTest {
             assertEquals(ok(), body.finish(HttpFields(host.http).loadHost(field("sent"), true)))
             assertEquals(listOf(0), pending.await())
             subscription.drop()
-            val ready = future.get().value as ComponentVariant
+            val ready = (b.httpType("future-incoming-response.get", future) as ComponentVariant).value as ComponentVariant
             val incoming = (ready.value as ComponentVariant).value as Incoming
             assertEquals(option(err()), future.get())
             future.drop()
-            val contents = incoming.consume().value as IncomingBody
+            assertEquals(200, b.httpType("incoming-response.status", incoming))
+            val headers = b.httpType("incoming-response.headers", incoming) as HttpFields
+            assertTrue(headers.list().isEmpty())
+            headers.drop()
+            val consume = b.httpType("incoming-response.consume", incoming) as ComponentVariant
+            val contents = consume.value as IncomingBody
             assertEquals(err(), incoming.consume())
             val stream = contents.open(42).value as Input
             assertContentEquals(byteArrayOf(5), stream.read(10).value as ByteArray)
             assertFailsWith<ComponentTrap> { contents.finish(host.http) }
             stream.drop()
-            val trailers = contents.finish(host.http)
-            val signal = trailers.subscribe()
+            val trailers = b.httpType("[static]incoming-body.finish", contents) as HttpFuture
+            val signal = b.httpType("future-trailers.subscribe", trailers) as Pollable
             signal.block()
             signal.drop()
-            val outer = trailers.get().value as ComponentVariant
+            val outer = (b.httpType("future-trailers.get", trailers) as ComponentVariant).value as ComponentVariant
             val value = (outer.value as ComponentVariant).value as ComponentVariant
             val fields = value.value as HttpFields
             assertEquals("seen", fields.get("x-example").single().decodeToString())

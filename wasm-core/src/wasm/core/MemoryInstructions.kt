@@ -5,6 +5,8 @@ import io.heapy.kwasm.binary.Instr.MemoryCopy
 import io.heapy.kwasm.binary.Instr.MemoryFill
 import io.heapy.kwasm.binary.Instr.MemoryInit
 import io.heapy.kwasm.ir.IrInstruction
+import io.heapy.kwasm.ir.halfBits
+import io.heapy.kwasm.ir.halfFloat
 
 internal fun effectiveAddress(address: ULong, offset: ULong): Long {
     val effective = address + offset
@@ -32,6 +34,7 @@ internal fun execLoad(instance: Instance, opcode: Int, memoryIndex: Int, offset:
     when (opcode) {
         0x28 -> stack.addLastI32(mem.loadI32(base))
         0x29 -> stack.addLastI64(mem.loadI64(base))
+        0x30_FC -> stack.addLastF32(halfFloat(mem.loadU16(base)))
         0x2A -> stack.addLastF32(Float.fromBits(mem.loadI32(base)))
         0x2B -> stack.addLastF64(Double.fromBits(mem.loadI64(base)))
         0x2C -> stack.addLastI32(mem.loadByte(base).toByte().toInt())
@@ -56,6 +59,7 @@ internal fun execStore(instance: Instance, opcode: Int, memoryIndex: Int, offset
         0x36, 0x38, 0x3E -> mem.storeI32(base, bits.toInt())
         0x37, 0x39 -> mem.storeI64(base, bits)
         0x3A, 0x3C -> mem.storeByte(base, bits.toInt())
+        0x31_FC -> mem.storeI16(base, halfBits(Float.fromBits(bits.toInt()).toDouble()))
         0x3B, 0x3D -> mem.storeI16(base, bits.toInt())
         else -> throw ExecutionTrap(TrapKind.UNREACHABLE, "unsupported store opcode 0x${opcode.toString(16)}")
     }

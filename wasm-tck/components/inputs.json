@@ -16,6 +16,7 @@
       "CanonicalABI.md": "596a19398e25eb54e3477712b575469e5d06cba552fe7ae94135621415923849",
       "Concurrency.md": "6c400aebe602fe0be9ea29e2040cc500125396b438dc0802e5eee2b2e7003a15",
       "Explainer.md": "be1865d6b064e060ef9b7612d3398cbba902ae644e46cb6ca17e0ba93d874699",
+      "Text.md": "3411df4199867f41d3e754c3d2913e9712a9fd063a313eb79c4a96749c1488cd",
       "WIT.md": "c730a7bacf4744b85fdc4b9e41d51615bf2dbf670e3b6179641c5d4b7c094f75"
     }
   },
@@ -40,7 +41,12 @@
     "repository": "WebAssembly/wasi-testsuite",
     "license": "Apache-2.0",
     "commit": "caf3b66fa3457cc17156864d971387a7e9f5933b",
-    "path": "tests/rust/testsuite/wasm32-wasip3"
+    "path": "tests/rust/testsuite/wasm32-wasip3",
+    "adapted": {
+      "file_pread_pwrite": "ef3a9bd0585573e1b21740d7ffe4e64a2535a61f37b0b69c8375a150351252f8",
+      "fd_readdir": "5dc9e84b6d2fcd0367eb03c72eb152b1b1b75d75e4bf6e2761e58ec7f8c945bc",
+      "path_link": "019ba41a5794e0708a876d7ab5177fae4b30e1aab160053f5d1d6abd2dd63750"
+    }
   },
   "kotlin-proxy": {
     "repository": "Kotlin/sample-wasi-http-kotlin",

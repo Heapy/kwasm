@@ -58,7 +58,7 @@ class DecoderTest {
 
     @Test
     fun reservedOpcodesBetweenFamiliesRemainMalformedInNestedCode() {
-        val reserved = listOf(0x16, 0x17, 0x1d, 0x1e, 0x27, 0xff) + (0xc5..0xcf) + (0xd7..0xfa)
+        val reserved = listOf(0x16, 0x17, 0x1d, 0x1e, 0x27, 0xff) + (0xc5..0xcf) + (0xd7..0xdf) + (0xe7..0xfa)
         for (opcode in reserved) {
             val instructions = byteArrayOf(0x02, 0x40, 0x01, opcode.toByte(), 0x0b)
             val failure = assertFailsWith<WasmDecodeException>("opcode 0x${opcode.toString(16)}") {
@@ -147,9 +147,12 @@ class DecoderTest {
             0x9a, 0xa2, 0xa5, 0xa6, 0xaf, 0xb0, 0xb2, 0xb3, 0xb4, 0xbb,
             0xc2, 0xc5, 0xc6, 0xcf, 0xd0, 0xd2, 0xd3, 0xd4, 0xe2, 0xee,
         )
-        assertEquals((0..0x113).toSet() - holes, SimdOperator.entries.map { it.subOpcode }.toSet())
-        assertEquals(256, SimdOperator.entries.distinctBy { it.mnemonic }.size)
-        for (code in holes + listOf(0x114, 0x200, 0x10013, Int.MAX_VALUE)) {
+        val core = SimdOperator.entries.filterNot { it.halfPrecision }
+        val halves = SimdOperator.entries.filter { it.halfPrecision }
+        assertEquals((0..0x113).toSet() - holes, core.map { it.subOpcode }.toSet())
+        assertEquals((0x120..0x122) + (0x130..0x14b) + (0x14e..0x14f), halves.map { it.subOpcode })
+        assertEquals(256 + 33, SimdOperator.entries.distinctBy { it.mnemonic }.size)
+        for (code in holes + listOf(0x114, 0x123, 0x14c, 0x14d, 0x150, 0x200, 0x10013, Int.MAX_VALUE)) {
             assertFailsWith<WasmDecodeException> {
                 Module.decode(moduleWithFunction(byteArrayOf(0xfd.toByte()) + u32(code.toUInt())))
             }

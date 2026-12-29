@@ -1,5 +1,10 @@
 package io.heapy.kwasm.tck
 
+import io.heapy.kwasm.CompiledModule
+import io.heapy.kwasm.Store
+import io.heapy.kwasm.binary.Module
+import io.heapy.kwasm.compiler.JvmGenerator
+import io.heapy.kwasm.compiler.KwasmCompiler
 import io.heapy.kwasm.wat.Sexpr
 import io.heapy.kwasm.wat.SexprReader
 import io.heapy.kwasm.wat.WatComposer
@@ -35,6 +40,9 @@ class GeneratedSpecCorpusTest {
         val input = System.getProperty("kwasm.tck.transferInput")?.let { Path.of(it) }
         val output = System.getProperty("kwasm.tck.transferOutput")?.let { Path.of(it) }
         verifySnapshotTransfers(
+            components = System.getProperty("kwasm.wasi.components.dir")?.let { root ->
+                { file -> Files.readAllBytes(Path.of(root, file)) }
+            },
             input = { file -> input?.let { Files.readAllBytes(it.resolve(file)) } },
             output = { file, bytes -> if (output != null) Files.write(output.resolve(file), bytes) },
         )
@@ -48,6 +56,17 @@ class GeneratedSpecCorpusTest {
         println(summary.description())
         println("kwasm alternatives: ${summary.alternatives} either command(s)")
         summary.requireSuccess()
+    }
+
+    @Test
+    fun generatedJvmFunctionsExecuteTheSameCommands(): Unit = runBlocking {
+        val coverage = CompiledCoverage("JVM bytecode")
+        val ran = runCompiledCorpus("JVM bytecode") { module, store ->
+            val compiler = KwasmCompiler(module, JvmGenerator(store.config.canonicalizeNaNs))
+            val regions = compiler.compileModule().emitted.map { it.defineHidden() }
+            coverage.install(module, store, CompiledModule(compiler.id, regions))
+        }
+        if (ran) coverage.report()
     }
 
     @Test
@@ -233,11 +252,22 @@ private data class ManifestFailure(
     val detail: String,
 )
 
+internal fun selectedProposal(): String? = System.getProperty("kwasm.tck.proposal")
+
+internal suspend fun runCompiledCorpus(backend: String, prepareModule: (Module, Store) -> Unit): Boolean {
+    val summary = executeConfiguredCorpus(System.getProperties().stringEntries(), prepareModule = prepareModule)
+        ?: return false
+    summary.requireSuccess()
+    println(summary.description().replace("kwasm generated", "kwasm $backend"))
+    return true
+}
+
 private suspend fun executeConfiguredCorpus(
     properties: Map<String, String>,
     sourceRoot: Path? = null,
     mode: CorpusMode = CorpusMode.Default,
     coverage: OpcodeCoverage? = null,
+    prepareModule: ((Module, Store) -> Unit)? = null,
 ): JvmCorpusSummary? {
     val configuredDirectory = properties[GENERATED_DIRECTORY_PROPERTY]
         ?.takeIf(String::isNotBlank)
@@ -288,11 +318,15 @@ private suspend fun executeConfiguredCorpus(
                 composeTextModules(Files.readString(source), script)
             }
             composedModules += replacements.size
+            val loader = TckAssetLoader { replacements[it] ?: assets.load(it) }
+            val features = corpusFeatures(properties["kwasm.tck.proposal"])
             reports += WastRunner(
-                assets = TckAssetLoader { replacements[it] ?: assets.load(it) },
+                assets = loader,
                 exclusions = exclusions,
-                storeFactory = { mode.store(coverage) },
-            ).run(script)
+                storeFactory = { mode.store(coverage, script.commands.any { it is WastCommand.Thread }) },
+                features = features,
+                prepareModule = prepareModule,
+            ).run(script.forProfile(features, loader))
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (failure: Exception) {
@@ -309,11 +343,13 @@ private suspend fun executeConfiguredCorpus(
 /** Recompose only ordinary module definitions. Preserve WABT's binary and negative-test assets. */
 private fun composeTextModules(source: String, script: WastScript): Map<String, ByteArray> {
     val forms = SexprReader(WatLexer(source).tokens).readAll()
-    val declarations = forms
-        .filterIsInstance<Sexpr.Node>()
+    fun declarationsIn(nodes: List<Sexpr>): List<Sexpr.Node> = nodes.filterIsInstance<Sexpr.Node>().flatMap {
+        if ((it.items.firstOrNull() as? Sexpr.Sym)?.text == "thread") declarationsIn(it.items) else listOf(it)
+    }
+    val declarations = declarationsIn(forms)
         .filter { (it.items.firstOrNull() as? Sexpr.Sym)?.text == "module" }
         .filterNot { (it.items.getOrNull(1) as? Sexpr.Sym)?.text == "instance" }
-    val commands = script.commands.mapNotNull {
+    val commands = script.commandsInSourceOrder().mapNotNull {
         when (it) {
             is WastCommand.Module -> it.filename
             is WastCommand.ModuleDefinition -> it.filename

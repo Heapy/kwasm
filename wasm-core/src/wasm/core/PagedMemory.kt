@@ -1,6 +1,6 @@
 package io.heapy.kwasm
 
-import io.heapy.kwasm.MemoryInstance.Companion.PAGE_SIZE
+import io.heapy.kwasm.MemoryInstance.Companion.STORAGE_BLOCK_BYTES as BLOCK_SIZE
 
 /**
  * Sparse, ordered page ranges. A missing page reads as zero. A uniform run can describe
@@ -92,21 +92,21 @@ internal class PagedMemory {
             return copy
         }
         val value = span?.fill ?: 0.toByte()
-        val bytes = ByteArray(PAGE_SIZE)
+        val bytes = ByteArray(BLOCK_SIZE)
         if (value != 0.toByte()) bytes.fill(value)
         replace(page, page + 1, 0, bytes)
         return bytes
     }
 
     fun loadByte(addr: Long): Int {
-        val span = span(addr / PAGE_SIZE) ?: return 0
+        val span = span(addr / BLOCK_SIZE) ?: return 0
         return (span.data?.get(offset(addr)) ?: span.fill).toInt() and 255
     }
 
     fun load(addr: Long, width: Int): Long {
         val at = offset(addr)
-        if (at <= PAGE_SIZE - width) {
-            val source = span(addr / PAGE_SIZE) ?: return 0
+        if (at <= BLOCK_SIZE - width) {
+            val source = span(addr / BLOCK_SIZE) ?: return 0
             val data = source.data
             if (data == null) {
                 val word = (source.fill.toLong() and 255) * 0x0101_0101_0101_0101L
@@ -125,8 +125,8 @@ internal class PagedMemory {
 
     fun store(addr: Long, width: Int, bits: Long) {
         val at = offset(addr)
-        if (at <= PAGE_SIZE - width) {
-            val data = writable(addr / PAGE_SIZE)
+        if (at <= BLOCK_SIZE - width) {
+            val data = writable(addr / BLOCK_SIZE)
             when (width) {
                 1 -> data[at] = bits.toByte()
                 2 -> data.writeHalfWord(at, bits.toInt())
@@ -134,7 +134,7 @@ internal class PagedMemory {
                 else -> data.writeDoubleWord(at, bits)
             }
         } else {
-            for (i in 0 until width) writable((addr + i) / PAGE_SIZE)[offset(addr + i)] = (bits ushr (8 * i)).toByte()
+            for (i in 0 until width) writable((addr + i) / BLOCK_SIZE)[offset(addr + i)] = (bits ushr (8 * i)).toByte()
         }
     }
 
@@ -142,8 +142,8 @@ internal class PagedMemory {
         var done = 0
         while (done < length) {
             val at = offset(addr + done)
-            val count = minOf(length - done, PAGE_SIZE - at)
-            val source = span((addr + done) / PAGE_SIZE)
+            val count = minOf(length - done, BLOCK_SIZE - at)
+            val source = span((addr + done) / BLOCK_SIZE)
             val data = source?.data
             if (data == null) destination.fill(source?.fill ?: 0, start + done, start + done + count)
             else data.copyInto(destination, start + done, at, at + count)
@@ -155,30 +155,31 @@ internal class PagedMemory {
         var done = 0
         while (done < length) {
             val at = offset(addr + done)
-            val count = minOf(length - done, PAGE_SIZE - at)
-            source.copyInto(writable((addr + done) / PAGE_SIZE), at, start + done, start + done + count)
+            val count = minOf(length - done, BLOCK_SIZE - at)
+            source.copyInto(writable((addr + done) / BLOCK_SIZE), at, start + done, start + done + count)
             done += count
         }
     }
 
     fun fill(addr: Long, length: Long, value: Byte) {
+        if (length == 0L) return
         val end = addr + length
         var start = addr
         if (offset(start) != 0) {
-            val amount = minOf(length, (PAGE_SIZE - offset(start)).toLong()).toInt()
+            val amount = minOf(length, (BLOCK_SIZE - offset(start)).toLong()).toInt()
             partial(start, amount, value)
             start += amount
         }
-        val pages = (end - start) / PAGE_SIZE
+        val pages = (end - start) / BLOCK_SIZE
         if (pages > 0) {
-            replace(start / PAGE_SIZE, start / PAGE_SIZE + pages, value)
-            start += pages * PAGE_SIZE
+            replace(start / BLOCK_SIZE, start / BLOCK_SIZE + pages, value)
+            start += pages * BLOCK_SIZE
         }
         if (end > start) partial(start, (end - start).toInt(), value)
     }
 
     private fun partial(addr: Long, count: Int, value: Byte) {
-        val page = addr / PAGE_SIZE
+        val page = addr / BLOCK_SIZE
         val current = span(page)
         if (current?.data == null && (current?.fill ?: 0.toByte()) == value) return
         val at = offset(addr)
@@ -190,16 +191,19 @@ internal class PagedMemory {
         var remaining = count
         while (remaining > 0) {
             val pos = if (backward) src + remaining - 1 else src + count - remaining
-            val page = pos / PAGE_SIZE
+            val page = pos / BLOCK_SIZE
             val index = locate(page)
             val next = spans.getOrNull(index)
             val source = next?.takeIf { it.first <= page }
             val chunk = if (backward) {
                 val begin = source?.first ?: spans.getOrNull(index - 1)?.end ?: 0
-                minOf(remaining, pos + 1 - begin * PAGE_SIZE)
+                minOf(remaining, pos + 1 - begin * BLOCK_SIZE)
+            } else if (source?.data != null) {
+                // A raw tail block can end one byte beyond Long.MAX_VALUE.
+                minOf(remaining, (BLOCK_SIZE - offset(pos)).toLong())
             } else {
                 val end = source?.end ?: next?.first
-                if (end == null) remaining else minOf(remaining, end * PAGE_SIZE - pos)
+                if (end == null) remaining else minOf(remaining, end * BLOCK_SIZE - pos)
             }
             val start = if (backward) remaining - chunk else count - remaining
             val data = source?.data
@@ -207,7 +211,7 @@ internal class PagedMemory {
             else {
                 // A right shift may split this source page over two destination pages.
                 // Write the tail first before the head can overwrite its source.
-                val tail = if (backward) maxOf(0, offset(dst + start) + chunk.toInt() - PAGE_SIZE) else 0
+                val tail = if (backward) maxOf(0, offset(dst + start) + chunk.toInt() - BLOCK_SIZE) else 0
                 val head = chunk.toInt() - tail
                 if (tail > 0) target.store(dst + start + head, data, offset(src + start) + head, tail)
                 target.store(dst + start, data, offset(src + start), head)
@@ -223,7 +227,8 @@ internal class PagedMemory {
             val data = span.data
             if (data != null && data.any { it != data[0] }) {
                 span.frozen = true
-                runs += RuntimeMemoryRun(span.first, 1, 0, RuntimeMemorySnapshot.frozenPage(data))
+                val length = minOf(size - span.first * BLOCK_SIZE, BLOCK_SIZE.toLong()).toInt()
+                runs += RuntimeMemoryRun(span.first, 1, 0, RuntimeMemorySnapshot.frozenBlock(data, length))
                 continue
             }
             val value = data?.get(0) ?: span.fill
@@ -237,23 +242,29 @@ internal class PagedMemory {
     }
 
     fun importBytes(bytes: ByteArray, length: Int) {
-        for (i in 0 until length step PAGE_SIZE) {
+        for (i in 0 until length step BLOCK_SIZE) {
+            val page = (i / BLOCK_SIZE).toLong()
+            if (length - i < BLOCK_SIZE) {
+                val tail = ByteArray(BLOCK_SIZE)
+                bytes.copyInto(tail, 0, i, length)
+                if (tail.any { it != 0.toByte() }) replace(page, page + 1, 0, tail)
+                break
+            }
             val value = bytes[i]
             var j = i + 1
-            while (j < i + PAGE_SIZE && bytes[j] == value) j++
-            val page = (i / PAGE_SIZE).toLong()
-            if (j < i + PAGE_SIZE) replace(page, page + 1, 0, bytes.copyOfRange(i, i + PAGE_SIZE))
+            while (j < i + BLOCK_SIZE && bytes[j] == value) j++
+            if (j < i + BLOCK_SIZE) replace(page, page + 1, 0, bytes.copyOfRange(i, i + BLOCK_SIZE))
             else if (value != 0.toByte()) replace(page, page + 1, value)
         }
     }
 
     fun restore(runs: List<RuntimeMemoryRun>) {
         for (run in runs) {
-            val bytes = run.data?.bytes()
+            val bytes = run.data?.let { block -> ByteArray(BLOCK_SIZE).also { block.copyInto(it, 0) } }
             spans += Span(run.first, run.first + run.count, run.fill, bytes)
             if (bytes != null) capacity++
         }
     }
 
-    private fun offset(addr: Long): Int = addr.toInt() and (PAGE_SIZE - 1)
+    private fun offset(addr: Long): Int = addr.toInt() and (BLOCK_SIZE - 1)
 }

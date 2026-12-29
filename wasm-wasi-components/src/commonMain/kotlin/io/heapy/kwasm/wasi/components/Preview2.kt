@@ -3,9 +3,12 @@ package io.heapy.kwasm.wasi.components
 import io.heapy.kwasm.component.ComponentResource
 import io.heapy.kwasm.component.ComponentTrap
 import io.heapy.kwasm.wasi.WasiProcessExit
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 
 internal fun Host.preview2(b: WasiBindings) {
@@ -53,6 +56,7 @@ internal fun Host.preview2(b: WasiBindings) {
     }
     preview2Streams(b)
     preview2Files(b)
+    preview2Sockets(b)
     preview2Http(b)
 }
 
@@ -65,21 +69,41 @@ internal interface Pollable : ComponentResource {
     suspend fun block() { signal()?.join() }
 }
 
+/** Observe non-blocking handles on the Store owner, without starting one task per descriptor. */
+internal interface Polled : Pollable {
+    override suspend fun ready(): Boolean
+    override suspend fun block() {
+        while (!ready()) delay(1)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
 private suspend fun Host.poll(items: List<Pollable>): List<Int> {
     val signals = items.map { it.signal() }
     val delays = items.map { (it as? Timer)?.delay() }
     val shortest = delays.filterNotNull().minOrNull()
-    val immediate = items.indices.any { delays[it] == null && signals[it]?.isCompleted != false }
+    val polled = items.filterIsInstance<Polled>()
+    suspend fun ready(i: Int): Boolean {
+        val item = items[i]
+        return if (item is Polled) item.ready() else signals[i]?.isCompleted != false
+    }
+    val immediate = items.indices.any { delays[it] == null && ready(it) }
     val elapsed = when {
         immediate || shortest == 0uL -> 0uL
-        signals.all { it == null } -> checkNotNull(shortest).also { services.sleep(it) }
+        polled.isEmpty() && signals.all { it == null } -> checkNotNull(shortest).also { services.sleep(it) }
         else -> coroutineScope {
             val timer = shortest?.let { async { services.sleep(it) } }
             try {
-                select {
-                    timer?.onAwait { checkNotNull(shortest) }
-                    for (signal in signals.filterNotNull().distinct()) signal.onJoin { 0uL }
-                }
+                val pending = signals.filterNotNull().distinct()
+                var wakeup: ULong?
+                do {
+                    wakeup = select {
+                        timer?.onAwait { checkNotNull(shortest) }
+                        for (signal in pending) signal.onJoin { 0uL }
+                        if (polled.isNotEmpty()) onTimeout(1L) { null }
+                    }
+                } while (wakeup == null && polled.none { it.ready() })
+                wakeup ?: 0uL
             } finally { timer?.cancel() }
         }
     }
@@ -88,7 +112,7 @@ private suspend fun Host.poll(items: List<Pollable>): List<Int> {
         if (item is Timer) {
             item.completed = checkNotNull(delays[i]) <= elapsed || item.ready()
             item.completed
-        } else signals[i]?.isCompleted != false
+        } else ready(i)
     }
 }
 

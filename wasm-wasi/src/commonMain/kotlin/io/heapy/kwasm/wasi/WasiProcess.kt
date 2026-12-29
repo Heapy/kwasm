@@ -114,10 +114,16 @@ internal class WasiProcess(val config: WasiConfig) {
                 yield()
                 WasiErrno.SUCCESS
             }
-            errno("sock_shutdown", I32, I32) { _, args ->
-                descriptors[i32(args, 0)]
-                fail(WasiErrno.NOTSOCK)
+            errno("proc_raise", I32) { _, args ->
+                // WASI signal numbers and default actions are independent of host POSIX constants.
+                when (val signal = i32(args, 0)) {
+                    13, 16, 17, 22, 27 -> WasiErrno.SUCCESS
+                    in 18..21 -> WasiErrno.NOTSUP // no process group to resume a stopped guest
+                    in 1..30 -> throw WasiProcessExit(128u + signal.toUInt())
+                    else -> WasiErrno.INVAL
+                }
             }
+            registerSockets()
         }
     }
 }

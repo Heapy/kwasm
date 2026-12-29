@@ -129,21 +129,3 @@ internal fun Host.directories(): List<List<Any?>> {
         listOf(descriptor, preopen.guestPath)
     }
 }
-
-private inline fun p2File(action: () -> Any): ComponentVariant = try {
-    ok(action())
-} catch (error: WasiFileSystemException) {
-    err(error.errno.label())
-}
-
-internal fun Host.preview2Files(b: WasiBindings) {
-    P2FilesystemPreopens(b).getDirectories { directories() }
-    P2FilesystemTypes(b).apply {
-        descriptorGetType { ok((it as Descriptor).type.label()) }
-        descriptorStat { p2File { (it as Descriptor).stat().record(it.type.label()) } }
-        descriptorReadViaStream { d, pos -> p2File { (d as Descriptor).input(pos, transferLimit) } }
-        descriptorWriteViaStream { d, pos -> p2File { (d as Descriptor).output(pos, transferLimit) } }
-        descriptorAppendViaStream { d -> p2File { (d as Descriptor).output(null, transferLimit) } }
-        filesystemErrorCode { option(((it as IoFailure).cause as? WasiFileSystemException)?.errno?.label()) }
-    }
-}

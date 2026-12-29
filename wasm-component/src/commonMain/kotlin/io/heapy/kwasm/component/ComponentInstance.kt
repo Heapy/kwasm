@@ -3,6 +3,7 @@ package io.heapy.kwasm.component
 import io.heapy.kwasm.*
 import io.heapy.kwasm.binary.Module
 import io.heapy.kwasm.snapshot.HostIdentity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
@@ -41,13 +42,37 @@ public class ComponentInstance internal constructor(
         return runtime.execute { entry.call(arguments) }
     }
 
+    /** Transfer an exported value to the host once, including ownership of any contained resources. */
+    public suspend fun takeValue(export: String, member: String? = null): Any {
+        check(!closed) { "component instance is closed" }
+        if (runtime.scheduler.restored != null) throw SnapshotStateException("resume the restored component first")
+        val value = exports[export]
+        val entry = if (member == null) value else (value as? Namespace)?.get(member)
+        if (entry !is ValueSlot) linkError("expected exported value '$export'")
+        return runtime.execute { entry.take() }
+    }
+
+    /**
+     * Run outstanding work after an async export has returned its result. This executes guest code
+     * and may suspend. Close or consume any returned channels needed by the producer first.
+     */
+    public suspend fun awaitIdle() {
+        check(!closed) { "component instance is closed" }
+        val scheduler = runtime.scheduler
+        if (scheduler.restored != null) throw SnapshotStateException("resume the restored component first")
+        runtime.execute {
+            scheduler.collect()
+            scheduler.drive { scheduler.threads.isEmpty() && scheduler.jobs == 0 }
+        }
+    }
+
     /** Continue a transferred invocation without re-entering the exported function. */
     public suspend fun resume(): Any? {
         check(!closed) { "component instance is closed" }
         return runtime.execute { runtime.scheduler.resume() }
     }
 
-    /** Signal the currently waiting top-level task. Cancellation is delivered at its next callback. */
+    /** Request cooperative cancellation. Delivery is at queued entry or a callback, never a stackful wait. */
     public fun requestCancellation(): Boolean = runtime.scheduler.requestCancellation()
 
     public suspend fun close() {
@@ -55,7 +80,7 @@ public class ComponentInstance internal constructor(
         store.requireHostShutdownAllowed()
         closed = true
         withContext(NonCancellable) {
-            if (store.poisoned) runtime.dispose() else runtime.execute { runtime.dispose() }
+            if (store.poisoned || !store.job.isActive) runtime.dispose() else runtime.execute { runtime.dispose() }
         }
     }
 }
@@ -78,9 +103,30 @@ internal class ComponentRuntime(
     val sinks: Map<String, ComponentByteSink> = emptyMap(),
 ) {
     val bindings = mutableListOf<Binding>()
+    val values = mutableListOf<ValueSlot>()
     val limits = component.limits
     val scheduler = Scheduler(this)
     val owners = mutableMapOf<HostIdentity, Handle>()
+    private var liveHandles = 0
+
+    /** All activations share the quota. Only one handle can own an object across the graph. */
+    fun acquire(handle: Handle, restoring: Boolean = false) {
+        fun reject(message: String): Nothing = if (restoring) malformedState(message) else trap(message)
+        if (liveHandles >= limits.maxHandles) reject("component handle limit exceeded")
+        if (handle.borrow == null) {
+            val key = HostIdentity(handle.value)
+            if (key in owners) reject("resource already has an owner")
+            owners[key] = handle
+        } else if (restoring) invalidState("cannot restore a borrowed handle")
+        liveHandles++
+    }
+
+    fun release(handle: Handle) {
+        if (handle.borrow == null) check(owners.remove(HostIdentity(handle.value)) === handle)
+        check(liveHandles > 0)
+        liveHandles--
+    }
+
     val activations = mutableListOf<Activation>()
     val instances = mutableListOf<Instance>()
     private val initializers = mutableListOf<suspend (Boolean) -> Unit>()
@@ -90,13 +136,20 @@ internal class ComponentRuntime(
     val executing: Boolean get() = current != null
     val execution: GuestExecution get() = current ?: trap("inactive component")
 
-    suspend fun <T> execute(block: suspend () -> T): T = store.withGuestExecution(limits.maxTasks) {
-        current = it
-        try {
-            withContext(ComponentContext(scheduler)) { block() }
-        } finally {
-            current = null
+    suspend fun <T> execute(block: suspend () -> T): T = try {
+        store.withGuestExecution(limits.maxTasks) {
+            current = it
+            try {
+                withContext(ComponentContext(scheduler)) { block() }
+            } finally {
+                current = null
+            }
         }
+    } catch (cancelled: CancellationException) {
+        // Host tasks outlive individual guest calls. Join them after releasing
+        // the execution gate so their cancellation handlers can run.
+        if (store.poisoned) disposeAfter(cancelled)
+        throw cancelled
     }
 
     fun prepare(closure: Closure, args: Map<String, Any>, depth: Int = 0): Namespace {
@@ -108,6 +161,20 @@ internal class ComponentRuntime(
         activations.add(frame)
         for ((ref, def) in plan.steps) {
             val value = when (def) {
+                is Definition.Literal -> ValueSlot(this, ref.shape as Wire, frame, def.bytes)
+                is Definition.Start -> {
+                    val function = frame[def.function] as ComponentFunction
+                    val inputs = def.args.map { (frame[it] as ValueSlot).claim() }
+                    val result = (ref.shape as Wire).takeUnless { it.kind == Kind.UNIT }?.let { ValueSlot(this, it, frame) }
+                    initializers += { restoring ->
+                        if (!restoring) {
+                            val returned = function.call(inputs.map { it.take() })
+                            if (result != null) result.assign(returned)
+                            else if (returned !== Unit) mismatch(Wire.unit)
+                        }
+                    }
+                    result ?: Unit
+                }
                 is Definition.CoreModule -> def.module
                 is Definition.Nested -> Closure(def.plan, frame)
                 is Definition.Import -> args[def.name] ?: linkError("missing import '${def.name}'")
@@ -177,6 +244,13 @@ internal class ComponentRuntime(
     suspend fun dispose() {
         scheduler.dispose()
         var failure: Throwable? = null
+        for (value in values.asReversed()) {
+            try {
+                value.dispose()
+            } catch (cleanup: Throwable) {
+                if (failure == null) failure = cleanup else failure.addSuppressed(cleanup)
+            }
+        }
         for (frame in activations.asReversed()) {
             try {
                 frame.handles.close()
@@ -198,7 +272,7 @@ internal class Activation(val runtime: ComponentRuntime, private val parent: Act
     var pressure = 0
     var exclusive: GuestThread? = null
     val threads = mutableMapOf<Int, GuestThread>()
-    var scratchContext = IntArray(2)
+    var scratchContext = LongArray(2)
 
     fun newThread(thread: GuestThread): Int {
         if (threads.size >= runtime.limits.maxTasks) trap("too many component threads")

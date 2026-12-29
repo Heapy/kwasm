@@ -1,0 +1,9 @@
+target,group,host,case,sha256,policy,reference,pairs,throughCalls,offFrom,offFirstDeltaNs,offLastDeltaNs,offMaxLossNs,offMaxLossAt,original,originalFrom,originalFirstDeltaNs,originalLastDeltaNs,originalMaxLossNs,originalMaxLossAt,blockCheckedFrom
+,,jvm,coremark,77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a,edge-inline+all+terminal,vm,8,16,16,588710358.875,-734925229.75,588710358.875,1,original,16,274595311.625,-1092023162.5,274595311.625,1,16
+,,jvm,coremark,77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a,edge-shared+all+terminal,vm,8,16,1,-156831359.25,-1857084406.125,0,,original,1,-470946406.5,-2214182338.875,0,,4
+,,native,coremark,77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a,edge-inline+all+terminal,vm,8,16,1,-297315567.5,-4816180270.75,0,,original,1,-338147437.25,-4945811087.875,0,,1
+,,native,coremark,77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a,edge-shared+all+terminal,vm,8,16,1,-286456077.625,-4814821119.375,0,,original,1,-327287947.375,-4944451936.5,0,,1
+,,jvm,fuel,77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a,edge-inline+all+terminal,vm,8,16,8,313210228.625,-1134687839,313210228.625,1,original,8,240236697.75,-1197220625,240236697.75,1,16
+,,jvm,fuel,77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a,edge-shared+all+terminal,vm,8,16,4,-116264537.25,-1969513901.75,0,,original,1,-189238068.125,-2032046687.75,0,,4
+,,native,fuel,77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a,edge-inline+all+terminal,vm,8,16,1,-239717104.25,-4163274068,0,,original,1,-246381099.25,-4179345864.875,0,,1
+,,native,fuel,77da1d88a16d432a6c74d3e60d1e239003f2adc1e50b31125507bb8e175af05a,edge-shared+all+terminal,vm,8,16,1,-245259568,-4258147541.625,0,,original,1,-251923563,-4274219338.5,0,,1

@@ -20,6 +20,16 @@ class GcStorageTest {
     )
 
     @Test
+    fun elementBoundsTreatNegativeBitPatternsAsOutOfRange() {
+        for (size in listOf(0, 1, 257)) {
+            val array = ArrayObject(null, 0, StorageType.I16, size)
+            for (index in listOf(Int.MIN_VALUE, -1, 0, size - 1, size, size + 1, Int.MAX_VALUE)) {
+                assertEquals(index in array.indices, array.containsIndex(index), "size=$size index=$index")
+            }
+        }
+    }
+
+    @Test
     fun allNumericWidthsHaveExactByteOrderAndSupportOverlap() {
         for (storage in kinds) {
             val width = storage.numericWidth
